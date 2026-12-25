@@ -230,6 +230,15 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 		}
 		if got, err := p.SuiteOrgs("kydrive", since, "", 10); err != nil || len(got) != 1 || got[0].ID != c.org || got[0].Export != c.export {
 			t.Errorf("%d %s: feed %+v %v, want %s with export %v", i, c.name, got, err, c.org, c.export)
+		} else {
+			var stored sql.NullInt64
+			if err := s.db.QueryRow(`SELECT delete_after FROM orgs WHERE id=?`, c.org).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			dated := c.export && got[0].Status == "deletion_scheduled"
+			if (got[0].DeleteAfter != nil) != dated || dated && *got[0].DeleteAfter != stored.Int64 {
+				t.Errorf("%d %s: the feed's deletion date is %v, stored %v", i, c.name, got[0].DeleteAfter, stored)
+			}
 		}
 		// Told once, and nothing is told before its date.
 		if n, err := p.EndDueExports(); err != nil || n != 0 {
