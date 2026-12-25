@@ -113,7 +113,7 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
       {!request ? <form onSubmit={review}>
         <div className="modal-body">
           <p className="modal-desc">A {names.mail} server that was restored from a backup asks {names.account} who has access today. Paste one of its requests. You see what it asks for before anything is signed.</p>
-          <p className="modal-desc">Connection ID, for the first step at {names.mail}: <code>{system.id}</code></p>
+          <p className="modal-desc">Connection ID of <span className="font-mono">{system.callbackUrl}</span>, for the first step at {names.mail}: <code>{system.id}</code></p>
           <div className="form-group">
             <label className="form-label" htmlFor="recovery-request">Request from {names.mail}</label>
             <textarea id="recovery-request" className="form-textarea font-mono" rows={6} required spellCheck={false} autoCapitalize="none" autoComplete="off" autoFocus

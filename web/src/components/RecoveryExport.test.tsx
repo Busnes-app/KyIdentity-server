@@ -156,6 +156,9 @@ describe('the dialog', () => {
   });
   afterEach(() => { hooks.reset(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+  it('names the connection by ID and address before anything is pasted', () => {
+    for (const text of [system.id, system.callbackUrl]) expect(words(tree)).toContain(text);
+  });
   it('asks for no confirmation while the request is wrong', async () => {
     await paste(json(part({ part: 9 })));
     expect(words(tree)).toContain('damaged or incomplete');
