@@ -55,7 +55,8 @@ const attestationSweepInterval = 24 * time.Hour
 // hostedCommands are the subcommands a hosted build runs. Each goes through config.Load, which
 // there refuses every mode but multi; the others would open a single-tenant install.
 // healthcheck (the image HEALTHCHECK) opens nothing: it only asks /readyz on loopback.
-var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "bootstrap-admin", "backup-drill",
+// purge-key opens nothing either: it makes or reads one key file.
+var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "purge-key", "bootstrap-admin", "backup-drill",
 	"export-capsule", "deposit", "accept-replica-config", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
@@ -88,6 +89,11 @@ func main() {
 			return
 		case "platform-token":
 			if err := runPlatformToken(os.Args[2:], os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "purge-key":
+			if err := runPurgeKey(os.Args[2:], os.Stdout); err != nil {
 				log.Fatal(err)
 			}
 			return
