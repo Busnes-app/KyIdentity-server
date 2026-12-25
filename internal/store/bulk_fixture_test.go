@@ -16,6 +16,7 @@ import (
 // bulkFixture is an organisation whose people stand differently towards the connectors of two
 // apps. The kinds are its test's words for them.
 type bulkFixture struct {
+	source, other, group string // what an action's before leaves for its do
 	*reasonFixture
 	app, role string            // app_registry and app_roles IDs
 	people    map[string]string // by kind
@@ -295,18 +296,17 @@ func bulkAudit() *AuditEvent {
 }
 
 func bulkActions() []bulkAction {
-	var source, other, group string
 	all := func(f *bulkFixture) []string { return slices.Collect(maps.Keys(f.people)) }
 	members := func(f *bulkFixture, ids []string) {
-		f.ok(f.s.ReplaceUpstreamGroup(source, group, bulkAudit(), func(g *UpstreamGroup) error { g.Members = ids; return nil }))
+		f.ok(f.s.ReplaceUpstreamGroup(f.source, f.group, bulkAudit(), func(g *UpstreamGroup) error { g.Members = ids; return nil }))
 	}
 	upstreamGroup := func(f *bulkFixture, ids []string) {
-		source = f.directory(all(f)...)
-		g := &Group{Name: "Upstream", SourceConnectorID: source, ExternalID: "ext-group"}
+		f.source = f.directory(all(f)...)
+		g := &Group{Name: "Upstream", SourceConnectorID: f.source, ExternalID: "ext-group"}
 		f.ok(f.s.CreateUpstreamGroup(g, ids, nil))
-		group = g.ID
+		f.group = g.ID
 		f.ok(f.o.SetAppRoleAssignment(f.app, f.role, "groups", "team", false, bulkAudit()))
-		f.ok(f.o.SetAppRoleAssignment(f.app, f.role, "groups", group, true, bulkAudit()))
+		f.ok(f.o.SetAppRoleAssignment(f.app, f.role, "groups", f.group, true, bulkAudit()))
 	}
 	repair := func(f *bulkFixture, listing RemoteListing) {
 		_, err := f.s.ReconcileDrift("sys-app", listing, true)
@@ -327,11 +327,11 @@ func bulkActions() []bulkAction {
 		{"delete a group with a role", nil, func(f *bulkFixture) { f.ok(f.o.DeleteGroup("team", bulkAudit())) }},
 		{"link the connector to an app with roles", func(f *bulkFixture) {
 			f.ok(f.s.DeleteAppRole(f.app, f.role, bulkAudit()))
-			other = f.unlink()
+			f.other = f.unlink()
 			_, err := f.s.CreateAppRole(f.app, "viewer", "", nil)
 			f.ok(err)
 		}, func(f *bulkFixture) {
-			f.ok(f.s.LinkAppRecords(f.app, other, f.record(f.app).Revision, f.record(other).Revision, bulkAudit()))
+			f.ok(f.s.LinkAppRecords(f.app, f.other, f.record(f.app).Revision, f.record(f.other).Revision, bulkAudit()))
 		}},
 		{"app off for the organisation", nil, func(f *bulkFixture) { f.setApps(map[string]bool{"app": false}) }},
 		{"app on for the organisation", func(f *bulkFixture) { f.setApps(map[string]bool{"app": false}) }, func(f *bulkFixture) { f.setApps(map[string]bool{"app": true}); f.runExpiries() }},
@@ -353,16 +353,16 @@ func bulkActions() []bulkAction {
 			f.ok(f.s.db.QueryRow(`SELECT revision FROM enrollment_policies WHERE scope=?`, p.Scope).Scan(&p.Revision))
 			f.ok(f.s.SetEnrollmentPolicy(p, "admin-session", bulkAudit()))
 		}},
-		{"disconnect a directory and disable its people", func(f *bulkFixture) { source = f.directory(all(f)...) }, func(f *bulkFixture) {
-			_, err := f.o.DeleteSCIMConnector(source, true, bulkAudit())
+		{"disconnect a directory and disable its people", func(f *bulkFixture) { f.source = f.directory(all(f)...) }, func(f *bulkFixture) {
+			_, err := f.o.DeleteSCIMConnector(f.source, true, bulkAudit())
 			f.ok(err)
 		}},
-		{"disconnect a directory and keep its people", func(f *bulkFixture) { source = f.directory(all(f)...) }, func(f *bulkFixture) {
-			_, err := f.o.DeleteSCIMConnector(source, false, bulkAudit())
+		{"disconnect a directory and keep its people", func(f *bulkFixture) { f.source = f.directory(all(f)...) }, func(f *bulkFixture) {
+			_, err := f.o.DeleteSCIMConnector(f.source, false, bulkAudit())
 			f.ok(err)
 		}},
-		{"a directory creates a group with people", func(f *bulkFixture) { source = f.directory(all(f)...) }, func(f *bulkFixture) {
-			f.ok(f.s.CreateUpstreamGroup(&Group{Name: "Upstream", SourceConnectorID: source, ExternalID: "ext-group"}, f.ids(), bulkAudit()))
+		{"a directory creates a group with people", func(f *bulkFixture) { f.source = f.directory(all(f)...) }, func(f *bulkFixture) {
+			f.ok(f.s.CreateUpstreamGroup(&Group{Name: "Upstream", SourceConnectorID: f.source, ExternalID: "ext-group"}, f.ids(), bulkAudit()))
 		}},
 		{"a directory adds people to a group with a role", func(f *bulkFixture) { upstreamGroup(f, nil) }, func(f *bulkFixture) { members(f, f.ids()) }},
 		{"a directory removes people from a group with a role", func(f *bulkFixture) { upstreamGroup(f, f.ids()) }, func(f *bulkFixture) { members(f, []string{f.people["held"], f.people["never created"]}) }},
