@@ -177,6 +177,18 @@ func TestExportOnlySessions(t *testing.T) {
 	}
 }
 
+// liftBlock is staff lifting a block for abuse (staff_blocks.go).
+func liftBlock(t *testing.T, s *Store, org, to string) {
+	t.Helper()
+	o, err := s.Platform().PlatformOrg(org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Platform().LiftOrgBlock(OrgID{id: org}, OrgBlockLift{OrgRevision: o.OrgRevision, Status: to}, &AuditEvent{ID: uuid.NewString(), ActorID: "staff"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An app reads only the orgs whose revision rose, so each change of export brings one.
 func TestExportChangesReachTheFeed(t *testing.T) {
 	t.Parallel()
@@ -202,14 +214,9 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 	resume := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ResumeOrg(tx, now, testCaller, org.ID, billing)
 	})
-	// A block for abuse is staff's to lift.
-	unblock := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
-		o, err := lifecycleOrgTx(tx, org.ID, billing)
-		if err != nil {
-			return nil, err
-		}
-		return p.setOrgStatusTx(tx, now, testCaller, o, "active", "", nil, "org.resumed", billing)
-	})
+	unblock := func(to string) func() error {
+		return func() error { liftBlock(t, s, org.ID, to); return nil }
+	}
 	schedule := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ScheduleDeletion(tx, now, testCaller, org.ID, 30, billing)
 	})
@@ -230,10 +237,11 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 		{"paid again", resume, org.ID, false},
 		{"paused once more", suspend("payment"), org.ID, true},
 		{"blocked for abuse", suspend("abuse"), org.ID, false},
-		{"unblocked", unblock, org.ID, false},
+		{"unblocked", unblock("active"), org.ID, false},
 		{"deletion scheduled", schedule, org.ID, true},
 		{"blocked while it waits", suspend("abuse"), org.ID, false},
-		{"unblocked, its deletion cancelled", unblock, org.ID, false},
+		{"unblocked while it waits", unblock("deletion_scheduled"), org.ID, true},
+		{"deletion cancelled", resume, org.ID, false},
 		{"deletion scheduled again", schedule, org.ID, true},
 		{"the date comes", dateComes, org.ID, false},
 		{"the holder asks for the deletion", func() error { _, err := erase(t, s, "asked", "asked-holder", "totp"); return err }, "asked", true},
@@ -352,8 +360,10 @@ func TestClosedDeletionTurnsAppsOffInTheFeed(t *testing.T) {
 	check("blocked for abuse", "suspended", true, false)
 	schedule()
 	check("blocked, then scheduled", "deletion_scheduled", false, false)
+	liftBlock(t, s, org.ID, "deletion_scheduled")
+	check("the block lifted", "deletion_scheduled", true, true)
 	resume()
-	check("the block lifted", "active", true, false)
+	check("the deletion taken back", "active", true, false)
 	suspend("abuse")
 	schedule()
 	deleteAfter(1000000000)
