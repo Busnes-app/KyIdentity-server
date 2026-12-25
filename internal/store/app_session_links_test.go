@@ -707,7 +707,7 @@ func TestMarkerTimeIsTakenUnderTheLock(t *testing.T) {
 	u := createTestUser(t, s)
 	before := time.Now().Unix()
 	if err := s.inTx(func(tx *sql.Tx) error {
-		return endEverywhereTx(tx, time.Now().UTC().Add(-time.Hour), logoutPasswordChange, u.ID)
+		return endEverywhereTx(tx, time.Now().UTC().Add(-time.Hour), logoutPasswordChange, []string{u.ID})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -846,6 +846,7 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 		"endSessionsAtVersion44Tx":   "browser sessions past the hosted limit: an expiry",
 		"revokeUsersLostAppAccessTx": "workstation sessions; enqueueLogoutTx covers the apps' links",
 		"endUserClientTx":            "workstation sessions; enqueueLogoutTx covers the app's links",
+		"endWorkstationsTx":          "for those two",
 		"UpdateWorkstationApp":       "one workstation app's sessions",
 		"invalidateAppGrantsTx":      "one app for everybody; enqueueLogoutTx covers its links",
 		"EndReplayedDeviceCode":      "one named workstation session",

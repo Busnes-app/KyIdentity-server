@@ -181,15 +181,36 @@ func resourceOrgTx(q interface {
 	QueryRow(string, ...any) *sql.Row
 }, resourceID string) (string, error) {
 	var org sql.NullString
-	if err := q.QueryRow(`SELECT COALESCE((SELECT org_id FROM users WHERE id=?),(SELECT org_id FROM directory_groups WHERE id=?),
- (SELECT org_id FROM sync_resource_state WHERE resource_id=? LIMIT 1),(SELECT org_id FROM account_sync_events WHERE user_id=? LIMIT 1),
- (SELECT org_id FROM scim_user_links WHERE local_id=? LIMIT 1),(SELECT id FROM orgs WHERE id='`+DefaultOrgID+`'))`, resourceID, resourceID, resourceID, resourceID, resourceID).Scan(&org); err != nil {
+	if err := q.QueryRow(`SELECT `+resourceOrgSQL+` FROM json_each(?) r`, idList([]string{resourceID})).Scan(&org); err != nil {
 		return "", err
 	}
 	if !org.Valid {
 		return "", errors.New("store: no org for resource " + resourceID)
 	}
 	return org.String, nil
+}
+
+const (
+	ownOrgSQL      = `(SELECT org_id FROM users WHERE id=r.value),(SELECT org_id FROM directory_groups WHERE id=r.value)`
+	resourceOrgSQL = `COALESCE(` + ownOrgSQL + `,
+ (SELECT org_id FROM sync_resource_state WHERE resource_id=r.value LIMIT 1),(SELECT org_id FROM account_sync_events WHERE user_id=r.value LIMIT 1),
+ (SELECT org_id FROM scim_user_links WHERE local_id=r.value LIMIT 1),(SELECT id FROM orgs WHERE id='` + DefaultOrgID + `'))`
+)
+
+// resourceOrgsTx is resourceOrgTx for each of resources, which system knows; one without an org
+// is missing. Of somebody deleted it asks for the system's own rows first: they have an index.
+func resourceOrgsTx(tx *sql.Tx, system string, resources []string) (map[string]string, error) {
+	found, err := scanPairs(tx.Query(`SELECT r.value,COALESCE(`+ownOrgSQL+`,
+ (SELECT org_id FROM sync_resource_state WHERE system_id=? AND resource_id=r.value),(SELECT org_id FROM scim_user_links WHERE system_id=? AND local_id=r.value),
+ `+resourceOrgSQL+`,'') FROM json_each(?) r`, system, system, idList(resources)))
+	if err != nil {
+		return nil, err
+	}
+	orgs := make(map[string]string, len(found))
+	for _, f := range found {
+		orgs[f.systemID] = f.resourceID
+	}
+	return orgs, nil
 }
 
 // requireOrgConnectorTx is ErrNotFound unless the inbound SCIM connector is the org's.

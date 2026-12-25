@@ -110,14 +110,18 @@ func (s *Store) GroupEnrollmentPolicy(groupID string) (EnrollmentPolicy, error) 
 
 // Policy membership changes invalidate old grants even on relaxation. Otherwise a
 // remove/re-add could revive an old code or online token before it expires.
-func invalidateUserEnrollmentTx(tx *sql.Tx, userID string) error {
-	for _, query := range []string{`DELETE FROM authorization_codes WHERE user_id=?`, `DELETE FROM authorization_interactions WHERE user_id=?`,
-		`DELETE FROM forward_codes WHERE user_id=?`, `DELETE FROM forward_sessions WHERE user_id=?`} {
-		if _, err := tx.Exec(query, userID); err != nil {
+func invalidateUserEnrollmentTx(tx *sql.Tx, users ...string) error {
+	if len(users) == 0 {
+		return nil
+	}
+	theirs, ids := inListSQL(`user_id`, users)
+	for _, query := range []string{`DELETE FROM authorization_codes WHERE `, `DELETE FROM authorization_interactions WHERE `,
+		`DELETE FROM forward_codes WHERE `, `DELETE FROM forward_sessions WHERE `} {
+		if _, err := tx.Exec(query+theirs, ids); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`, time.Now().UTC(), userID)
+	_, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE `+theirs+` AND revoked_at IS NULL`, time.Now().UTC(), ids)
 	return err
 }
 

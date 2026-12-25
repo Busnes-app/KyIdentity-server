@@ -258,7 +258,7 @@ func (o *OrgStore) ErasureScope(userID string) (*ErasureScope, error) {
 // to every enabled suite webhook, held or not (as deletion's fan-out), and user.deleted to
 // generic SCIM and AD, which only disable. Every payload is the bare inactive user.
 func (s *Store) eraseUserTx(tx *sql.Tx, org string, u *User, audit *AuditEvent, now time.Time) error {
-	if err := offboardErasedTx(tx, org, u.ID, now); err != nil {
+	if err := offboardErasedTx(tx, org, []string{u.ID}, now); err != nil {
 		return err
 	}
 	// Audit rows and alerts that name them go too: as actor or target, or in an audit row's
@@ -359,11 +359,14 @@ func namesPerson(v any, names []string, person bool) bool {
 	return false
 }
 
-// offboardErasedTx ends a user's access, queuing the back-channel logouts owed, and tells
-// every connector, then tombstones the subject. The provisioning and logout rows stay, as
+// offboardErasedTx ends the access of each of users, queuing the back-channel logouts owed, and tells
+// every connector, then tombstones the subjects. The provisioning and logout rows stay, as
 // for any deleted user, so delivery and its evidence outlive the account.
-func offboardErasedTx(tx *sql.Tx, org, userID string, now time.Time) error {
-	if err := revokeUserAccessTx(tx, userID, logoutAccountDeleted, now); err != nil {
+func offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) error {
+	if len(users) == 0 {
+		return nil
+	}
+	if err := revokeUsersAccessTx(tx, users, logoutAccountDeleted, now); err != nil {
 		return err
 	}
 	rows, err := tx.Query(`SELECT id,system_type IN ` + signedWebhookTypes + ` FROM paired_systems WHERE status<>'disabled' ORDER BY id`)
@@ -387,25 +390,30 @@ func offboardErasedTx(tx *sql.Tx, org, userID string, now time.Time) error {
 		return err
 	}
 	for _, s := range systems {
-		d := desiredState{systemID: s.id, resourceID: userID, kind: "user", payload: scimInactivePayload(userID), deleted: true,
-			erased: s.webhook}
-		if err := queueDesiredStateTx(tx, d, now); err != nil {
+		states := make([]desiredState, len(users))
+		for i, id := range users {
+			states[i] = desiredState{systemID: s.id, resourceID: id, kind: "user", payload: scimInactivePayload(id), deleted: true,
+				erased: s.webhook}
+		}
+		if err := queueDesiredStatesTx(tx, states, now); err != nil {
 			return err
 		}
 	}
-	if err := tombstoneTx(tx, org, userID, now); err != nil {
+	if err := tombstoneTx(tx, org, users, now); err != nil {
 		return err
 	}
+	theirs, ids := inListSQL(`user_id`, users)
 	// Delivered profiles hold the name and email. An attempt in flight keeps its payload:
 	// held evidence is never rewritten. forgetProfileTx takes them out once it ends.
-	_, err = tx.Exec(`DELETE FROM account_sync_events WHERE org_id=? AND user_id=? AND status='delivered'`, org, userID)
+	_, err = tx.Exec(`DELETE FROM account_sync_events WHERE org_id=? AND `+theirs+` AND status='delivered'`, org, ids)
 	return err
 }
 
-// tombstoneTx lists a subject as erased, once.
-func tombstoneTx(tx *sql.Tx, org, subject string, now time.Time) error {
+// tombstoneTx lists each of subjects as erased, once, with a revision of its own.
+func tombstoneTx(tx *sql.Tx, org string, subjects []string, now time.Time) error {
 	_, err := tx.Exec(`INSERT INTO erased_subjects(subject,org_id,revision,erased_at)
- SELECT ?,?,(SELECT COALESCE(MAX(revision),0)+1 FROM erased_subjects),? WHERE NOT EXISTS(SELECT 1 FROM erased_subjects WHERE subject=?)`, subject, org, now, subject)
+ SELECT r.value,?,(SELECT COALESCE(MAX(revision),0) FROM erased_subjects)+ROW_NUMBER() OVER (ORDER BY r.value),?
+ FROM (SELECT DISTINCT value FROM json_each(?)) r WHERE NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=r.value)`, org, now, idList(subjects))
 	return err
 }
 
@@ -424,14 +432,12 @@ var (
 // platform audit row (the org's own log goes with it). The org must be deletable: the
 // orgs triggers refuse otherwise.
 func (s *Store) deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.Time) error {
-	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=?`, org))
+	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=? ORDER BY id`, org))
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		if err := offboardErasedTx(tx, org, id, now); err != nil {
-			return err
-		}
+	if err := offboardErasedTx(tx, org, ids, now); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',restore_hold='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
 		return erasureError(err)

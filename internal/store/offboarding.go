@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -12,40 +13,65 @@ import (
 // both run it, so a later account end date can too. deleted sends user.deleted instead
 // of an inactive update.
 func offboardUserTx(tx *sql.Tx, u *User, deleted bool, now time.Time) error {
+	return offboardUsersTx(tx, []*User{u}, deleted, now)
+}
+
+// offboardUsersTx is offboardUserTx for each of users.
+func offboardUsersTx(tx *sql.Tx, users []*User, deleted bool, now time.Time) error {
+	if len(users) == 0 {
+		return nil
+	}
 	// Revoking sessions cascades into pending keyring transfers. Durable envelopes
 	// cascade only on deletion of the user, so re-enabling an account retains them.
 	event := logoutAccountDisabled
 	if deleted {
 		event = logoutAccountDeleted
 	}
-	if err := revokeUserAccessTx(tx, u.ID, event, now); err != nil {
+	ids, by := make([]string, len(users)), make(map[string]*User, len(users))
+	for i, u := range users {
+		ids[i], by[u.ID] = u.ID, u
+	}
+	if err := revokeUsersAccessTx(tx, ids, event, now); err != nil {
 		return err
 	}
-	systems, err := scanStrings(tx.Query(`SELECT s.id FROM paired_systems s WHERE s.status<>'disabled'
- AND (EXISTS(SELECT 1 FROM sync_resource_state st WHERE st.system_id=s.id AND st.resource_id=? AND st.kind='user')
-   OR EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=s.id AND l.local_id=? AND l.kind='user' AND l.remote_id<>'')) ORDER BY s.id`, u.ID, u.ID))
+	held, err := scanPairs(tx.Query(`SELECT DISTINCT s.id,r.value FROM paired_systems s CROSS JOIN json_each(?) r WHERE s.status<>'disabled'
+ AND (EXISTS(SELECT 1 FROM sync_resource_state st WHERE st.system_id=s.id AND st.resource_id=r.value AND st.kind='user')
+   OR EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=s.id AND l.local_id=r.value AND l.kind='user' AND l.remote_id<>'')) ORDER BY s.id,r.value`, idList(ids)))
 	if err != nil {
 		return err
 	}
-	for _, sys := range systems {
-		payload, err := scimUserPayloadTx(tx, u, false, sys)
-		if err != nil {
-			return err
-		}
+	return eachSystem(held, func(system string, holders []string) error {
+		theirs, list := inListSQL(`u.id`, holders)
 		// A remote mapping proves the target holds the account even when no grant was ever
 		// tracked, so it is deactivated rather than forgotten as an undelivered ghost.
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,?,?,'user',TRUE,TRUE,0)`, u.orgID, sys, u.ID); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision)
+ SELECT u.org_id,?,u.id,'user',TRUE,TRUE,0 FROM users u WHERE `+theirs+` ORDER BY u.id`, system, list); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE sync_resource_state SET provisioned=TRUE WHERE system_id=? AND resource_id=? AND NOT provisioned
- AND EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=sync_resource_state.system_id AND l.local_id=sync_resource_state.resource_id AND l.kind='user' AND l.remote_id<>'')`, sys, u.ID); err != nil {
+		theirs, list = inListSQL(`resource_id`, holders)
+		if _, err := tx.Exec(`UPDATE sync_resource_state SET provisioned=TRUE WHERE system_id=? AND `+theirs+` AND NOT provisioned
+ AND EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=sync_resource_state.system_id AND l.local_id=sync_resource_state.resource_id AND l.kind='user' AND l.remote_id<>'')`, system, list); err != nil {
 			return err
 		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: sys, resourceID: u.ID, kind: "user", active: false, payload: payload, deleted: deleted}, now); err != nil {
-			return err
+		for chunk := range slices.Chunk(holders, desiredStateBatch) {
+			them := make([]*User, len(chunk))
+			for i, id := range chunk {
+				them[i] = by[id]
+			}
+			profiles, err := scimUserPayloadsTx(tx, them, false, system)
+			if err != nil {
+				return err
+			}
+			states := make([]desiredState, len(chunk))
+			for i, id := range chunk {
+				states[i] = desiredState{systemID: system, resourceID: id, kind: "user", active: false, payload: profiles[id], deleted: deleted}
+			}
+			if err := queueDesiredStatesTx(tx, states, now); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // OffboardingTarget is one connector's progress toward no longer serving the user.
