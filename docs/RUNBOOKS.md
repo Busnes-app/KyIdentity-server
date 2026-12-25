@@ -22,6 +22,26 @@ reprovisioning at the far end. Check one account either way with
 `GET /api/admin/app-registry/{id}/access-users/{userId}/explain`, which names the grant
 that allows it or the reason it does not.
 
+## Blocking an organisation (multi-tenant)
+
+Staff administrators only, on the staff organisation page: select the organisation and open
+**Organisation seats, storage, restore hold and block**.
+
+1. Choose the kind of abuse and write a short reason, without names or addresses. Only staff
+   can read it, on this page; it is deleted with the organisation. The activity log has the
+   kind (`staff.org_blocked`).
+2. **Block for abuse** asks for a fresh second factor. Members can't sign in from then on, also
+   not to export, and the apps close within about a minute. Nothing is deleted, phones keep
+   their data, and a scheduled deletion keeps its date.
+3. The plan and its payments go on. Stop them at the payment provider if needed.
+
+No platform call lifts the block: `resume` answers `409 org_state`. To lift it, use the same
+place: **Open**, **Keep closed, open payment** (members can export again), or **Lift the block**
+for one that waits for its deletion. That keeps the date, and members can export until then.
+Once the date has passed, nothing is left to open.
+
+An organisation that a restore holds is settled first ([RESTORE.md](RESTORE.md)).
+
 ## Setting up an inbound SCIM connector
 
 The upstream directory pushes accounts to KyIdentity. Create the connector, issue a token,
@@ -317,7 +337,7 @@ After:
 7. Search the audit log between the two times for anything that turned an organisation or an
    app off:
    - an organisation: `platform.suspended`, `platform.deletion_scheduled`,
-     `platform.hosted_expired`, and `account.erased` with `"scope": "org"`. The last one is an
+     `platform.hosted_expired`, `staff.org_blocked`, and `account.erased` with `"scope": "org"`. The last one is an
      account holder's own *Delete everything*, which nobody can hold back.
    - an app: `platform.org_updated` with the app set to `false` in `apps`,
      `admin.staff_org_app_changed`, `admin.app_access_changed`, and

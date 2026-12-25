@@ -149,7 +149,7 @@ export function OrgPicker({ onReady, canEdit = false }: { onReady: (org: string)
     <OrgPickerView current={current} found={found} error={error} busy={busy} query={query}
       onQuery={setQuery} onSearch={search} onSelect={select} />
     {canEdit && current?.kind === 'customer' && <div key={current.id}>
-      <details className="policy-note"><summary>Organisation seats, storage and restore hold</summary><OrgLimits onSettled={status => { setCurrent(value => value?.id === current.id ? { ...value, status } : value); void loadHolds(); }} /></details>
+      <details className="policy-note"><summary>Organisation seats, storage, restore hold and block</summary><OrgLimits onSettled={status => { setCurrent(value => value?.id === current.id ? { ...value, status } : value); void loadHolds(); }} /></details>
       <details className="policy-note"><summary>Organisation MFA policy</summary><AdminEnrollmentPolicies org /></details>
     </div>}</>
   );

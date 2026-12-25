@@ -75,6 +75,13 @@ func (o *OrgStore) exportOrg(ctx context.Context, userID string, staff bool, aud
 	if err != nil {
 		return nil, err
 	}
+	if rows, _ := out["audit"].([]map[string]any); !staff {
+		for _, row := range rows {
+			if row["action"] == "staff.org_blocked" { // why staff blocked it is theirs (staff_blocks.go)
+				row["details_json"] = "{}"
+			}
+		}
+	}
 	if err := orgAuditTx(tx, o.org, audit, nil, time.Now().UTC()); err != nil {
 		return nil, err
 	}

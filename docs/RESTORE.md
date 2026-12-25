@@ -407,14 +407,14 @@ all customer organisations, including deleted ones.
 4. Staff settle each organisation on the staff organisation page, which lists what is still
    held. Take billing's own report beside it: KyIdentity shows the plan, the status in the
    backup and the last sign-in in the activity log, and knows nothing newer. Select the
-   organisation, open **Organisation seats, storage and restore hold** and choose, each with a
+   organisation, open **Organisation seats, storage, restore hold and block** and choose, each with a
    step-up and an entry in the activity log:
    - **Open**, for one that only the restore closes. Also for one that the backup has as unpaid
      or due for deletion, if billing shows it as paid now: billing may have opened it between
      the backup and the restore, and won't do so again. That takes the deletion back.
    - **Keep closed** because of an open payment, abuse or your own decision. One that was
      suspended for abuse or by your own decision before the restore can only stay closed here;
-     open it afterwards in the ordinary way. An open payment never replaces abuse.
+     lift the block afterwards on the same page. An open payment never replaces abuse.
    - **End the hold, keep the deletion**, for one that was scheduled for deletion. It is the only
      choice when the account holder confirmed the deletion.
 

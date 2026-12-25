@@ -463,6 +463,8 @@ func (s *Server) routes() *http.ServeMux {
 	s.adminRoutes = []adminRoute{
 		{"GET", "/api/admin/org/export", permAdmin, orgRoute, true, s.middleware.RateLimit("org_export", 5, 0.1)(http.HandlerFunc(adminH.ExportOrg))},
 		{"POST", "/api/admin/org/restore-hold", permAdmin, orgRoute, true, http.HandlerFunc(adminH.SettleRestore)},
+		{"POST", "/api/admin/org/block", permAdmin, orgRoute, true, http.HandlerFunc(adminH.BlockOrg)},
+		{"POST", "/api/admin/org/block/lift", permAdmin, orgRoute, true, http.HandlerFunc(adminH.LiftOrgBlock)},
 		{"GET", "/api/admin/audit-by-actor", permAdmin, crossOrgRoute, false, http.HandlerFunc(adminH.AuditByActor)},
 		{"GET", "/api/admin/org/limits", permAdmin, orgRoute, false, http.HandlerFunc(adminH.OrgLimits)},
 		{"PUT", "/api/admin/org/limits", permAdmin, orgRoute, true, http.HandlerFunc(adminH.OrgLimits)},
