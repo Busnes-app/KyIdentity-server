@@ -509,7 +509,8 @@ func TestClaimRefreshesLegacyQueuedAppRoles(t *testing.T) {
 			}
 			delete(before, "roles")
 			delete(after, "roles")
-			if kind == "user.mfa_reset" { // a reset that finds the account inactive says why
+			before["userName"] = json.RawMessage(`"` + u.Username + `"`) // renewed like the roles
+			if kind == "user.mfa_reset" {                                // a reset that finds the account inactive says why
 				before["ky_reason"] = json.RawMessage(`"` + UpdateAccessEnded + `"`)
 			}
 			if kind != "user.created" { // each of these ends the sign-ins of an inactive account

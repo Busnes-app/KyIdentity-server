@@ -1061,6 +1061,9 @@ func (e *Engine) identityClaims(user *store.User, clientID, scope string) (map[s
 }
 
 func (e *Engine) identityClaimsFor(user *store.User, app store.AppClaims, scope string) (map[string]any, error) {
+	if e.multiTenant && app.Username == "" {
+		return nil, errors.New("the account is gone") // deleted since user was read
+	}
 	claims := map[string]any{"sub": user.ID}
 	e.addOrg(claims, user.Org().String())
 	if hasScope(scope, "profile") {
