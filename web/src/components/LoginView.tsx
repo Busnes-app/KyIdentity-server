@@ -92,7 +92,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       .catch(err => {
         if (!active || (err instanceof ApiError && err.status === 404)) return;
         setHostedPasskey(true);
-        if (profile === 'krotri') setHosted(true);
+        if (profile !== 'ky') setHosted(true);
       });
     return () => { active = false; };
   }, []);

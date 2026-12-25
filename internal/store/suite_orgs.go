@@ -94,8 +94,10 @@ type SuiteOrg struct {
 	// the org_apps row stays, so a resume brings it back.
 	Enabled bool `json:"enabled"`
 	// Export: the org's members may sign in to export although it is not active.
-	Export bool            `json:"export,omitempty"`
-	Quotas json.RawMessage `json:"quotas"`
+	Export bool `json:"export,omitempty"`
+	// DeleteAfter (Unix seconds) is when an export before a deletion ends, for the app to show.
+	DeleteAfter *int64          `json:"delete_after,omitempty"`
+	Quotas      json.RawMessage `json:"quotas"`
 	// Storage is a customer org's pool (Org storage pool); absent for the staff org.
 	Storage *SuiteStorage `json:"storage,omitempty"`
 	// Only KyPost and KyDrive receive these. Billing, never editable Quotas, owns their authority.
@@ -138,7 +140,7 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 	}
 	rows, err := p.s.rdb.Query(`SELECT o.id,o.status,o.revision,o.home_region,
  (o.status<>'deleted' AND (o.status<>'deletion_scheduled' OR `+orgExportSQL("o")+`) AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),`+orgExportSQL("o")+`,
- o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at
+ o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at,o.delete_after
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR oa.app_id IS NOT NULL)
  AND (o.revision,o.id)>(?,?) AND (?<>'' OR o.revision>?)
@@ -152,11 +154,14 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 		var o SuiteOrg
 		var quotas, kind, plan string
 		var storage, perSeat, seats int64
-		var over, paid sql.NullInt64
-		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &o.Export, &kind, &storage, &perSeat, &seats, &over, &plan, &paid); err != nil {
+		var over, paid, del sql.NullInt64
+		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &o.Export, &kind, &storage, &perSeat, &seats, &over, &plan, &paid, &del); err != nil {
 			return nil, err
 		}
 		o.Quotas = json.RawMessage(quotas)
+		if o.Export && o.Status == "deletion_scheduled" && del.Valid {
+			o.DeleteAfter = &del.Int64
+		}
 		if clientID == "kypost" || clientID == "kydrive" {
 			o.ExternalSend, o.ExternalSendSince = externalSendState(paid, now)
 		}
