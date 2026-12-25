@@ -21,7 +21,8 @@ import (
 // copy of one database migrated once per test binary: migrating costs about a second
 // under -race, paid by every test. On Postgres a brand-new test schema applies the current
 // schema in one transaction instead of one transaction per migration. Tests about
-// migrations call New. Outside test binaries and for an existing path, it is New.
+// migrations call New. Outside test binaries it is New. An existing SQLite path is started
+// by New and then opened without a sync on every write, as a new one is.
 func NewTest(dbPath string) (*Store, error) {
 	s, err := newTest(dbPath)
 	if s != nil && testing.Testing() {
@@ -46,7 +47,7 @@ func newTest(dbPath string) (*Store, error) {
 
 // newTestSQLiteFixture creates a fresh SQLite test database from the cached template
 // (even when KYIDENTITY_TEST_DATABASE_URL is set, for SQLite<->Postgres copy and schema
-// comparison tests). If dbPath already exists, it opens it via New.
+// comparison tests). If dbPath already exists, New starts it first.
 func newTestSQLiteFixture(dbPath string) (*Store, error) {
 	tmpl, err := sqliteTemplate()
 	if err != nil {
@@ -65,9 +66,16 @@ func newTestSQLiteFixture(dbPath string) (*Store, error) {
 	}
 	err = os.Link(f.Name(), dbPath)
 	if errors.Is(err, os.ErrExist) {
-		return New(dbPath)
-	}
-	if err != nil {
+		// New runs what every start runs. Its connections sync each write to disk, so a slow
+		// disk could hold the write lock for longer than another writer waits.
+		s, err := New(dbPath)
+		if err != nil || s.postgres {
+			return s, err
+		}
+		if err := s.Close(); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
 		return nil, err
 	}
 	return newTestSQLite(dbPath)
