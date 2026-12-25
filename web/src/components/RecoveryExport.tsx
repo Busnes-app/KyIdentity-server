@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { apiRequest, errorMessage } from '../api';
+import { errorMessage } from '../api';
 import { names } from '../brand';
 import { exportError, exportRecovery, parseRecoveryRequest, type RecoveryRequest, type SignedExport } from '../recoveryExport';
+import { resyncApp } from '../resend';
 import { cancelStepUp } from '../stepUp';
 import type { PairedSystem } from '../types';
 import { Modal } from './Modal';
@@ -90,11 +91,11 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
     mark('sending');
     setError('');
     try {
-      await apiRequest(`${base}/resync`, { method: 'POST', body: JSON.stringify({ nonce }) });
+      await resyncApp(system, requestGrant, nonce);
       mark('queued');
     } catch (err) {
       mark();
-      setError(errorMessage(err, 'Could not start the resync'));
+      if (!isCancelled(err)) setError(errorMessage(err, 'Could not start the resync'));
     }
   };
   const copy = async () => {
