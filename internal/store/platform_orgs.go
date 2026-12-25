@@ -415,7 +415,7 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	}
 	details := map[string]any{"billing_ref": req.BillingRef, "plan": req.Plan, "max_seats": req.MaxSeats, "home_region": req.HomeRegion, "revision": req.Revision}
 	if req.FirstPaymentCompletedAt != nil {
-		details["first_payment_completed_at"] = *req.FirstPaymentCompletedAt
+		details["first_payment_completed_at"] = firstPayment(*req.FirstPaymentCompletedAt, now)
 	}
 	if len(apps) > 0 {
 		details["apps"] = apps
@@ -561,7 +561,7 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 	}
 	details := map[string]any{"revision": req.Revision}
 	if req.FirstPaymentCompletedAt != nil && o.FirstPaymentCompletedAt == nil {
-		details["first_payment_completed_at"] = *req.FirstPaymentCompletedAt
+		details["first_payment_completed_at"] = firstPayment(*req.FirstPaymentCompletedAt, now)
 	}
 	name, plan := o.Name, o.Plan
 	if req.Name != nil {

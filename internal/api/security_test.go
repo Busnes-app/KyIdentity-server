@@ -916,13 +916,26 @@ func TestIssuedCSRFTokenIsAccepted(t *testing.T) {
 // standing in for the operator re-entering their password and authenticator code.
 func mintStepUp(t *testing.T, srv *Server, sessionToken, operation string) string {
 	t.Helper()
-	return mintFactorStepUp(t, srv, sessionToken, operation, "")
+	return mintStepUpForOrg(t, srv, sessionToken, operation, "")
 }
 
 // mintStepUpForOrg issues a fresh single-use step-up grant bound to org when non-empty.
 func mintStepUpForOrg(t *testing.T, srv *Server, sessionToken, operation, org string) string {
 	t.Helper()
-	return mintFactorStepUp(t, srv, sessionToken, stepUpBoundOperation(operation, org), "")
+	sess, err := srv.store.GetSessionByTokenHash(crypto.HashSHA256(sessionToken), time.Hour)
+	if err != nil || sess == nil {
+		t.Fatalf("no live session behind the test cookie: %v", err)
+	}
+	// As the real step-up: whoever has a factor proves one.
+	methods, err := srv.auth.stepUpMethods(sess.UserID, operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factor := ""
+	if len(methods) > 0 {
+		factor = methods[0]
+	}
+	return mintFactorStepUp(t, srv, sessionToken, stepUpBoundOperation(operation, org), factor)
 }
 
 // mintFactorStepUp is mintStepUp for a grant that proved factor ("" for the password alone).

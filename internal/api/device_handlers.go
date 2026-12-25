@@ -487,8 +487,14 @@ func (h *DeviceHandler) EnableTOTP(w http.ResponseWriter, r *http.Request) {
 	enabled := h.audit.Prepare("mfa.totp_enabled", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	// Replacing an authenticator app logs out every other session. If the replacement was an
 	// attacker with a stolen cookie, the legitimate user keeps nothing; if it was the
-	// legitimate user, the stolen cookie is what gets cut. A first one replaces nothing.
-	if err := h.mfaEngine.EnrollUserTOTP(user.Org(), user.ID, req.Secret, sess.ID, enabled.Row); err != nil {
+	// legitimate user, the stolen cookie is what gets cut. A first one replaces nothing and
+	// ends only what the password alone had opened (store.EnrollTOTP).
+	err := h.mfaEngine.EnrollUserTOTP(user.Org(), user.ID, req.Secret, sess.ID, crypto.HashSHA256(r.Header.Get(StepUpHeader)), enabled.Row)
+	if errors.Is(err, store.ErrStepUpNeedsFactor) {
+		writeStepUpError(w, errStepUpRequired)
+		return
+	}
+	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
