@@ -112,7 +112,18 @@ func (h *AdminHandler) OrgLimits(w http.ResponseWriter, r *http.Request) {
 			staffPlatformError(w, err)
 			return
 		}
-		writeGroupJSON(w, org)
+		// What staff need to settle a hold, and KyIdentity knows.
+		var last *time.Time
+		if org.RestoreHold != "" {
+			if last, err = h.store.Platform().LastSignIn(orgStore(r).ID()); err != nil {
+				staffPlatformError(w, err)
+				return
+			}
+		}
+		writeGroupJSON(w, struct {
+			*store.PlatformOrg
+			LastSignIn *time.Time `json:"last_sign_in,omitempty"`
+		}{org, last})
 		return
 	}
 	var req struct {
@@ -142,8 +153,8 @@ func staffPlatformError(w http.ResponseWriter, err error) {
 	platformError(w, status, code, extra)
 }
 
-// RestoreHolds lists the organisations a restore still holds, to look at only: billing's
-// staff decide about each of them (settleRestore).
+// RestoreHolds lists the organisations a restore still holds, which staff settle one
+// by one (SettleRestore).
 func (h *AdminHandler) RestoreHolds(w http.ResponseWriter, r *http.Request) {
 	if !h.multiTenant {
 		http.NotFound(w, r)
@@ -157,18 +168,15 @@ func (h *AdminHandler) RestoreHolds(w http.ResponseWriter, r *http.Request) {
 	writeGroupJSON(w, holds)
 }
 
-// ResumeRestoredOrg opens an org that only a restore holds, without asking billing: the way
-// out while billing is down. It uses the org's own revision as its concurrency token and never
-// alters billing_revision or lifts a billing-owned suspension or deletion schedule.
-func (h *AdminHandler) ResumeRestoredOrg(w http.ResponseWriter, r *http.Request) {
+// SettleRestore ends the restore's hold on the selected org as staff decided: open, or closed
+// for a reason. Billing isn't asked. The org's own revision is the concurrency token, and
+// billing_revision stays as it is.
+func (h *AdminHandler) SettleRestore(w http.ResponseWriter, r *http.Request) {
 	if !h.multiTenant {
 		http.NotFound(w, r)
 		return
 	}
-	var req struct {
-		OrgRevision       int64  `json:"org_revision"`
-		RestoreGeneration string `json:"restore_generation,omitempty"`
-	}
+	var req store.RestoreSettlement
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	d.DisallowUnknownFields()
 	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF {
@@ -176,12 +184,12 @@ func (h *AdminHandler) ResumeRestoredOrg(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	u := GetUserFromContext(r.Context())
-	tx, err := h.store.Platform().ResumeOrgForStaff(orgStore(r).ID(), req.OrgRevision, &store.AuditEvent{ID: uuid.NewString(), ActorID: u.ID, ActorUsername: u.Username, IPAddress: h.middleware.ClientIP(r), UserAgent: r.UserAgent()}, req.RestoreGeneration)
+	org, err := h.store.Platform().SettleRestore(orgStore(r).ID(), req, &store.AuditEvent{ID: uuid.NewString(), ActorID: u.ID, ActorUsername: u.Username, IPAddress: h.middleware.ClientIP(r), UserAgent: r.UserAgent()})
 	if err != nil {
 		staffPlatformError(w, err)
 		return
 	}
-	writeGroupJSON(w, tx)
+	writeGroupJSON(w, org)
 }
 
 func (h *AdminHandler) ExportOrg(w http.ResponseWriter, r *http.Request) {

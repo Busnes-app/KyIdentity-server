@@ -462,7 +462,7 @@ func (s *Server) routes() *http.ServeMux {
 	// binds to this session and operation, and authorizes exactly one change.
 	s.adminRoutes = []adminRoute{
 		{"GET", "/api/admin/org/export", permAdmin, orgRoute, true, s.middleware.RateLimit("org_export", 5, 0.1)(http.HandlerFunc(adminH.ExportOrg))},
-		{"POST", "/api/admin/org/resume", permAdmin, orgRoute, true, http.HandlerFunc(adminH.ResumeRestoredOrg)},
+		{"POST", "/api/admin/org/restore-hold", permAdmin, orgRoute, true, http.HandlerFunc(adminH.SettleRestore)},
 		{"GET", "/api/admin/audit-by-actor", permAdmin, crossOrgRoute, false, http.HandlerFunc(adminH.AuditByActor)},
 		{"GET", "/api/admin/org/limits", permAdmin, orgRoute, false, http.HandlerFunc(adminH.OrgLimits)},
 		{"PUT", "/api/admin/org/limits", permAdmin, orgRoute, true, http.HandlerFunc(adminH.OrgLimits)},

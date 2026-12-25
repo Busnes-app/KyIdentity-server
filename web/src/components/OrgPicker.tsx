@@ -1,4 +1,4 @@
-import { OrgLimits } from './OrgLimits';
+import { backupState, OrgLimits } from './OrgLimits';
 import { AdminEnrollmentPolicies } from './AdminEnrollmentPolicies';
 import React, { useEffect, useState } from 'react';
 import { ApiError, apiJson, errorMessage, isRecord, setStaffOrg } from '../api';
@@ -66,23 +66,16 @@ export async function loadRestoreHolds(load: () => Promise<RestoreHolds>): Promi
   }
 }
 
-const heldState = (o: RestoreHolds['orgs'][number]) =>
-  o.status === 'deletion_scheduled' ? 'was already scheduled for deletion'
-    : o.reason === 'payment' ? 'was already suspended for payment'
-      : o.reason === 'abuse' ? 'was already suspended for abuse'
-        : o.reason === 'operator' ? 'was already suspended by an operator'
-          : 'held by the restore only';
-
-/** Every organisation the last restore still holds or lost. Nothing here changes one. */
+/** Every organisation the last restore still holds or lost. RestoreHoldBox settles a held one. */
 export function RestoreHoldsNotice({ holds, error }: { holds: RestoreHolds | null; error: string | null }) {
   if (error) return <div className="alert-box error" role="alert">{error}</div>;
   if (!holds || holds.held + holds.unknown === 0) return null;
   return (
     <section className="settings-card" aria-label="Organisations after a restore">
-      {holds.held > 0 && <><p role="status"><strong>{holds.held} {holds.held === 1 ? 'organisation is' : 'organisations are'} held after a restore.</strong> Each stays closed until billing settles it. Nothing in it is deleted meanwhile.</p>
+      {holds.held > 0 && <><p role="status"><strong>{holds.held} {holds.held === 1 ? 'organisation is' : 'organisations are'} held after a restore.</strong> Each stays closed until you settle it: find it by its ID, then open its section on seats, storage and restore hold. Nothing in it is deleted meanwhile.</p>
       <details className="policy-note">
         <summary>{holds.orgs.length < holds.held ? `First ${holds.orgs.length} of ${holds.held} held organisations` : 'Held organisations'}</summary>
-        <ul>{holds.orgs.map(o => <li key={o.id}>{o.name} <code>{o.id}</code>: {heldState(o)}</li>)}</ul>
+        <ul>{holds.orgs.map(o => <li key={o.id}>{o.name} <code>{o.id}</code>: {backupState(o.status, o.reason)} in the backup</li>)}</ul>
       </details></>}
       {holds.unknown > 0 && <details className="policy-note">
         <summary>Apps report {holds.unknown} {holds.unknown === 1 ? 'organisation' : 'organisations'} this server doesn’t know</summary>
@@ -174,7 +167,7 @@ export function OrgPicker({ onReady, canEdit = false }: { onReady: (org: string)
     <OrgPickerView current={current} found={found} error={error} busy={busy} query={query}
       onQuery={setQuery} onSearch={search} onSelect={select} />
     {canEdit && current?.kind === 'customer' && <div key={current.id}>
-      <details className="policy-note"><summary>Organisation seats, storage and restore hold</summary><OrgLimits onResumed={() => { setCurrent(value => value?.id === current.id ? { ...value, status: 'active' } : value); void loadHolds(); }} /></details>
+      <details className="policy-note"><summary>Organisation seats, storage and restore hold</summary><OrgLimits onSettled={status => { setCurrent(value => value?.id === current.id ? { ...value, status } : value); void loadHolds(); }} /></details>
       <details className="policy-note"><summary>Organisation MFA policy</summary><AdminEnrollmentPolicies org /></details>
     </div>}</>
   );

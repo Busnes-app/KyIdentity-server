@@ -1047,7 +1047,7 @@ holder's request finds the org already `deleted`, or still inside its grace (`40
 **Restore.** A KyIdentity capsule taken before the click brings back the old directory,
 but every customer org is held, and an active one shows `suspended` /
 `restore_reconciliation`. Live billing and erasure records must be reconciled before
-`settle-restore` ends the hold; never open an org that those
+staff end the hold; never open an org that those
 records say was erased. Apps replace org caches and reset erased-subject cursors before
 customer traffic reopens (`docs/RESTORE.md`). The apps' own restores retain the `deleted`
 tombstone and `erased_subjects` protections (K).
