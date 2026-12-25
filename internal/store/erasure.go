@@ -104,11 +104,31 @@ func migrateErasurePostgres(tx *sql.Tx) error {
 }
 
 // migrateDeletedAccounts adds the record of whose account an org deleted, for CheckPurge.
-// deleteUserTx writes it; erased accounts are in erased_subjects instead. It is never taken
-// back and outlives the org's rows, as erased_subjects does. The ID is random and names nobody.
+// A trigger writes it, so every path does, an older replica included; erased accounts are in
+// erased_subjects instead. It is never taken back and outlives the org's rows, as
+// erased_subjects does. The ID is random and names nobody.
+const (
+	deletedAccountsTableSQL = `CREATE TABLE IF NOT EXISTS deleted_accounts (user_id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id));
+CREATE INDEX IF NOT EXISTS idx_deleted_accounts_org ON deleted_accounts(org_id);
+`
+	deletedAccountSQL = `INSERT INTO deleted_accounts(user_id,org_id) SELECT OLD.id,OLD.org_id WHERE NOT EXISTS(SELECT 1 FROM erased_subjects WHERE subject=OLD.id) ON CONFLICT DO NOTHING;`
+)
+
 func migrateDeletedAccounts(tx *sql.Tx) error {
-	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS deleted_accounts (user_id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id));
-CREATE INDEX IF NOT EXISTS idx_deleted_accounts_org ON deleted_accounts(org_id);`)
+	_, err := tx.Exec(deletedAccountsTableSQL + `CREATE TRIGGER IF NOT EXISTS users_deleted_account AFTER DELETE ON users FOR EACH ROW
+ BEGIN ` + deletedAccountSQL + ` END;`)
+	return err
+}
+
+func migrateDeletedAccountsPostgres(tx *sql.Tx) error {
+	// Wait briefly for each lock: sign-ins queue behind a waiting migration. applyMigration retries.
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(deletedAccountsTableSQL + `CREATE OR REPLACE FUNCTION users_deleted_account() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ ` + deletedAccountSQL + `
+ RETURN NULL; END $$;
+CREATE TRIGGER users_deleted_account AFTER DELETE ON users FOR EACH ROW EXECUTE FUNCTION users_deleted_account();`)
 	return err
 }
 

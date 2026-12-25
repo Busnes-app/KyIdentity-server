@@ -847,8 +847,10 @@ seconds). Ed25519 signs these bytes, and so does SLH-DSA-SHA2-192s (FIPS 205, pu
 context); both signatures are required. The receiver accepts an order for five minutes and
 each nonce once. `internal/purgeorder/testdata/order.json` is a signed example that both
 products test against. Signing takes about a second, one order at a time in each replica.
-Two more requests wait there for up to ten seconds; any other gets `503` with `Retry-After` at
-once, and `503` never means a refusal.
+Each replica takes three of KyPost's requests at once, from the moment it reads their body; two
+of them wait for the third for up to ten seconds. Any other gets `503` with `Retry-After` at
+once, and `503` never means a refusal. Requests that aren't KyPost's never take one of the
+three places.
 
 A refusal is `409 {"error":"<reason>"}`, and nothing is signed:
 

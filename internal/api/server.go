@@ -52,6 +52,7 @@ type Server struct {
 	work         *backupWork
 	admission    *dbAdmission
 	powAdmission *dbAdmission
+	purge        purgeQueue
 	mux          *http.ServeMux
 	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
 	pow *auth.PoW
@@ -118,6 +119,7 @@ func NewServer(
 		admission:   newDBAdmission(admissionLimit),
 		hosted:      config.HostedBuild,
 	}
+	srv.purge = newPurgeQueue(srv.admission)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
 	email, err := mail.DeploymentEmail(cfg.Email)
@@ -180,7 +182,7 @@ func NewServer(
 	srv.mux = mux
 
 	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, newPurgeAdmission(), mux, refusePasswordFields(mm.CSRFValidate(mux))))), mux, requestDeadline)
+	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
@@ -417,7 +419,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /oauth/revoke", oauthH.clientRateLimit("oauth_revoke", 30, 1.0)(http.HandlerFunc(oauthH.Revoke)))
 
 	// Suite directory: server-to-server, HTTP Basic client credentials (docs/SUITE-DIRECTORY.md).
-	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi", purgeKeys: s.cfg.PurgeKeys}
+	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi", purgeKeys: s.cfg.PurgeKeys, purge: s.purge}
 	mux.Handle("GET /api/suite/apps", suiteH.Authenticate(suiteH.Apps))
 	mux.Handle("GET /api/suite/peer", suiteH.Authenticate(suiteH.Peer))
 	mux.Handle("GET /api/suite/people", suiteH.Authenticate(suiteH.People))
@@ -428,7 +430,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("PUT /api/suite/v1/org-domains/{id}/mail-status", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("POST /api/suite/v1/org-domains/{id}/miss", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("GET /api/suite/erased", suiteH.Authenticate(suiteH.Erased))
-	mux.Handle("POST "+purgeOrderPath, suiteH.Authenticate(suiteH.PurgeOrder))
+	mux.Handle("POST "+purgeOrderPath, http.HandlerFunc(suiteH.PurgeOrder))
 	mux.Handle("POST /api/suite/storage", suiteH.Authenticate(suiteH.Storage))
 	mux.Handle("GET /api/suite/storage", suiteH.Authenticate(suiteH.StorageRead))
 

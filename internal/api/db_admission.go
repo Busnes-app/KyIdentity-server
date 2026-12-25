@@ -48,17 +48,31 @@ func powAdmissionLimits(atomicOpen, maxInflight int) (active, waiting int) {
 	return active, waiting
 }
 
-// newPurgeAdmission is the queue of the purge order route: one request signs, which takes
-// about a second, two wait, and a further one is told to come back before it takes one of the
-// slots that every other request needs.
-func newPurgeAdmission() *dbAdmission {
-	a := newDBAdmissionWithQueue(1, 2)
-	a.wait = 10 * time.Second // below requestDeadline
-	return a
+// during runs work with a slot. Without a free one it answers 503 and reports false.
+func (a *dbAdmission) during(w http.ResponseWriter, r *http.Request, work func(*http.Request)) (ran bool) {
+	a.wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		ran = true
+		work(r)
+	})).ServeHTTP(w, r)
+	return ran
 }
 
-func (a *dbAdmission) wrapPublic(pow, purge *dbAdmission, mux *http.ServeMux, next http.Handler) http.Handler {
-	if a == nil && pow == nil && purge == nil {
+// purgeQueue is the purge order route's own. The route holds one of the slots that every
+// other request needs only while it uses the database (db; nil: no limit), never while it
+// reads a body, waits or signs. places bounds the bodies in memory; one request at a time
+// signs, which takes about a second. Only KyPost gets as far as places.
+type purgeQueue struct {
+	db, places, signing *dbAdmission
+}
+
+func newPurgeQueue(db *dbAdmission) purgeQueue {
+	q := purgeQueue{db: db, places: newDBAdmissionWithQueue(3, 0), signing: newDBAdmissionWithQueue(1, 2)}
+	q.signing.wait = 10 * time.Second // below requestDeadline
+	return q
+}
+
+func (a *dbAdmission) wrapPublic(pow *dbAdmission, mux *http.ServeMux, next http.Handler) http.Handler {
+	if a == nil && pow == nil {
 		return next
 	}
 	limited := next
@@ -69,7 +83,6 @@ func (a *dbAdmission) wrapPublic(pow, purge *dbAdmission, mux *http.ServeMux, ne
 	if pow != nil {
 		powLimited = pow.wrap(next)
 	}
-	purgeLimited := purge.wrap(limited)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Match the registered route, not a path prefix: a more specific handler can use the DB.
 		_, pattern := mux.Handler(r)
@@ -80,8 +93,8 @@ func (a *dbAdmission) wrapPublic(pow, purge *dbAdmission, mux *http.ServeMux, ne
 			next.ServeHTTP(w, r)
 		case "GET /api/auth/pow":
 			powLimited.ServeHTTP(w, r)
-		case "POST " + purgeOrderPath:
-			purgeLimited.ServeHTTP(w, r)
+		case "POST " + purgeOrderPath: // takes its slots itself: purgeQueue
+			next.ServeHTTP(w, r)
 		default:
 			limited.ServeHTTP(w, r)
 		}

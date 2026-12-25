@@ -169,6 +169,8 @@ var orgSQLAllowlist = map[string]string{
 	"retireFoldedRecipients":                  "migration: under the install-wide migration lease, expires old emailed links and removes mismatched allocation proof across every org; never grants proof",
 	"migrateEmailVerificationSourcePostgres":  "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 	"migrateSuiteEmailVerificationPostgres":   "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
+	"migrateDeletedAccounts":                  "migration: installs an AFTER DELETE trigger for every org; it records only the triggering OLD row, with its org",
+	"migrateDeletedAccountsPostgres":          "migration: installs an AFTER DELETE trigger for every org; it records only the triggering OLD row, with its org",
 
 	"appSessionLinksTableSQL":        "migration: the kept app session links of every org, keyed by their user",
 	"keepAppSessionLinkSQL":          "trigger: keeps only the deleted row's own link, in any org",

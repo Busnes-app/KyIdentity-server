@@ -33,6 +33,7 @@ type SuiteHandler struct {
 	issuerURL     string
 	// multiTenant scopes groups by org_id and serves /api/suite/orgs (tenancy design).
 	multiTenant bool
+	purge       purgeQueue // PurgeOrder's slots
 	// purgeKeys signs erasure orders (PurgeOrder); nil without KYIDENTITY_PURGE_KEYS_FILE.
 	purgeKeys *purgeorder.Signer
 }

@@ -1268,9 +1268,6 @@ func (s *Store) deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) err
 	if err := s.retireAccountAddressesTx(tx, org, userID, now); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO deleted_accounts(user_id,org_id) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING`, userID, org); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(`DELETE FROM users WHERE org_id = ? AND id = ?`, org, userID); err != nil {
 		return err
 	}

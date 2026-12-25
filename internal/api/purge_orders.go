@@ -27,7 +27,13 @@ var (
 // KyPost database. POST /api/suite/purge-orders, multi-tenant only, KyPost's own client only
 // (docs/SUITE-DIRECTORY.md). The answer is final only once its audit row is stored, and every
 // refusal is audited too and raises an alert.
-func (h *SuiteHandler) PurgeOrder(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
+func (h *SuiteHandler) PurgeOrder(w http.ResponseWriter, r *http.Request) {
+	var caller *store.OAuthClient
+	if !h.purge.db.during(w, r, func(r *http.Request) {
+		h.Authenticate(func(_ http.ResponseWriter, _ *http.Request, c *store.OAuthClient) { caller = c }).ServeHTTP(w, r)
+	}) || caller == nil {
+		return
+	}
 	if !h.multiTenant {
 		suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
@@ -40,80 +46,89 @@ func (h *SuiteHandler) PurgeOrder(w http.ResponseWriter, r *http.Request, caller
 		List     []byte `json:"list"`
 	}
 	details := map[string]any{"scope": "org"}
-	record := func(outcome string) error {
+	// answer sends body once the audit row is stored.
+	answer := func(status int, outcome string, body any) {
 		target := req.OrgID
 		if !opaqueID.MatchString(target) {
 			target = ""
 		}
-		return h.audit.Record("suite.purge_order", "", "", target, "org", h.middleware.ClientIP(r), r.UserAgent(), outcome, details)
+		h.purge.db.during(w, r, func(r *http.Request) {
+			if err := h.audit.Record("suite.purge_order", "", "", target, "org", h.middleware.ClientIP(r), r.UserAgent(), outcome, details); err != nil {
+				suiteUnavailable(w, err)
+				return
+			}
+			suiteJSON(w, status, body)
+		})
 	}
 	refuse := func(status int, reason, subject string) {
 		details["reason"] = reason
 		if opaqueID.MatchString(subject) {
 			details["subject"] = subject
 		}
-		if err := record("denied"); err != nil {
-			suiteUnavailable(w, err)
-			return
-		}
-		suiteJSON(w, status, map[string]string{"error": reason})
+		answer(status, "denied", map[string]string{"error": reason})
 	}
 	// An administrator chooses another app's client ID, so no audit detail names it.
 	if caller.ID != "kypost" {
 		refuse(http.StatusNotFound, "not_found", "")
 		return
 	}
-	body, err := io.ReadAll(r.Body)
-	if err == nil {
-		if refusedPassword(w, body) {
+	h.purge.places.during(w, r, func(r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			if refusedPassword(w, body) {
+				return
+			}
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.DisallowUnknownFields()
+			err = dec.Decode(&req)
+		}
+		list, listErr := purgeorder.ParseList(req.List)
+		if err != nil || listErr != nil || !opaqueID.MatchString(req.OrgID) || !databaseID.MatchString(req.Database) ||
+			(req.Subject == "") != (req.Issuer == "") || req.Subject != "" && !opaqueID.MatchString(req.Subject) {
+			refuse(http.StatusBadRequest, "invalid_request", "")
 			return
 		}
-		dec := json.NewDecoder(bytes.NewReader(body))
-		dec.DisallowUnknownFields()
-		err = dec.Decode(&req)
-	}
-	list, listErr := purgeorder.ParseList(req.List)
-	if err != nil || listErr != nil || !opaqueID.MatchString(req.OrgID) || !databaseID.MatchString(req.Database) ||
-		(req.Subject == "") != (req.Issuer == "") || req.Subject != "" && !opaqueID.MatchString(req.Subject) {
-		refuse(http.StatusBadRequest, "invalid_request", "")
-		return
-	}
-	details["list"], details["mailboxes"], details["users"], details["subjects"] = list.SHA256, list.Mailboxes, list.Users, len(list.Subjects)
-	order := purgeorder.Order{Kind: "org", OrgID: req.OrgID, Issuer: req.Issuer, Subject: req.Subject, Database: req.Database,
-		ListSHA256: list.SHA256, ListCount: list.Count}
-	if req.Subject != "" {
-		order.Kind, details["scope"], details["subject"] = "member", "member", req.Subject
-	}
-	for _, issuer := range append(list.Issuers, req.Issuer) {
-		if issuer != "" && issuer != h.issuerURL {
-			refuse(http.StatusConflict, "other_issuer", "")
-			return
+		details["list"], details["mailboxes"], details["users"], details["subjects"] = list.SHA256, list.Mailboxes, list.Users, len(list.Subjects)
+		order := purgeorder.Order{Kind: "org", OrgID: req.OrgID, Issuer: req.Issuer, Subject: req.Subject, Database: req.Database,
+			ListSHA256: list.SHA256, ListCount: list.Count}
+		if req.Subject != "" {
+			order.Kind, details["scope"], details["subject"] = "member", "member", req.Subject
 		}
-	}
-	facts, err := h.store.Platform().CheckPurge(r.Context(), caller.ID, req.OrgID, req.Subject, list.Subjects)
-	var refusal *store.PurgeRefusal
-	switch {
-	case errors.As(err, &refusal):
-		refuse(http.StatusConflict, refusal.Reason, refusal.Subject)
-		return
-	case err != nil:
-		suiteUnavailable(w, err)
-		return
-	}
-	order.Cell = facts.Cell
-	signed, err := h.purgeKeys.Sign(r.Context(), order)
-	switch {
-	case errors.Is(err, purgeorder.ErrNoKey):
-		refuse(http.StatusConflict, "no_signing_key", "")
-		return
-	case err != nil:
-		suiteUnavailable(w, err)
-		return
-	}
-	details["order"], details["key"], details["cell"], details["unlisted"] = signed.Hash(), signed.KeyID, facts.Cell, facts.Unlisted
-	if err := record("success"); err != nil {
-		suiteUnavailable(w, err)
-		return
-	}
-	suiteJSON(w, http.StatusOK, signed)
+		for _, issuer := range append(list.Issuers, req.Issuer) {
+			if issuer != "" && issuer != h.issuerURL {
+				refuse(http.StatusConflict, "other_issuer", "")
+				return
+			}
+		}
+		h.purge.signing.during(w, r, func(r *http.Request) {
+			var facts *store.PurgeFacts
+			var err error
+			if !h.purge.db.during(w, r, func(r *http.Request) {
+				facts, err = h.store.Platform().CheckPurge(r.Context(), caller.ID, req.OrgID, req.Subject, list.Subjects)
+			}) {
+				return
+			}
+			var refusal *store.PurgeRefusal
+			switch {
+			case errors.As(err, &refusal):
+				refuse(http.StatusConflict, refusal.Reason, refusal.Subject)
+				return
+			case err != nil:
+				suiteUnavailable(w, err)
+				return
+			}
+			order.Cell = facts.Cell
+			signed, err := h.purgeKeys.Sign(r.Context(), order)
+			switch {
+			case errors.Is(err, purgeorder.ErrNoKey):
+				refuse(http.StatusConflict, "no_signing_key", "")
+				return
+			case err != nil:
+				suiteUnavailable(w, err)
+				return
+			}
+			details["order"], details["key"], details["cell"], details["unlisted"] = signed.Hash(), signed.KeyID, facts.Cell, facts.Unlisted
+			answer(http.StatusOK, "success", signed)
+		})
+	})
 }

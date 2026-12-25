@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -46,7 +48,7 @@ func TestPurgeOrders(t *testing.T) {
 		}
 		return rr.Code, out.Error, out.Signed
 	}
-	// There is one place to sign: a caller that isn't known can't hold it with a slow body.
+	// The body of a caller that isn't known is never read.
 	for _, secret := range []string{"", "wrong"} {
 		sent := strings.NewReader(strings.Repeat(" ", maxPurgeOrderBody))
 		r := httptest.NewRequest("POST", purgeOrderPath, sent)
@@ -218,48 +220,91 @@ func TestPurgeOrders(t *testing.T) {
 	}
 }
 
-// The route has its own queue: a burst of requests takes one of the general slots.
+// While one order signs, only KyPost waits behind it: callers that aren't KyPost are answered
+// before the queue. What waits, signs or reads a slow body holds no general slot, and a slow
+// body no signing place.
 func TestPurgeOrdersQueueApart(t *testing.T) {
-	general, purge := newDBAdmissionWithQueue(3, 0), newPurgeAdmission()
-	entered, finish := make(chan struct{}), make(chan struct{})
-	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /other", ok)
-	mux.HandleFunc("POST "+purgeOrderPath, func(w http.ResponseWriter, r *http.Request) {
-		entered <- struct{}{}
-		<-finish
-		ok(w, r)
-	})
-	handler := general.wrapPublic(nil, purge, mux, mux)
-	serve := func(method, path string) *httptest.ResponseRecorder {
+	t.Parallel()
+	line, pub, err := purgeorder.NewKey(1, store.HomeRegionLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := purgeorder.Parse([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, db, _, org, cleanup := multiSuite(t, func(c *config.Config) { c.PurgeKeys, c.MaxInflightRequests = keys, 2 })
+	defer cleanup()
+	kid, cookie := eraseMember(t, srv, db, org, "kid")
+	if code, out := erasePost(t, srv, cookie, kid.Email, eraseGrant(t, srv, cookie, "totp")); code != 200 {
+		t.Fatalf("erase: %d %v", code, out)
+	}
+	body, _ := json.Marshal(map[string]any{"org_id": org.String(), "issuer": srv.cfg.IssuerURL, "subject": kid.ID, "database": strings.Repeat("0a", 16),
+		"list": []byte("subject\t" + srv.cfg.IssuerURL + "\t" + kid.ID + "\n")})
+	serve := func(method, path, client, secret string, body io.Reader) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, body)
+		if client != "" {
+			r.SetBasicAuth(client, secret)
+		}
 		rr := httptest.NewRecorder()
-		handler.ServeHTTP(rr, httptest.NewRequest(method, path, nil))
+		srv.httpServer.Handler.ServeHTTP(rr, r)
 		return rr
 	}
-	codes := make(chan int)
-	for range 3 {
-		go func() { codes <- serve("POST", purgeOrderPath).Code }()
+	order := func(body io.Reader) chan *httptest.ResponseRecorder {
+		answer := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answer <- serve("POST", purgeOrderPath, "kypost", "post-secret", body) }()
+		return answer
 	}
-	<-entered
-	for len(purge.waiting) < 2 {
-		time.Sleep(time.Millisecond)
-	}
-	if rr := serve("POST", purgeOrderPath); rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
-		t.Errorf("a fourth order: %d", rr.Code)
-	}
-	if len(general.active) != 1 {
-		t.Errorf("%d general slots taken, want 1", len(general.active))
-	}
-	if rr := serve("GET", "/other"); rr.Code != http.StatusNoContent {
-		t.Errorf("another request: %d", rr.Code)
-	}
-	for i := range 3 { // the two that waited are served in turn
-		if i > 0 {
-			<-entered
+	reaches := func(what string, queue chan struct{}, n int) {
+		t.Helper()
+		for deadline := time.Now().Add(8 * time.Second); len(queue) != n; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %d, want %d", what, len(queue), n)
+			}
 		}
-		finish <- struct{}{}
-		if code := <-codes; code != http.StatusNoContent {
-			t.Errorf("order %d: %d", i, code)
+	}
+	signed := func(what string, answer chan *httptest.ResponseRecorder) {
+		t.Helper()
+		rr := <-answer
+		var out purgeorder.Signed
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); rr.Code != http.StatusOK || err != nil || !out.Verify(pub) {
+			t.Errorf("%s: %d %.200s", what, rr.Code, rr.Body)
 		}
+	}
+
+	srv.purge.signing.active <- struct{}{} // one order signs
+	waits := order(bytes.NewReader(body))
+	reaches("waiting orders", srv.purge.signing.waiting, 1)
+	pipe, slowBody := io.Pipe()
+	slow := order(pipe)
+	reaches("orders past authentication", srv.purge.places.active, 2)
+	reaches("general slots", srv.admission.active, 0)
+	for range 10 {
+		if rr := serve("POST", purgeOrderPath, "", "", bytes.NewReader(body)); rr.Code != http.StatusUnauthorized {
+			t.Errorf("no credentials: %d", rr.Code)
+		}
+		if rr := serve("POST", purgeOrderPath, "kycalendar", "cal-secret", bytes.NewReader(body)); rr.Code != http.StatusNotFound {
+			t.Errorf("another app: %d", rr.Code)
+		}
+	}
+	if rr := serve("GET", "/api/suite/orgs", "kypost", "post-secret", nil); rr.Code != http.StatusOK {
+		t.Errorf("another route: %d", rr.Code)
+	}
+	if n, m := len(srv.purge.signing.waiting), len(srv.purge.places.active); n != 1 || m != 2 {
+		t.Errorf("%d orders wait and %d have a place, want 1 and 2", n, m)
+	}
+	<-srv.purge.signing.active
+	signed("the order that waited, while a slow body is still coming", waits)
+	if _, err := slowBody.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	slowBody.Close()
+	signed("the slow one", slow)
+
+	for range cap(srv.purge.places.active) {
+		srv.purge.places.active <- struct{}{}
+	}
+	if rr := <-order(bytes.NewReader(body)); rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
+		t.Errorf("one order too many: %d", rr.Code)
 	}
 }
