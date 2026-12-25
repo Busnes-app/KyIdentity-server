@@ -175,7 +175,8 @@ func (s *Store) SessionSubject(tokenHash string, idleTTL time.Duration) (*Sessio
  COALESCE((SELECT `+exportOnlyNowSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser),FALSE),
  COALESCE((SELECT xs.export_only AND `+paymentPausedSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser),FALSE),
  COALESCE((SELECT `+exportUntilSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser AND xs.export_only),0),
- COALESCE((SELECT xs.export_only AND `+orgHolderSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser),FALSE)
+ COALESCE((SELECT xs.export_only AND `+orgHolderSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser),FALSE),
+ COALESCE((SELECT `+endReasonSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser AND xs.export_only),'')
  FROM (SELECT id AS sid, user_id AS suser, session_token_hash AS shash, ip_address AS sip, user_agent AS sua, expires_at AS sexp, created_at AS screated,
   last_active_at AS sactive, primary_authenticated_at AS sprimary, factor_authenticated_at AS sfactor, factor_method AS smethod
   FROM sessions WHERE session_token_hash = ? AND expires_at > ? AND last_active_at > ? AND created_at > ? AND workstation_client_id IS NULL AND `+sessionOrgSQL("sessions")+` AND `+exportOnlyAgeSQL("sessions")+`) s
@@ -184,7 +185,7 @@ func (s *Store) SessionSubject(tokenHash string, idleTTL time.Duration) (*Sessio
 		tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL()), now.Add(-ExportOnlySessionTTL)),
 		&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt,
 		&sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod,
-		&required, &mask, &due, &st.Enrolled, &st.Restricted, &st.ExportOnly, &st.PaymentPaused, &st.ExportUntil, &st.AccountHolder))
+		&required, &mask, &due, &st.Enrolled, &st.Restricted, &st.ExportOnly, &st.PaymentPaused, &st.ExportUntil, &st.AccountHolder, &st.EndReason))
 	if u == nil || err != nil {
 		return nil, nil, nil, err
 	}
