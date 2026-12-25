@@ -103,7 +103,7 @@ func TestRestoreClearsRecoveryState(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM orgs WHERE id=? AND status='suspended'`, org.ID); n != 1 {
 		t.Fatal("the restore did not hold the org")
 	}
-	mustExec(t, s, `UPDATE orgs SET status='active',status_reason='' WHERE id=?`, org.ID)
+	mustExec(t, s, `UPDATE orgs SET status='active',status_reason='',restore_hold='' WHERE id=?`, org.ID)
 	if got := ticketUser(); got != "" {
 		t.Fatalf("a ticket issued before the restore is live for %q after the org resumed", got)
 	}

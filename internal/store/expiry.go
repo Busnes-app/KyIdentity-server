@@ -90,11 +90,15 @@ func scanIDPairs(rows *sql.Rows, err error) ([]idPair, error) {
 	return out, rows.Err()
 }
 
+// assigneeOrgSQL is the org of an app_user_assignments row.
+const assigneeOrgSQL = `(SELECT org_id FROM users WHERE users.id=app_user_assignments.user_id)`
+
 // RunDueExpiries applies every expiry whose instant has passed. Each item commits on
 // its own, so one row that cannot be processed neither blocks the rest nor hides: its
 // failure is audited and returned, and the next pass retries it. The pass only ever
 // removes; an instant extended before the run is not due and is untouched.
-// RunDueExpiries is the housekeeping sweep over every org.
+// RunDueExpiries is the housekeeping sweep over every org but those a restore holds
+// (restore_holds.go).
 func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 	s := p.s
 	var run ExpiryRun
@@ -110,7 +114,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 	// Accounts past their end date are disabled and offboarded. The last administrator
 	// is kept and the refusal audited; the invariant outranks the schedule.
 	// A scan that fails is reported and its step skipped; the repair at the end still runs.
-	ended, err := scanUsers(s.rdb.Query(`SELECT `+userColumns+` FROM users WHERE ends_at IS NOT NULL AND ends_at<=? AND status='active'`, unix))
+	ended, err := scanUsers(s.rdb.Query(`SELECT `+userColumns+` FROM users WHERE ends_at IS NOT NULL AND ends_at<=? AND status='active' AND `+notHeldSQL(`users.org_id`), unix))
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -118,7 +122,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 		var endedNow bool
 		err := s.auditedTx(nil, func(tx *sql.Tx) error {
 			// Re-read under the write lock: an end date moved after the scan is not due.
-			u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=? AND ends_at IS NOT NULL AND ends_at<=? AND status='active'`, due.ID, unix))
+			u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=? AND ends_at IS NOT NULL AND ends_at<=? AND status='active' AND `+notHeldSQL(`users.org_id`), due.ID, unix))
 			if err != nil || u == nil {
 				return err
 			}
@@ -159,7 +163,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 	// Expired memberships leave the group the way a removal does: roles mapped through
 	// the group end, and a required MFA policy no longer applies. The administrator who
 	// scheduled the instant already spent step-up; no live session is needed now.
-	members, err := scanIDPairs(s.rdb.Query(`SELECT group_id,user_id FROM group_memberships WHERE expires_at IS NOT NULL AND expires_at<=?`, unix))
+	members, err := scanIDPairs(s.rdb.Query(`SELECT group_id,user_id FROM group_memberships WHERE expires_at IS NOT NULL AND expires_at<=? AND `+notHeldSQL(`group_memberships.org_id`), unix))
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -178,14 +182,14 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 		}
 	}
 
-	assignments, err := scanIDPairs(s.rdb.Query(`SELECT app_id,user_id FROM app_user_assignments WHERE expires_at IS NOT NULL AND expires_at<=?`, unix))
+	assignments, err := scanIDPairs(s.rdb.Query(`SELECT app_id,user_id FROM app_user_assignments WHERE expires_at IS NOT NULL AND expires_at<=? AND `+notHeldSQL(assigneeOrgSQL), unix))
 	if err != nil {
 		errs = append(errs, err)
 	}
 	for _, d := range assignments {
 		var expired bool
 		err := s.auditedTx(nil, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`DELETE FROM app_user_assignments WHERE app_id=? AND user_id=? AND expires_at IS NOT NULL AND expires_at<=?`, d.a, d.b, unix)
+			res, err := tx.Exec(`DELETE FROM app_user_assignments WHERE app_id=? AND user_id=? AND expires_at IS NOT NULL AND expires_at<=? AND `+notHeldSQL(assigneeOrgSQL), d.a, d.b, unix)
 			if err != nil {
 				return err
 			}
@@ -231,7 +235,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 // expireMembershipTx ends one membership whose instant has passed, with everything that
 // follows from it. It reports false when there is none: a renewal after the caller's scan stands.
 func expireMembershipTx(tx *sql.Tx, now time.Time, groupID, userID string) (bool, error) {
-	res, err := tx.Exec(`DELETE FROM group_memberships WHERE group_id=? AND user_id=? AND expires_at IS NOT NULL AND expires_at<=?`, groupID, userID, now.Unix())
+	res, err := tx.Exec(`DELETE FROM group_memberships WHERE group_id=? AND user_id=? AND expires_at IS NOT NULL AND expires_at<=? AND `+notHeldSQL(`group_memberships.org_id`), groupID, userID, now.Unix())
 	if err != nil {
 		return false, err
 	}

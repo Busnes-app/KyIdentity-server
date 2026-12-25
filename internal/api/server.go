@@ -472,6 +472,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/org/enrollment-policies", permAdmin, orgRoute, true, http.HandlerFunc(adminH.SetEnrollmentPolicy)},
 
 		{"GET", "/api/admin/orgs", permDirectory, crossOrgRoute, false, http.HandlerFunc(adminH.FindOrgs)},
+		{"GET", "/api/admin/restore-holds", permAdmin, platformRoute, false, http.HandlerFunc(adminH.RestoreHolds)},
 		{"GET", "/api/admin/office-networks/report", permAdmin, crossOrgRoute, false, http.HandlerFunc(s.office.Report)},
 		{"GET", "/api/admin/enrollment-policies", permRead, platformRoute, false, http.HandlerFunc(adminH.ListEnrollmentPolicies)},
 		{"POST", "/api/admin/enrollment-policies/preview", permAdmin, platformRoute, false, http.HandlerFunc(adminH.PreviewEnrollmentPolicy)},

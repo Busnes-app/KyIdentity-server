@@ -268,33 +268,98 @@ func TestHolderDirectoryExportOverHTTP(t *testing.T) {
 	}
 }
 
-// A billing retry from after the capsule can have a higher revision than the restored
-// row. It still must not reopen a restored org without acknowledging this restore.
-func TestRestoreRefusesOldBillingResume(t *testing.T) {
+// A held organisation answers every changing platform call with one code and stays as it is,
+// billing's number included, whatever the call and however high its revision. Only
+// settle-restore gets through.
+func TestHeldOrgRefusesEveryPlatformWrite(t *testing.T) {
 	t.Parallel()
 	ps := newPlatformSuite(t)
-	org := ps.create("restore-resume", "restore-holder@example.test")
-	id := org["id"].(string)
+	id := ps.create("restore-resume", "restore-holder@example.test")["id"].(string)
+	holder := ps.activate("restore-holder@example.test")
+	held, _, _ := ps.holderToken(id, holder)
 	if err := ps.db.SetSetting(store.TenancySetting, "multi"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ps.db.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
 		t.Fatal(err)
 	}
-	for key, body := range map[string]string{"old-retry": `{"revision":999}`, "old-generation": `{"revision":999,"restore_generation":"before-restore"}`} {
-		code, _, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/resume", key, body)
-		if code != 409 || !strings.Contains(out, "restore_reconciliation_required") {
-			t.Fatal(code, out)
-		}
-	}
-	code, read, out := ps.call(ps.billing, "GET", "/platform/v1/orgs/"+id, "", "")
-	generation, _ := read["restore_generation"].(string)
-	if code != 200 || generation == "" || read["status"] != "suspended" {
+	base := "/platform/v1/orgs/" + id
+	code, before, out := ps.call(ps.billing, "GET", base, "", "")
+	generation, _ := before["restore_hold"].(string)
+	if code != 200 || generation == "" || generation != before["restore_generation"] || before["status"] != "suspended" {
 		t.Fatal(code, out)
 	}
-	body := fmt.Sprintf(`{"revision":999,"restore_generation":%q}`, generation)
-	code, resumed, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/resume", "confirmed", body)
-	if code != 200 || resumed["status"] != "active" {
+	orgs, members := ps.token(store.ScopeOrgsWrite, store.ScopeOrgsDelete), ps.token(store.ScopeMembersWrite)
+	routes := 0
+	for _, c := range [][2]string{
+		{"PATCH ", `{"revision":999,"max_seats":9}`},
+		{"POST /suspend", `{"revision":999,"reason":"payment"}`},
+		{"POST /resume", `{"revision":999}`},
+		{"POST /resume", fmt.Sprintf(`{"revision":999,"restore_generation":%q}`, generation)},
+		{"POST /schedule-deletion", `{"revision":999,"grace_days":30}`},
+		{"POST /expire-hosted", `{"revision":999,"delete_after":9999999999}`},
+		{"POST /resume-hosted", `{"revision":999,"delete_after":9999999999}`},
+		{"DELETE ", ""},
+		{"POST /terminate", ""},
+		{"POST /members", `{"email":"new@example.test","name":"New"}`},
+		{"POST /members/" + holder.ID + "/resend-invite", ""},
+		{"POST /members/" + holder.ID + "/disable", ""},
+		{"POST /members/" + holder.ID + "/enable", ""},
+		{"DELETE /members/" + holder.ID, ""},
+		{"POST /members/" + holder.ID + "/restore", ""},
+		{"POST /members/" + holder.ID + "/erase", `{"confirm":"x"}`},
+	} {
+		method, path, _ := strings.Cut(c[0], " ")
+		routes++
+		token := orgs
+		if strings.HasPrefix(path, "/members") {
+			token = members
+		}
+		code, _, out := ps.callHolder(token, method, base+path, fmt.Sprintf("held-%d", routes), c[1], held)
+		if code != 409 || !strings.Contains(out, `"restore_reconciliation_required"`) {
+			t.Errorf("%s: %d %s", c[0], code, out)
+		}
+	}
+	// This one changes nothing here; it only hands out no grant.
+	if code, _, out := ps.callHolder(ps.token(store.ScopeKyPostOrgBlocks), "POST", base+"/kypost/org-blocks-grant", "", "", held); code != 403 {
+		t.Error(code, out)
+	}
+	if _, after, out := ps.call(ps.billing, "GET", base, "", ""); after["revision"] != before["revision"] || after["org_revision"] != before["org_revision"] || after["restore_hold"] != generation {
+		t.Fatal(out)
+	}
+
+	settle := func(key, body string) (int, map[string]any, string) {
+		return ps.call(ps.billing, "POST", base+"/settle-restore", key, body)
+	}
+	for body, want := range map[string]string{
+		`{"restore_generation":"older","revision":999,"status":"active"}`:                                  "restore_reconciliation_required",
+		fmt.Sprintf(`{"restore_generation":%q,"revision":0,"status":"active"}`, generation):                "stale_revision",
+		fmt.Sprintf(`{"restore_generation":%q,"revision":999,"status":"deletion_scheduled"}`, generation):  "org_state",
+		fmt.Sprintf(`{"restore_generation":%q,"revision":999,"status":"suspended"}`, generation):           "invalid_request",
+		fmt.Sprintf(`{"restore_generation":%q,"revision":999,"status":"active","extra":true}`, generation): "invalid_request",
+	} {
+		if code, _, out := settle(want+body[:30], body); code < 400 || !strings.Contains(out, want) {
+			t.Fatal(body, code, out)
+		}
+	}
+	if code, _, out := ps.call(ps.token(store.ScopeOrgsRead), "POST", base+"/settle-restore", "scope", `{}`); code != 403 {
+		t.Fatal(code, out)
+	}
+	open := fmt.Sprintf(`{"restore_generation":%q,"revision":999,"status":"active","max_seats":9}`, generation)
+	for _, key := range []string{"first", "first", "second"} { // a replay, and staff pressing again
+		code, o, out := settle(key, open)
+		if code != 200 || o["status"] != "active" || o["max_seats"] != 9.0 || o["restore_hold"] != nil || o["revision"] != 999.0 {
+			t.Fatal(key, code, out)
+		}
+	}
+	// From here on the ordinary calls work again and need not name the restore.
+	if code, _, out := ps.call(ps.billing, "POST", base+"/suspend", "after", `{"revision":1000,"reason":"payment"}`); code != 200 {
+		t.Fatal(code, out)
+	}
+	if code, _, out := ps.call(ps.billing, "POST", base+"/resume", "after-old", `{"revision":1001,"restore_generation":"older"}`); code != 409 || !strings.Contains(out, "restore_reconciliation_required") {
+		t.Fatal(code, out)
+	}
+	if code, o, out := ps.call(ps.billing, "POST", base+"/resume", "after-resume", `{"revision":1001}`); code != 200 || o["status"] != "active" {
 		t.Fatal(code, out)
 	}
 }

@@ -142,9 +142,24 @@ func staffPlatformError(w http.ResponseWriter, err error) {
 	platformError(w, status, code, extra)
 }
 
-// ResumeRestoredOrg is an explicit staff confirmation for an org suspended after a
-// restore. It uses the org's own revision as its concurrency token and never alters
-// billing_revision or lifts a billing-owned suspension or deletion schedule.
+// RestoreHolds lists the organisations a restore still holds, to look at only: billing's
+// staff decide about each of them (settleRestore).
+func (h *AdminHandler) RestoreHolds(w http.ResponseWriter, r *http.Request) {
+	if !h.multiTenant {
+		http.NotFound(w, r)
+		return
+	}
+	holds, err := h.store.Platform().RestoreHolds()
+	if err != nil {
+		staffPlatformError(w, err)
+		return
+	}
+	writeGroupJSON(w, holds)
+}
+
+// ResumeRestoredOrg opens an org that only a restore holds, without asking billing: the way
+// out while billing is down. It uses the org's own revision as its concurrency token and never
+// alters billing_revision or lifts a billing-owned suspension or deletion schedule.
 func (h *AdminHandler) ResumeRestoredOrg(w http.ResponseWriter, r *http.Request) {
 	if !h.multiTenant {
 		http.NotFound(w, r)

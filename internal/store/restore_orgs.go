@@ -13,7 +13,8 @@ const restoreOrgReason = "restore_reconciliation"
 const RestoreGenerationSetting = "org_restore_generation"
 
 // A capsule cannot tell us about cancellations or erasures after it was taken. Billing
-// must reconcile against its live ledger before any restored customer is admitted.
+// must reconcile against its live ledger before any restored customer is admitted, so every
+// organisation that isn't deleted gets this restore's hold (restore_holds.go).
 func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, error) {
 	var multi bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value='multi')`, TenancySetting).Scan(&multi); err != nil || !multi {
@@ -73,10 +74,15 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 			return 0, err
 		}
 		if status == "active" {
-			if _, err := tx.Exec(`UPDATE orgs SET status='suspended',status_reason=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, restoreOrgReason, now, id); err != nil {
+			if _, err := tx.Exec(`UPDATE orgs SET status='suspended',status_reason=?,restore_hold=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, restoreOrgReason, generation, now, id); err != nil {
 				return 0, err
 			}
 			held++
+		} else if status != "deleted" {
+			// raiseFeedRevisionsTx gives it a new revision below.
+			if _, err := tx.Exec(`UPDATE orgs SET restore_hold=? WHERE id=?`, generation, id); err != nil {
+				return 0, err
+			}
 		}
 		// Include already suspended, scheduled and deleted orgs in billing reconciliation.
 		if err := queuePlatformEventTx(tx, id, "org.restore_reconciliation_required", "", "", now); err != nil {

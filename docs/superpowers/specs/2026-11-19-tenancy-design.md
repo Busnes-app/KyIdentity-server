@@ -743,8 +743,8 @@ The private platform org response exposes `hosted_holder_activated_at` when pres
 - `POST /platform/v1/orgs/{id}/resume-hosted` (`orgs:write`) carries the same
   `delete_after` plus a new revision. It can complete an accepted conversion after
   the previous deadline while the org still exists. It applies only to the exact
-  hosted expiry, respects erasure holds, and queues `org.resumed`. After a restore it needs
-  the present `restore_generation`, as `resume` does.
+  hosted expiry, respects erasure holds, and queues `org.resumed`. While a restore holds the org it
+  is refused like every other changing call.
 
 **Email availability before checkout** (*amended 29 Nov 2026, owner*; billing design
 question 7 (b)). Billing's worker asks before it mails a buyer, so a taken address gets
@@ -1021,8 +1021,9 @@ the same transactions, as for billing's own calls. A billing `DELETE /orgs/{id}`
 holder's request finds the org already `deleted`, or still inside its grace (`409`).
 
 **Restore.** A KyIdentity capsule taken before the click brings back the old directory,
-but active customer orgs are held as `suspended` / `restore_reconciliation`. Live billing
-and erasure records must be reconciled before resume; never resume an org that those
+but every customer org is held, and an active one shows `suspended` /
+`restore_reconciliation`. Live billing and erasure records must be reconciled before
+`settle-restore` ends the hold; never open an org that those
 records say was erased. Apps replace org caches and reset erased-subject cursors before
 customer traffic reopens (`docs/RESTORE.md`). The apps' own restores retain the `deleted`
 tombstone and `erased_subjects` protections (K).
