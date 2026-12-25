@@ -104,6 +104,18 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 		t.Fatal("signup delivered an activation email")
 	}
 	const route = "/api/auth/hosted-passkey/"
+	offered := func() bool {
+		rec := httptest.NewRecorder()
+		ps.srv.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route+"enabled", nil))
+		var answer struct{ Success, InUse bool }
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &answer) != nil || !answer.Success {
+			t.Fatalf("hosted passkeys: %d %s", rec.Code, rec.Body)
+		}
+		return answer.InUse
+	}
+	if offered() {
+		t.Fatal("sign-in by passkey alone offered before an account has it")
+	}
 	a := newTestAuthenticator(t, "Y3JlZC1ob3N0ZWQ")
 	if rec := anonPost(t, ps.srv, route+"enroll/begin", map[string]string{"grant": crypto.HashSHA256(grant)}); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("grant digest authenticated: %d %s", rec.Code, rec.Body)
@@ -122,6 +134,27 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 	}
 	if rec := anonPost(t, ps.srv, route+"enroll/finish", register); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("registration replay: %d %s", rec.Code, rec.Body)
+	}
+	if !offered() {
+		t.Fatal("sign-in by passkey alone not offered to the account that has just got it")
+	}
+	// Another server learns of it within seconds, and one that can't read offers the button.
+	var other passkeyOnlyCache
+	at := time.Now()
+	other.set(false, at)
+	m := &MiddlewareManager{store: ps.db, now: func() time.Time { return at }}
+	if other.inUse(m) {
+		t.Fatal("a fresh answer was read again")
+	}
+	at = at.Add(6 * time.Second)
+	if !other.inUse(m) {
+		t.Fatal("a no was kept for longer than seconds")
+	}
+	_, closed, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	closed.Close()
+	if !new(passkeyOnlyCache).inUse(&MiddlewareManager{store: closed, now: time.Now}) {
+		t.Fatal("a failed read hid the button")
 	}
 	rec = anonPost(t, ps.srv, route+"login/begin", map[string]string{"address": address})
 	var login beginLoginResponse

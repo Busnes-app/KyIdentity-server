@@ -21,7 +21,8 @@ Hosted passkey signup (multi-tenant only) uses the platform's
 holder's sign-in and mailbox address match on a configured suite mail domain. The
 `/enroll-passkey` page enrolls a discoverable, user-verified credential by spending
 the grant, and `/api/auth/hosted-passkey/login/*` signs in through a separate verified
-assertion. Email activation and reset exclude these users. A hosted holder can confirm
+assertion. The sign-in page shows its button only while some account signs in that way
+(`inUse` of `GET /api/auth/hosted-passkey/enabled`, read at most once a minute). Email activation and reset exclude these users. A hosted holder can confirm
 actions and enroll another passkey with user-verified step-up. The last credential
 cannot be removed while it is the account's only sign-in method. The platform
 `expire-hosted` and `resume-hosted` writes bind lifecycle changes to the confirmed
@@ -70,6 +71,27 @@ the global writer lock. Delivery claims and acknowledgments use `recoveryDeliver
 keep the atomic claim and separate email/SMS loops (`TestPostgresRecoveryDeliverySkipsGlobalLock`,
 `TestRecoveryClaimsAcrossReplicas`, `TestRecoverySMSDoesNotWaitForMail`). A reset ticket is the only `recovery_ticket` authority; it comes
 from a verified contact's link or code, or a fresh UV passkey assertion, never from KyAuth.
+`recoveryStart` spends the per-name brake it shares with `Forgot` (`forgotTargetOpen`,
+`TestRecoveryStartHasTheBrakePerName`), answers before any lookup and works in
+`OnboardingHandler.background`, which `Server.WaitResets` lets finish at a stop. An address
+without a recovery contact goes to `startMemberReset`, which needs the contact to be that account's
+own verified email; `Store.StartMemberReset` commits link, `recovery_sends` caps, outbox mail and
+audit together (`TestRecoveryStartMailsAnInvitedMember`). An unknown address for a passkey writes a
+`login_decoys` row, as a real one writes a challenge (`TestPasskeyBeginWritesForEveryAddress`). `/recover` and `/onboarding` are
+`no-store` and `no-referrer`, and the page spends a link only on Continue
+(`TestRecoveryPageAndOptions`, `ForgotPassword.test.tsx`).
+`ResumeGuided` after a proved factor gives only a `guided_onboarding_confirm` credential: status
+and the four confirming routes accept it, no setup step does, and `ConfirmGuidedFactor` trades it
+for a setup credential on a fresh proof of that same factor (`guided_factor_id`; for KyAuth the
+phone that approved). `onlyFactor` refuses the routes of the other kind (`409 wrong_factor`). It
+never moves `onboarding_deadline`, and its pushes ring only that phone under every sign-in push rule
+(`loginPushTo`: one open request, hourly cap, push-fatigue audit). `GuidedFactorProved` lets such a
+person past the password-attack rule, which stops only a password that would be enough by itself.
+Completion deletes every passkey and phone but the proved one (`dropUnprovedFactorsTx`): anything
+else was only begun, perhaps by somebody else. `TestGuidedProvedStepsStayAndResumeNeedsTheFactor`,
+`TestGuidedResumeWithKyAuth` and `TestGuidedPasskeyBeginKnowsTheOthers` cover it.
+The hosted passkey button's cache (`passkeyOnlyCache`) holds "no" for 5 s and answers "yes" on an
+error; an activation with a passkey alone sets it.
 For Verify configuration, country policy, attempt fences or security notices, read
 [VERIFY-RECOVERY.md](../VERIFY-RECOVERY.md). `internal/sms/verify.go` supplies typed
 SMS/Voice custom codes; provider Check is post-commit reconciliation, never local authority.

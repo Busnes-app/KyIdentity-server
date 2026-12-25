@@ -173,10 +173,16 @@ func TestPoWGuardsExpensiveRoutesBeforeTheirWork(t *testing.T) {
 				{"/api/auth/mfa/recovery/verify", map[string]string{"mfaToken": "x", "code": "x"}},
 			}
 			if tenancy == "multi" {
-				routes = append(routes, struct {
-					path string
-					body any
-				}{"/api/auth/hosted-passkey/enroll/finish", map[string]string{"grant": "x"}})
+				for path, body := range map[string]map[string]string{
+					"/api/auth/hosted-passkey/enroll/finish": {"grant": "x"},
+					"/api/auth/recovery/start":               {"address": f.user.Email, "kind": "email", "contact": f.user.Email},
+					"/api/auth/recovery/redeem":              {"token": "x"},
+				} {
+					routes = append(routes, struct {
+						path string
+						body any
+					}{path, body})
+				}
 			}
 			registerFixturePassword(t, f.srv, f.user.ID, f.pass)
 			release := auth.Saturate()

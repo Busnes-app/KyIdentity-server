@@ -192,12 +192,14 @@ var orgSQLAllowlist = map[string]string{
 	"Store.GuidedGrantUser":          "pre-org: the indexed grant identifies exactly its own pending holder",
 	"Store.GuidedSetupLive":          "pre-org: the indexed setup credential identifies exactly its own pending holder",
 	"Store.GuidedResumable":          "pre-org: sign-in reads one pending holder by its own user id, before any org is known",
+	"Store.GuidedFactorProved":       "pre-org: sign-in reads one pending holder by its own user id, before any org is known",
 	"Store.RecoveryTicketUser":       "pre-org reset: the indexed ticket identifies exactly its own holder",
 	"Store.RecoveryPasskeyHolder":    "pre-org recovery: lookup by unique hosted address before the passkey assertion",
 	"Store.RedeemRecoveryCode":       "pre-org recovery: lookup by unique hosted address; the code is bound to that holder",
 
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",
+	"Store.HostedPasskeyInUse":  "pre-org sign-in page: whether any account on the server signs in with a passkey alone, names none",
 
 	"pairedAgainSQL":                                "pre-org registration: the spent code names its own user; the text also requires that user's organisation to be active",
 	"Store.CreateWebAuthnCredential":                "pre-org: the caller's own passkey, flagged from the caller's own users row by id",
@@ -424,7 +426,7 @@ var preOrgCallers = map[string]string{
 	"internal/api/legacy_handlers.go:AuthHandler.LegacyUpgrade":                  "legacy sign-in: the account a sealed upgrade ticket names",
 	"internal/api/legacy_handlers.go:AuthHandler.LegacyVerify":                   "legacy sign-in: the account a sealed upgrade ticket names",
 	"internal/api/auth_handlers.go:AuthHandler.resolveMFAToken":                  "the user an MFA token names",
-	"internal/api/onboarding_handlers.go:OnboardingHandler.forgot":               "forgot-password",
+	"internal/api/onboarding_handlers.go:OnboardingHandler.resetAccount":         "forgot-password",
 	"internal/api/keyring.go:keyringHandler.appForToken":                         "org binding for the subject from a verified keyring access token",
 	"internal/api/seen_heads.go:seenHeadsHandler.authenticated":                  "org binding for the subject from a verified KyDrive access token",
 	"internal/api/middleware.go:MiddlewareManager.authenticate":                  "the user a session names",
