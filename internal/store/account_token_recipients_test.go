@@ -104,6 +104,18 @@ func TestEmailedAccountTokensEndOnAddressOrBindingChanges(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "mailbox API":
+				if _, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil); !errors.Is(err, ErrMailboxSignsIn) {
+					t.Fatalf("moved the mailbox its account signs in with: %v", err)
+				}
+				// With another sign-in address it moves, and ends the link mailed there.
+				u.Email = "new@external.example"
+				if err := changeSuiteTestEmail(org, u); err != nil {
+					t.Fatal(err)
+				}
+				assertEmailTokenRefused(t, s, raw)
+				if raw, _, err = org.IssueAccountTokenToEmail(u.ID, "reset", time.Hour, nil); err != nil {
+					t.Fatal(err)
+				}
 				if _, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil); err != nil {
 					t.Fatal(err)
 				}

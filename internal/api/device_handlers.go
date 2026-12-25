@@ -37,6 +37,8 @@ type DeviceHandler struct {
 	issuerURL  string
 	// multiTenant sends each user to their org's home region of a regioned app.
 	multiTenant bool
+	// portalClient is the billing portal's client, which the export page keeps out of its list.
+	portalClient string
 }
 
 func NewDeviceHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, mm *MiddlewareManager, issuerURL string) *DeviceHandler {
@@ -710,6 +712,10 @@ func (h *DeviceHandler) ListApplications(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
+	}
+
+	for i := range result {
+		result[i].Portal = h.portalClient != "" && result[i].Source == "client" && result[i].ID == h.portalClient
 	}
 
 	prefs, err := h.store.GetLauncherPrefs(userID)
