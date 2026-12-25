@@ -369,11 +369,12 @@ func (p *opaqueProver) finish(rates store.Rates, handle, purpose string, ke3 []b
 var passwordFields = map[string]bool{"password": true, "currentpassword": true, "newpassword": true}
 
 // refusePasswordFields answers 400 password_not_accepted to any API request whose JSON body
-// carries a password field, before any handler can read it (spec §2.4). The one exception is
-// the SMTP relay setting, a service credential, not a user's password.
+// carries a password field, before any handler can read it (spec §2.4). It leaves two alone: the
+// SMTP relay setting, a service credential and not a user's password, and the one large request
+// (requestBodyLimit), whose handler asks refusedPassword once it knows the sender.
 func refusePasswordFields(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body == nil || r.Method == http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/admin/mail" {
+		if r.Body == nil || r.Method == http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/admin/mail" || largeRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -382,38 +383,73 @@ func refusePasswordFields(next http.Handler) http.Handler {
 			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "")
 			return
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		if hasPasswordField(body) {
-			writeAPIError(w, http.StatusBadRequest, "password_not_accepted", "KyIdentity never accepts a password. Update the client to use OPAQUE.")
+		if refusedPassword(w, body) {
 			return
 		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		next.ServeHTTP(w, r)
 	})
 }
 
-// hasPasswordField reports whether a JSON object has a top-level password field, compared
-// case-insensitively as struct decoding matches keys. Only the keys are read.
-func hasPasswordField(body []byte) bool {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+// refusedPassword answers a body that carries a password field, and says whether it did.
+func refusedPassword(w http.ResponseWriter, body []byte) bool {
+	if !hasPasswordField(body) {
 		return false
 	}
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		// EqualFold, as encoding/json matches keys: "paſſword" (long s) still decodes into a
-		// password field, so it must be refused too.
-		k, _ := key.(string)
-		for f := range passwordFields {
-			if strings.EqualFold(k, f) {
+	writeAPIError(w, http.StatusBadRequest, "password_not_accepted", "KyIdentity never accepts a password. Update the client to use OPAQUE.")
+	return true
+}
+
+// maxPasswordKey is the longest way to write a password field in JSON, each letter escaped.
+const maxPasswordKey = len(`"currentpassword"`) * len(`\u0000`)
+
+// hasPasswordField reports whether a JSON object has a top-level password field, compared
+// case-insensitively as struct decoding matches keys. It copies nothing but keys short enough to
+// be one, so a large body costs no memory. It does not check the JSON: what this misreads in a
+// malformed body no handler decodes either.
+func hasPasswordField(body []byte) bool {
+	body = bytes.TrimLeft(body, " \t\r\n")
+	if !bytes.HasPrefix(body, []byte("{")) {
+		return false
+	}
+	depth, key := 0, true // key: a string here names a field of the outer object
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth--; depth == 0 {
+				return false // the outer value ends; a decoder reads no further
+			}
+		case ',':
+			key = depth == 1
+		case ':':
+			key = false
+		case '"':
+			start := i
+			for i++; i < len(body) && body[i] != '"'; i++ {
+				if body[i] == '\\' {
+					i++
+				}
+			}
+			if key && i < len(body) && isPasswordKey(body[start:i+1]) {
 				return true
 			}
 		}
-		var skip json.RawMessage
-		if dec.Decode(&skip) != nil {
-			return false
+	}
+	return false
+}
+
+func isPasswordKey(quoted []byte) bool {
+	var k string
+	if len(quoted) > maxPasswordKey || json.Unmarshal(quoted, &k) != nil {
+		return false
+	}
+	// EqualFold, as encoding/json matches keys: "paſſword" (long s) still decodes into a
+	// password field, so it must be refused too.
+	for f := range passwordFields {
+		if strings.EqualFold(k, f) {
+			return true
 		}
 	}
 	return false

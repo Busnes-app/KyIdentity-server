@@ -850,6 +850,7 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 		"UpdateWorkstationApp":       "one workstation app's sessions",
 		"invalidateAppGrantsTx":      "one app for everybody; enqueueLogoutTx covers its links",
 		"EndReplayedDeviceCode":      "one named workstation session",
+		"EnrollTOTP":                 "sessions that may only enroll a factor; they opened no app",
 		// Deletions outside revokeSessionsTx
 		"revokeSessionsPipelineTx":     "revokeSessionsTx itself",
 		"DeleteSession":                "a sign-in that failed half-way; it told no app",

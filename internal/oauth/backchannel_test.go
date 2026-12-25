@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -398,9 +399,9 @@ func TestBackchannelDeliveryIsTriedAgainAfterAnyRefusal(t *testing.T) {
 	}
 }
 
-// Stopping the server lets the logout it is sending finish: the app gets it once, and the
-// delivery says what the app answered. A delivery is either finished or not begun: a loop that
-// asked for work just before the stop may still take the second logout, and finishes it too.
+// Stopping the server lets the logouts it is sending finish: each app gets its own once, and the
+// delivery says what the app answered. No other is begun: here every worker is busy at the stop
+// and more are waiting.
 func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
 	netguard.AllowPrivate, netguard.AllowLoopback = true, true
 	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
@@ -408,7 +409,8 @@ func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
 	logoutPollInterval = 10 * time.Millisecond
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
-	received, answer := make(chan struct{}, 10), make(chan struct{})
+	const waiting = 2
+	received, answer := make(chan struct{}, logoutWorkers+waiting), make(chan struct{})
 	release := sync.OnceFunc(func() { close(answer) })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received <- struct{}{}
@@ -417,10 +419,17 @@ func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
 	}))
 	defer srv.Close()
 	defer release()
-	u, _ := queuedLogout(t, e, db, srv.URL+"/backchannel")
+	u := testUser(t, db)
 	sess := oauthSession(t, db, u.ID)
-	if _, err := db.EnsureClientSession("app", sess, u.ID); err != nil {
-		t.Fatal(err)
+	for i := range logoutWorkers + waiting { // each app gets one logout at a time
+		c := testClient(t, db, fmt.Sprintf("app%d", i), "public", []string{"https://app/cb"}, []string{"openid"})
+		c.BackchannelLogoutURI = srv.URL + "/backchannel"
+		if err := db.UpdateOAuthClient(c); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.EnsureClientSession(c.ID, sess, u.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := db.DefaultOrg().RevokeSession(u.ID, sess, nil); err != nil {
 		t.Fatal(err)
@@ -430,10 +439,12 @@ func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
 	defer cancel()
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); e.StartLogoutWorker(ctx) }()
-	select {
-	case <-received:
-	case <-time.After(30 * time.Second):
-		t.Fatal("nothing was sent")
+	for range logoutWorkers {
+		select {
+		case <-received:
+		case <-time.After(30 * time.Second):
+			t.Fatal("a worker sent nothing")
+		}
 	}
 	cancel()
 	select {
@@ -448,15 +459,14 @@ func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
 		t.Fatal("the worker did not stop")
 	}
 	rows, err := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
-	if err != nil || len(rows) != 2 {
-		t.Fatal(rows, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	states := map[string]int{}
 	for _, d := range rows {
 		states[fmt.Sprintf("%s after %d %s", d.Status, d.Attempts, d.LastError)]++
 	}
-	delivered := states["delivered after 1 "]
-	if delivered < 1 || delivered+states["queued after 0 "] != 2 || len(received) != delivered-1 {
-		t.Fatalf("%v, %d requests", states, len(received)+1)
+	if want := map[string]int{"delivered after 1 ": logoutWorkers, "queued after 0 ": waiting}; !maps.Equal(states, want) || len(received) != 0 {
+		t.Fatalf("%v and %d more requests, want %v", states, len(received), want)
 	}
 }
