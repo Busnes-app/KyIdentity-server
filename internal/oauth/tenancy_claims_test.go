@@ -549,3 +549,18 @@ func TestRefreshedTokensKeepTheAppUsername(t *testing.T) {
 		})
 	}
 }
+
+// An account that is deleted while its token is made gets none: an empty username would make an
+// app fall back to the email. Single-tenant servers never read the app's username.
+func TestNoTokenWithoutAnAppUsername(t *testing.T) {
+	t.Parallel()
+	u := &store.User{ID: "u", Username: "alice@private.example", Email: "alice@private.example"}
+	for _, scope := range []string{"openid", "openid profile email"} {
+		if claims, err := (&Engine{multiTenant: true}).identityClaimsFor(u, store.AppClaims{}, scope); err == nil {
+			t.Errorf("%s: got %v", scope, claims)
+		}
+		if _, err := (&Engine{}).identityClaimsFor(u, store.AppClaims{}, scope); err != nil {
+			t.Errorf("single tenant, %s: %v", scope, err)
+		}
+	}
+}

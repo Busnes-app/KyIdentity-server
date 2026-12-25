@@ -265,7 +265,8 @@ Shared: `KYIDENTITY_ISSUER_URL`, the secret and encryption keys, the RSA signing
 `KYIDENTITY_KYAUTH_CERT_SHA256`, `KYIDENTITY_APPATTEST_APP_IDS` and `_ALLOW_DEVELOPMENT`,
 `KYIDENTITY_TENANCY`, `KYIDENTITY_POW`, `KYIDENTITY_POW_BASE`, `KYIDENTITY_POW_CEILING`, `KYIDENTITY_POW_BUSY`, `KYIDENTITY_POW_SPRAY`, `KYIDENTITY_LEGACY_PASSWORDS` and `KYIDENTITY_LEGACY_PASSWORD_UNTIL`. With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
 order), `KYIDENTITY_FORWARDED_HEADER`, `KYIDENTITY_PLATFORM_EVENTS_URL`,
-`KYIDENTITY_ORG_OFFICE_NETWORKS` and `KYIDENTITY_OFFICE_EDGE_CIDRS`.
+`KYIDENTITY_ORG_OFFICE_NETWORKS`, `KYIDENTITY_OFFICE_EDGE_CIDRS` and the public halves of the
+keys in `KYIDENTITY_PURGE_KEYS_FILE`.
 
 Per host, free to differ: port and listen host, data directory and SQLite path, the
 database URL (host lists may differ), key file paths, `TRUSTED_PROXY_CIDRS` and
@@ -381,6 +382,37 @@ before the post: a refusal returns it to the queue, an unknown outcome stays hel
 the recovery outage alert, and an accepted one keeps its Twilio operation ID. Other mail is
 sent on request, and the log names only the delivery and operation IDs. KyIdentity does not read
 Twilio's bounce and spam reports; an operator handles them, see [Native Twilio Email](VERIFY-RECOVERY.md#native-twilio-email-transport-boundary-not-rollout-approval).
+
+### Erasure signing keys (hosted)
+
+When an organisation is deleted or a member erases themselves, KyPost erases their stored
+mail only with an order that KyIdentity signs
+([contract](SUITE-DIRECTORY.md#post-apisuitepurge-orders)). `KYIDENTITY_PURGE_KEYS_FILE` names
+the file with the signing keys, one line for each KyPost cell. Multi-tenant only; without it,
+or without a line for the organisation's cell, nothing is signed, nothing is erased and the
+`purge_refused` alert says so. A server never makes a key and signs nothing else with these.
+
+Make a key once for each cell, on a trusted machine. The command needs no configuration and
+no database, never replaces a file, and prints the public line:
+
+```bash
+kyidentity purge-key new --id 1 --cell heuc1 --out purge.keys
+kyidentity purge-key public --file purge.keys   # prints it again
+```
+
+1. Give the public line to KyPost: `kypost-server shared-v2 provision --purge-verify-keys`.
+2. Store the file in the secret store and mount it on every replica, `0400` or `0440`. For
+   several cells, put their lines in one file. Then remove the local copy.
+3. The keys are a [shared setting](#shared-configuration): stop the servers, run
+   `accept-replica-config` with the file in place, and start them.
+
+**Replacing a key:** make one with a higher `--id`, give KyPost both public lines and provision,
+replace the line here (step 3), then provision KyPost with the new line alone. Do it at once
+if the file may have been read by somebody else: with it and KyPost's `kypost_purge` database
+access, mail could be erased.
+
+**Backup:** the secret store's own. The keys are not in the `.kycap` capsule. A lost key loses no
+data and no record: make a new one. Erasures that KyPost has already started need no new order.
 
 ### Activation-link sink (staging load tests)
 
