@@ -23,7 +23,7 @@ for global administrators. Its first page shows the connection's ID, which KyPos
 needs. Paste one request from KyPost. The dialog shows the connection, the
 server, the run, the part and the number of people. For a request of a run in parts it also
 has **Start the resync of this run** ([why](#a-run-starts-with-a-resync)). It asks for one
-confirmation for each answer, and offers the answer to copy or to save as a file, in the form KyPost takes: `bodyBase64`, `signature`,
+confirmation for the resync and one for each answer, and offers the answer to copy or to save as a file, in the form KyPost takes: `bodyBase64`, `signature`,
 `timestamp`, `eventType` and `eventId`. It signs evidence of both versions and the
 [statement for the release](#statement-for-the-release). It keeps nothing: closing it forgets
 the request and the answer. A request doesn't name its connection, so compare the server shown
@@ -168,7 +168,7 @@ The audit entry also has `part` and `parts`. Each part needs a step-up of its ow
 A restored KyPost can't ask about somebody who was added after its backup: it doesn't know
 them, and their update counts as delivered here. So a run starts with
 `POST /api/admin/systems/{id}/resync` and the body `{"nonce":"the nonce of the run"}`, by a
-global administrator. It opens an update for everybody with a record again, and in the same
+global administrator, with a step-up for this route. It opens an update for everybody with a record again, and in the same
 transaction KyIdentity records the nonce. If the resync fails, neither is there. Only the last
 nonce counts. A restore of KyIdentity ends it, and a held or disabled connection is refused
 with 409. Without a body the route is the ordinary resync. "Resync directory" in the menu
@@ -184,7 +184,11 @@ release when it is `false`, or when somebody is named who isn't in the set of th
 updates of the resync have higher numbers than evidence signed before their first attempt, so
 they don't make the evidence invalid.
 
-An MFA reset that KyPost applied without its answer arriving can take effect a second time in
+That holds for everybody in the evidence, whatever the update says. Somebody deleted here is sent
+as `user.deleted` (or `user.erased`) once more, also when an earlier deletion was still waiting or
+on its way while the evidence was signed.
+
+An MFA reset that KyPost applied while its answer was still open can take effect a second time in
 such a run: the evidence reserves a newer number for the person, so the reset is sent again as
 a new event. The person's sessions in KyPost then end once more; nothing else changes.
 

@@ -325,6 +325,12 @@ export function parseSuccess(value: unknown): true {
   return bool(o, 'success') ? true : fail('field "success" to be true');
 }
 
+export function parseResyncCounts(value: unknown) {
+  parseSuccess(value);
+  const o = obj(value, 'the counts of a resync');
+  return { active: directoryCount(o, 'active'), inactive: directoryCount(o, 'inactive'), deleted: directoryCount(o, 'deleted'), erased: directoryCount(o, 'erased') };
+}
+
 export interface StepUpGrant {
   stepUpToken: string;
   expiresAt: string;

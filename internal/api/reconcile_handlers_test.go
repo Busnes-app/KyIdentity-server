@@ -49,14 +49,14 @@ func TestReconciliationAdministration(t *testing.T) {
 	if rr = adminRequestNoStepUp(t, srv, "GET", "/api/admin/systems/missing/provisioning", cookie, ""); rr.Code != 404 {
 		t.Fatalf("unknown system: %d", rr.Code)
 	}
-	if rr = adminRequestNoStepUp(t, srv, "POST", base+"/provisioning/"+user.ID+"/retry", cookie, ""); rr.Code != 200 {
+	if rr = adminRequest(t, srv, "POST", base+"/provisioning/"+user.ID+"/retry", cookie, ""); rr.Code != 200 {
 		t.Fatalf("retry: %d %s", rr.Code, rr.Body.String())
 	}
-	if rr = adminRequestNoStepUp(t, srv, "POST", base+"/provisioning/nobody/retry", cookie, ""); rr.Code != 404 {
+	if rr = adminRequest(t, srv, "POST", base+"/provisioning/nobody/retry", cookie, ""); rr.Code != 404 {
 		t.Fatalf("retry for unknown user: %d", rr.Code)
 	}
 
-	// Preview needs no step-up; repair does. One job at a time per connector.
+	// Preview needs no step-up; repair does, as a retry above. One job at a time per connector.
 	if rr = adminRequestNoStepUp(t, srv, "POST", base+"/reconcile/repair", cookie, ""); rr.Code != http.StatusForbidden {
 		t.Fatalf("repair without step-up: %d", rr.Code)
 	}

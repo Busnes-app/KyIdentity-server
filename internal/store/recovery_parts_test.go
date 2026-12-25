@@ -205,7 +205,8 @@ func TestRecoveryPartSaysWhyAsTheUpdateDoes(t *testing.T) {
 					return s, *e.Subjects[0].Revision
 				}
 				update := func() (said, int64) {
-					f.ok(f.s.ResyncSystem("sys-app", nil))
+					_, err := f.s.ResyncSystem("sys-app", nil)
+					f.ok(err)
 					for _, ev := range deliverAll(t, f.s) {
 						if ev.SystemID != "sys-app" || ev.UserID != f.member.ID {
 							continue
@@ -223,8 +224,12 @@ func TestRecoveryPartSaysWhyAsTheUpdateDoes(t *testing.T) {
 				}
 				one, n := first()
 				two, m := second()
-				if one != tc.want || two != tc.want || m <= n {
-					t.Fatalf("%+v (%d), then %+v (%d), want %+v twice", one, n, two, m, tc.want)
+				said1, said2 := tc.want, tc.want
+				if tc.name == "removed" { // the update is a deletion, which needs no reason
+					*map[bool]*said{true: &said2, false: &said1}[evidenceFirst] = said{}
+				}
+				if one != said1 || two != said2 || m <= n {
+					t.Fatalf("%+v (%d), then %+v (%d), want %+v and %+v", one, n, two, m, said1, said2)
 				}
 			})
 		}
@@ -851,7 +856,7 @@ func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,'mail','gone','user',FALSE,TRUE,1)`, DefaultOrgID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ResyncForRecovery("mail", nonce, nil); err == nil {
+	if _, err := s.ResyncForRecovery("mail", nonce, nil); err == nil {
 		t.Fatal("the second update was queued")
 	}
 	if r, _ := readRelease(t, s); r.OpenCount != 0 || r.ResyncQueued {
@@ -859,7 +864,7 @@ func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
 	}
 	mustExec(t, s, `DROP INDEX only_one_event`)
 
-	if err := s.ResyncForRecovery("mail", nonce, nil); err != nil {
+	if _, err := s.ResyncForRecovery("mail", nonce, nil); err != nil {
 		t.Fatal(err)
 	}
 	r, open := readRelease(t, s)
@@ -869,21 +874,21 @@ func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
 	// Evidence signed before or after the resync is older than its updates, as long as they
 	// were not tried yet.
 	after := *readPart(t, s, u.ID).Subjects[0].Revision
-	events, err := s.ClaimDueSyncEvents(50, time.Minute)
-	if err != nil || len(events) != 2 {
-		t.Fatal(events, err)
-	}
-	for _, ev := range events {
-		if ev.UserID == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
+	// Named until confirmed, also when the receiver answers with an error.
+	next := time.Now().UTC().Add(time.Hour)
+	for _, who := range []string{"gone", u.ID} { // the removal goes first
+		events, err := s.ClaimDueSyncEvents(50, time.Minute)
+		if err != nil || len(events) != 1 || events[0].UserID != who {
+			t.Fatal(events, err)
+		}
+		ev := events[0]
+		if who == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
 			t.Fatalf("evidence %d and %d, update %d", before, after, ev.DeliveryRevision)
 		}
 		if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
-	}
-	// Named until confirmed, also when the receiver answers with an error.
-	for _, ev := range events {
-		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, nil); err != nil {
+		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, &next); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -899,7 +904,7 @@ func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
 	}
 
 	// The last run's nonce counts; a restore of KyIdentity or a removed connector ends it.
-	if err := s.ResyncForRecovery("mail", strings.Repeat("b", 64), nil); err != nil {
+	if _, err := s.ResyncForRecovery("mail", strings.Repeat("b", 64), nil); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := readRelease(t, s); r.ResyncQueued {
@@ -911,11 +916,11 @@ func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
 	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil || recorded() != 0 {
 		t.Fatal("a restore keeps the nonce", err)
 	}
-	if err := s.ResyncForRecovery("mail", nonce, nil); err != ErrRecoveryEvidenceUnavailable || recorded() != 0 {
+	if _, err := s.ResyncForRecovery("mail", nonce, nil); err != ErrRecoveryEvidenceUnavailable || recorded() != 0 {
 		t.Fatal("a held connector", err)
 	}
 	mustExec(t, s, `UPDATE paired_systems SET provisioning_hold=FALSE`)
-	if err := s.ResyncForRecovery("mail", nonce, nil); err != nil || recorded() != 1 {
+	if _, err := s.ResyncForRecovery("mail", nonce, nil); err != nil || recorded() != 1 {
 		t.Fatal(err)
 	}
 	if ok, err := s.DeletePairedSystem("mail", nil); err != nil || !ok || recorded() != 0 {

@@ -23,6 +23,7 @@ const nonce = 'ab'.repeat(32);
 const ids = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `person-${String(i + from).padStart(5, '0')}`);
 const part = (over: Record<string, unknown> = {}) => ({ version: 2, nonce, part: 1, parts: 2, setCount: 1050, setSha256: 'cd'.repeat(32), subjects: ids(1000), ...over });
 const json = JSON.stringify;
+const queued = { success: true, active: 3, inactive: 1, deleted: 1, erased: 0 };
 const system: PairedSystem = { id: 's1', name: 'Mail EU', systemType: 'suite_webhook', callbackUrl: 'https://mail.example.com/api/sync/events', status: 'failing',
   createdAt: '', groupsEnabled: false, reconcileHours: 0, provisioningHold: false };
 
@@ -242,16 +243,27 @@ describe('the dialog', () => {
   });
   it('starts the resync with the number of the run, once', async () => {
     await paste(json(part()));
-    fetched.mockImplementation(async (path: string) => new Response(json(path === '/api/auth/csrf' ? { csrfToken: 'csrf' } : { success: true })));
+    fetched.mockImplementation(async (path: string) => new Response(json(path === '/api/auth/csrf' ? { csrfToken: 'csrf' } : queued)));
     await press('Start the resync of this run');
-    expect(fetched.mock.calls.filter(c => c[0] !== '/api/auth/csrf').map(c => [c[0], (c[1] as RequestInit).body])).toEqual([['/api/admin/systems/s1/resync', json({ nonce })]]);
+    expect(requestGrant.mock.calls).toEqual([[expect.stringContaining('People deleted here are deleted in the app too'), 'POST /api/admin/systems/s1/resync']]);
+    const sent = fetched.mock.calls.filter(c => c[0] !== '/api/auth/csrf');
+    expect(sent.map(c => [c[0], (c[1] as RequestInit).body])).toEqual([['/api/admin/systems/s1/resync', json({ nonce })]]);
+    expect(new Headers((sent[0][1] as RequestInit).headers).get('X-KyIdentity-StepUp')).toBe('grant');
     expect(button('Start the resync of this run')).toBeUndefined();
+  });
+  it('starts no resync when the confirmation is cancelled', async () => {
+    await paste(json(part()));
+    requestGrant.mockRejectedValue(new Error('cancelled'));
+    await press('Start the resync of this run');
+    expect(fetched).not.toHaveBeenCalled();
+    expect(words(tree)).not.toContain('Could not start the resync');
+    expect(button('Start the resync of this run')!.props.disabled).toBe(false);
   });
   it('asks for the resync of another run, and only of that one', async () => {
     const other = nonce.split('').reverse().join('');
     expect(other).not.toBe(nonce);
     await paste(json(part()));
-    fetched.mockImplementation(async () => new Response('{}', { status: 200 }));
+    fetched.mockImplementation(async () => new Response(json(queued), { status: 200 }));
     await press('Start the resync of this run');
     await press('Back');
     await paste(json(part({ nonce: other })));

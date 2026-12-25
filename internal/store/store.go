@@ -1774,21 +1774,18 @@ func (s *Store) GetPendingSyncEvents(limit int) ([]AccountSyncEvent, error) {
 func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyncEvent, error) {
 	now := time.Now().UTC()
 	// Removals and MFA resets can remain pending beyond the normal attempt budget.
-	const due = `
+	due := `
 		WHERE status = 'pending'
-          AND NOT EXISTS (SELECT 1 FROM sync_delivery_attempts a
-            WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
-          AND NOT EXISTS (SELECT 1 FROM account_sync_events older
-            WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset' AND older.refused_at IS NULL)) AND older.rowid<account_sync_events.rowid)
+          AND ` + firstOfItsPersonSQL("account_sync_events") + `
           AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
             AND (p.status='disabled' OR p.provisioning_hold
              OR p.system_type NOT IN ` + deliverableTypes + `))
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-		  AND (lease_until IS NULL OR lease_until <= ?)`
-	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
+		  AND (lease_until IS NULL OR lease_until <= ?)
+		  AND NOT ` + s.behindRemovalSQL()
+	if ready, err := s.pollHasWork(`SELECT EXISTS(`+s.waitingRemovalsSQL()+`SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
  SELECT 1 FROM account_sync_events WHERE id IN (`+expiredAttemptsSQL+`) AND `+s.removalSQL()+`) OR EXISTS(
- SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now); err != nil || !ready {
+ SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -1813,8 +1810,8 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil
 	}
 
-	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
-		ORDER BY created_at ASC LIMIT ?`, now, now, limit)
+	rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
+		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, limit)
 	if err != nil {
 		return nil, err
 	}

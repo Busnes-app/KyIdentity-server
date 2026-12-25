@@ -303,14 +303,14 @@ func TestUnansweredResetIsSentAgainOrFollowsTheRemoval(t *testing.T) {
 			if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
-			if err := s.ResyncSystem("target", nil); err != nil { // a repeat waits behind it
+			if _, err := s.ResyncSystem("target", nil); err != nil { // a repeat waits behind it
 				t.Fatal(err)
 			}
 			next := time.Now().UTC()
 			if err := s.FinishSyncDeliveryAnswer(ev, "pending", "HTTP 503", ev.Attempts+1, &next, DeliveryAnswer{HTTPStatus: 503}); err != nil {
 				t.Fatal(err)
 			}
-		} else if err := s.ResyncSystem("target", nil); err != nil {
+		} else if _, err := s.ResyncSystem("target", nil); err != nil {
 			t.Fatal(err)
 		}
 		if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE event_type='user.mfa_reset' AND status='pending'`); n != 2 {
@@ -512,7 +512,7 @@ func TestRefusedResetSentAgainLaterSaysWhatIsTrueNow(t *testing.T) {
 		} {
 			for again, send := range map[string]func(s *Store, u *User) error{
 				"retry":  func(s *Store, u *User) error { return s.RetryProvisioning("target", u.ID, nil) },
-				"resync": func(s *Store, _ *User) error { return s.ResyncSystem("target", nil) },
+				"resync": func(s *Store, _ *User) error { _, err := s.ResyncSystem("target", nil); return err },
 			} {
 				t.Run(fmt.Sprintf("%s, %s, by version %v", name, again, byVersion), func(t *testing.T) {
 					t.Parallel()
@@ -695,7 +695,7 @@ func TestAnOvertakenEventIsItsOwnRepeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := unanswered(t, s)
-	if err := s.ResyncSystem("target", nil); err != nil {
+	if _, err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE event_type='user.mfa_reset'`); n != 2 {
@@ -719,6 +719,48 @@ func TestAnOvertakenEventIsItsOwnRepeat(t *testing.T) {
 	}
 	if resets != 1 {
 		t.Errorf("%d resets sent, want 1", resets)
+	}
+}
+
+// A reset that is on its way while recovery evidence is signed has a number below it. The restored
+// app takes it for old and says so with a success, so the repeat still has to reach it, once.
+func TestResetOnItsWayDuringTheEvidenceIsSentAgain(t *testing.T) {
+	t.Parallel()
+	for _, evidence := range []bool{true, false} {
+		s, app, u := resendFixture(t, "kypost")
+		if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		first := claimOne(t, s)
+		if ok, err := s.BeginSyncDelivery(first, time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		var number int64
+		want := 0
+		if evidence {
+			number, want = evidenceNumber(t, s, app, u), 1
+		}
+		if _, err := s.ResyncSystem("target", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FinishSyncDelivery(first, "delivered", "", 1, nil); err != nil {
+			t.Fatal(err)
+		}
+		resets := 0
+		for range 4 {
+			allDue(t, s)
+			for _, ev := range deliverAll(t, s) {
+				if int64(ev.DeliveryRevision) <= number {
+					t.Errorf("sent %s %d after evidence %d", ev.EventType, ev.DeliveryRevision, number)
+				}
+				if ev.EventType == "user.mfa_reset" {
+					resets++
+				}
+			}
+		}
+		if resets != want {
+			t.Errorf("evidence signed %v: %d resets followed, want %d", evidence, resets, want)
+		}
 	}
 }
 
@@ -916,7 +958,7 @@ func TestRemovalGoesAheadOfAResetSentAgain(t *testing.T) {
 		}
 	}
 	resync := func(t *testing.T, s *Store, _ string, _ *User) {
-		if err := s.ResyncSystem("target", nil); err != nil {
+		if _, err := s.ResyncSystem("target", nil); err != nil {
 			t.Fatal(err)
 		}
 	}

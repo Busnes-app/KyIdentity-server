@@ -37,7 +37,7 @@ func TestDeliveryVersionsPreserveDesiredStateAndUncertainEvidence(t *testing.T) 
 	if err := s.MarkSyncDeliveryUncertain(reset); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ResyncSystem("target", nil); err != nil {
+	if _, err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
 	// Neither a new desired profile, reconciliation nor claim may rewrite an uncertain reset.
@@ -131,7 +131,7 @@ func TestDeliveryVersionsRiseAcrossANewPairing(t *testing.T) {
 				t.Fatalf("%s pairing: want one update above %d, got %+v", system, last, got)
 			}
 			last = got[0].DeliveryRevision
-			if err := s.ResyncSystem(system, nil); err != nil {
+			if _, err := s.ResyncSystem(system, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -168,10 +168,15 @@ func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 	// Their server went on to send them, and newer updates after them.
 	old := map[string]bool{}
 	sent, err := s.ClaimDueSyncEvents(50, time.Minute)
-	if err != nil || len(sent) != 3 {
+	if err != nil || len(sent) != 2 {
 		t.Fatal(sent, err)
 	}
-	for _, ev := range sent {
+	mustExec(t, s, `UPDATE account_sync_events SET lease_until=NULL,next_attempt_at=? WHERE user_id=?`, time.Now().UTC().Add(time.Hour), removed.ID)
+	later, err := s.ClaimDueSyncEvents(50, time.Minute)
+	if err != nil || len(later) != 1 {
+		t.Fatal(later, err)
+	}
+	for _, ev := range append(sent, later...) {
 		if ev.DeliveryRevision == 0 {
 			t.Fatal("not numbered", ev)
 		}
@@ -195,7 +200,7 @@ func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 	check := func(what string, want map[string]bool) map[string]AccountSyncEvent {
 		t.Helper()
 		got := map[string]AccountSyncEvent{}
-		for _, ev := range deliverAll(t, s) {
+		for _, ev := range append(deliverAll(t, s), deliverAll(t, s)...) { // removals go first
 			if old[ev.ID] || ev.DeliveryRevision <= received || !want[ev.UserID] {
 				t.Fatalf("%s: want a new event above %d, got %+v", what, received, ev)
 			}
@@ -214,7 +219,7 @@ func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 		t.Fatal("not a reset", ev)
 	}
 	// The ordinary update is closed; a resync sends the state again.
-	if err := s.ResyncSystem("target", nil); err != nil {
+	if _, err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
 	after := check("resync", map[string]bool{removed.ID: true, reset.ID: true, renamed.ID: true})
@@ -240,7 +245,7 @@ func TestDeliveryVersionsRiseWhenTheClockGoesBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 2; i++ {
-		if err := s.ResyncSystem("target", nil); err != nil {
+		if _, err := s.ResyncSystem("target", nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := deliverAll(t, s); len(got) != 1 || got[0].DeliveryRevision != ahead+i {
@@ -358,11 +363,11 @@ func TestResyncRepairsLowDeliveryVersions(t *testing.T) {
 	for _, id := range ids {
 		old[id] = true
 	}
-	if err := s.ResyncSystem("target", nil); err != nil {
+	if _, err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
 	sent := map[string][]AccountSyncEvent{}
-	for range 2 {
+	for range 3 { // removals, what waits for them, and what waits behind a reset
 		for _, ev := range deliverAll(t, s) {
 			if old[ev.ID] || ev.DeliveryRevision <= applied {
 				t.Fatalf("want a new event above %d, got %+v", applied, ev)
@@ -384,9 +389,9 @@ func TestResyncRepairsLowDeliveryVersions(t *testing.T) {
 	}
 }
 
-// A resync while a deletion, an erasure or a reset is on its way: whatever becomes of that
-// attempt, the app applies it once. Refused, the repeat goes out with a new version;
-// delivered, it does not.
+// A resync while a deletion, an erasure or a reset is on its way. Refused, the repeat goes out with
+// a new version. Delivered, that of a reset does not: the app applies it once. That of a deletion
+// does, as the app may have been restored meanwhile.
 func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 	t.Parallel()
 	for _, eventType := range []string{"user.mfa_reset", "user.deleted", "user.erased"} {
@@ -433,7 +438,7 @@ func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 					}
 				}
 				for range 2 {
-					if err := s.ResyncSystem("target", nil); err != nil {
+					if _, err := s.ResyncSystem("target", nil); err != nil {
 						t.Fatal(err)
 					}
 					waiting(1)
@@ -451,11 +456,14 @@ func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				sent := 0
+				sent, want := 0, 1
+				if eventType != "user.mfa_reset" && (outcome == "delivered" || outcome == "retried") {
+					want = 2
+				}
 				switch outcome {
 				case "delivered":
 					finish("delivered", DeliveryAnswer{HTTPStatus: 200})
-					waiting(0)
+					waiting(want - 1)
 					sent++
 				case "refused":
 					finish("pending", DeliveryAnswer{HTTPStatus: 422, Body: "stale"})
@@ -464,7 +472,7 @@ func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 					finish("pending", DeliveryAnswer{HTTPStatus: 503})
 				case "retried after a resync": // the event itself is new now
 					finish("pending", DeliveryAnswer{HTTPStatus: 503})
-					if err := s.ResyncSystem("target", nil); err != nil {
+					if _, err := s.ResyncSystem("target", nil); err != nil {
 						t.Fatal(err)
 					}
 					waiting(1)
@@ -496,8 +504,8 @@ func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 						sent++
 					}
 				}
-				if sent != 1 || len(after) == 0 || after[len(after)-1].EventType != "user.updated" {
-					t.Fatalf("applied %d times, then sent %+v", sent, after)
+				if sent != want || len(after) == 0 || after[len(after)-1].EventType != "user.updated" {
+					t.Fatalf("applied %d times, want %d, then sent %+v", sent, want, after)
 				}
 				if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status<>'delivered'`); n != 0 {
 					t.Fatalf("%d updates left", n)
@@ -554,7 +562,7 @@ func TestPostgresResyncAndAttemptTakeTurns(t *testing.T) {
 			}
 			var begun bool
 			done := make(chan error, 2)
-			resync := func() { done <- s.ResyncSystem("target", nil) }
+			resync := func() { _, err := s.ResyncSystem("target", nil); done <- err }
 			begin := func() {
 				ok, err := other.BeginSyncDelivery(first, time.Minute)
 				begun = ok
@@ -675,7 +683,7 @@ func TestNewResetFollowsTheOneOnItsWay(t *testing.T) {
 			if newFirst {
 				reset()
 			}
-			if err := s.ResyncSystem("target", nil); err != nil {
+			if _, err := s.ResyncSystem("target", nil); err != nil {
 				t.Fatal(err)
 			}
 			if !newFirst {
@@ -784,14 +792,14 @@ func TestRefusalStaysUntilSomethingNewerIsDelivered(t *testing.T) {
 			}
 			begin(events[0])
 			if waits {
-				if err := s.ResyncSystem("target", nil); err != nil {
+				if _, err := s.ResyncSystem("target", nil); err != nil {
 					t.Fatal(err)
 				}
 			}
 			finish(events[0], 422, "stale")
 			listed("refused")
 			mustExec(t, s, `UPDATE paired_systems SET provisioning_hold=TRUE WHERE id='target'`)
-			if err := s.ResyncSystem("target", nil); err != nil {
+			if _, err := s.ResyncSystem("target", nil); err != nil {
 				t.Fatal(err)
 			}
 			listed("resync on hold")
@@ -892,7 +900,7 @@ func TestResetKeepsItsAnswerWhenAccessEnds(t *testing.T) {
 					}
 				}
 			}
-			if err := s.ResyncSystem("target", nil); err != nil {
+			if _, err := s.ResyncSystem("target", nil); err != nil {
 				t.Fatal(err)
 			}
 			resets := 0
@@ -937,7 +945,7 @@ func TestRestoreSendsAnEventAndItsRepeatOnce(t *testing.T) {
 	if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if err := s.ResyncSystem("target", nil); err != nil {
+	if _, err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
@@ -985,7 +993,7 @@ func TestRemovalAfterARestoreIsNewer(t *testing.T) {
 			seen := 0
 			for range 5 {
 				time.Sleep(2 * time.Millisecond)
-				if err := s.ResyncSystem("target", nil); err != nil {
+				if _, err := s.ResyncSystem("target", nil); err != nil {
 					t.Fatal(err)
 				}
 				for _, ev := range deliverAll(t, s) {

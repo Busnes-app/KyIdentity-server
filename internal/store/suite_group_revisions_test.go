@@ -350,7 +350,9 @@ func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
 	}
 	page := func(r *reader) error {
 		for {
-			got, err := s.Platform().SuiteGroupChanges("kycalendar", r.after, r.afterID, 3)
+			got, err := onceUnlocked(func() ([]SuiteGroupChange, error) {
+				return s.Platform().SuiteGroupChanges("kycalendar", r.after, r.afterID, 3)
+			})
 			if err != nil {
 				return err
 			}
@@ -385,7 +387,9 @@ func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 40; i++ {
 				g, u := groups[(w*7+i)%len(groups)], users[(w+i)%len(users)]
-				if err := o.SetGroupMembership(g, u.ID, (i+w)%3 != 0, nil); err != nil {
+				if _, err := onceUnlocked(func() (struct{}, error) {
+					return struct{}{}, o.SetGroupMembership(g, u.ID, (i+w)%3 != 0, nil)
+				}); err != nil {
 					errs <- fmt.Errorf("writer %d: %w", w, err)
 					return
 				}
