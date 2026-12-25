@@ -344,7 +344,10 @@ func bulkActions() []bulkAction {
 		{"resume the organisation", func(f *bulkFixture) { f.suspend(); f.runExpiries() }, func(f *bulkFixture) { f.resume(); f.runExpiries() }},
 		{"schedule the deletion", nil, func(f *bulkFixture) { f.scheduleDeletion() }},
 		{"delete the organisation", func(f *bulkFixture) { f.scheduleDeletion() }, func(f *bulkFixture) { f.deleteOrg() }},
-		{"resync", nil, func(f *bulkFixture) { f.ok(f.s.ResyncSystem("sys-app", bulkAudit())) }},
+		{"resync", nil, func(f *bulkFixture) {
+			_, err := f.s.ResyncSystem("sys-app", bulkAudit())
+			f.ok(err)
+		}},
 		{"edit the organisation's two-step rule", func(f *bulkFixture) { f.ok(f.s.SetSetting(TenancySetting, "multi")); f.administrator() }, func(f *bulkFixture) {
 			p := EnrollmentPolicy{Scope: "org:" + f.org.ID, Required: true, AllowedMethods: []string{"totp", "webauthn"}}
 			f.ok(f.s.db.QueryRow(`SELECT revision FROM enrollment_policies WHERE scope=?`, p.Scope).Scan(&p.Revision))

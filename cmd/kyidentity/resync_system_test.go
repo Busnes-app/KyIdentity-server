@@ -109,7 +109,7 @@ func TestResyncSystem(t *testing.T) {
 	// Without --wait it only queues, and a repeat queues nothing extra.
 	for range 2 {
 		r, err := run("--client", "kyq-app")
-		if err != nil || r.Status != "queued" || r.SystemID != "target" || r.ClientID != "kyq-app" || r.Pending != 1 {
+		if err != nil || r.Status != "queued" || r.SystemID != "target" || r.ClientID != "kyq-app" || r.Pending != 1 || r.Accounts != (store.ResyncCounts{Inactive: 1}) {
 			t.Fatal("queue", r, err)
 		}
 	}

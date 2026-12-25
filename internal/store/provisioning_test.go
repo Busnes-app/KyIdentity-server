@@ -190,7 +190,7 @@ func TestResyncNeverProvisionsUnassignedUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliverAll(t, s)
-	if err := s.ResyncSystem("target", nil); err != nil {
+	if _, err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := pendingFor(t, s, "target", assigned.ID); len(got) != 1 || got[0] != (queued{"user.updated", 2, true}) {
@@ -199,7 +199,7 @@ func TestResyncNeverProvisionsUnassignedUsers(t *testing.T) {
 	if got := pendingFor(t, s, "target", other.ID); len(got) != 0 {
 		t.Fatal("resync provisioned an unassigned user", got)
 	}
-	if err := s.ResyncSystem("missing", nil); err == nil {
+	if _, err := s.ResyncSystem("missing", nil); err == nil {
 		t.Fatal("resync of unknown system")
 	}
 }
@@ -525,7 +525,7 @@ func TestResyncReplaysRemovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := s.ResyncSystem("target", nil); err != nil {
+		if _, err := s.ResyncSystem("target", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -571,7 +571,7 @@ func TestResyncKeepsMappedInScopeAccount(t *testing.T) {
 	if err := s.SaveSCIMUserLink("target", u.ID, "remote"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ResyncSystem("target", nil); err != nil {
+	if _, err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range pendingFor(t, s, "target", u.ID) {
@@ -669,7 +669,7 @@ func TestRemovalBeforeCreateIsDelivered(t *testing.T) {
 				}
 				// Replay re-sends the removal, and a repeat supersedes rather than adds.
 				for range 2 {
-					if err := s.ResyncSystem("target", nil); err != nil {
+					if _, err := s.ResyncSystem("target", nil); err != nil {
 						t.Fatal(err)
 					}
 				}

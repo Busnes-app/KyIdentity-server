@@ -10,12 +10,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// Rows of earlier releases lose the names of people and nothing else (schema version 68).
+// Rows of earlier releases lose the names of people and nothing else (schema version 69).
 func TestAuditNamesLeaveOldRows(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "names.db")
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
-	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= 68 })
+	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= 69 })
 	s, err := New(path)
 	if err != nil {
 		t.Fatal(err)
