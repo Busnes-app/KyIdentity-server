@@ -123,6 +123,8 @@ limit and `no-store`. No parameters. Design and threat model:
 - Every group that was ever a suite group is listed, deleted ones included (a tombstone).
   `active` when the group is on and on for the caller (Drive, Calendar and Messages default
   on; KyPost's distribution list defaults off); otherwise `archived` with no members.
+  KyDrive has no group folders on a multi-tenant install yet: its groups are `archived` there,
+  whatever is stored.
 - `members`: subjects of live members who are active everyday accounts (`role = 'user'`)
   with access to the caller (`effective_app_access`). Dedicated administrators never.
   Sorted. The list carries no role: apps grant the ordinary member role only.
