@@ -102,9 +102,12 @@ func TestPostgresAConflictIsRecordedBesideABusyDatabase(t *testing.T) {
 		t.Skip("PostgreSQL only: on SQLite a writer does not hold up a read")
 	}
 	var lock func(string) func()
+	var once stdsync.Once // a create that conflicts is sent again as an update
 	e, s, events, l := heldEvent(t, func(w http.ResponseWriter, _ *http.Request) {
-		release := lock(`LOCK TABLE account_sync_events IN ACCESS EXCLUSIVE MODE`)
-		time.AfterFunc(7*time.Second, release) // past the 5 s limit of one statement
+		once.Do(func() {
+			release := lock(`LOCK TABLE account_sync_events IN ACCESS EXCLUSIVE MODE`)
+			time.AfterFunc(7*time.Second, release) // past the 5 s limit of one statement
+		})
 		w.WriteHeader(http.StatusConflict)
 	})
 	lock = l
