@@ -279,6 +279,7 @@ Verification commands and coverage requirements are in [docs/agents/verification
 - Run a DOX pass for every meaningful change.
 - Update nearest owning AGENTS.md when behavior, responsibilities, or verification changes.
 - Keep Child DOX Index entries current and delete stale rules.
+- A pull request writes its changelog entry to `changelog.d/<branch>.md` (first line the section) and never edits `CHANGELOG.md`; see `changelog.d/README.md`.
 
 - Keep this root file under 16 KB; put new detail in the child doc that owns it.
 ## User Preferences
@@ -302,7 +303,7 @@ Verification commands and coverage requirements are in [docs/agents/verification
 - Admin tables with long values (OAuth clients, Suite sync) use fixed desktop columns, so Status and actions never leave the card. URLs go in `UrlCell`, one truncated line with every value in its title. Long monospace IDs use `.cell-id`. All of a row's actions sit in one ⋯ `.row-actions` menu, as on Users and Groups. An inline create form in a card is `.settings-section.inline-form`: label above, field and button on one row.
 - Products own layout, routes, saved choice keys and named palettes. Busnes aliases consume shared tokens; mark primary navigation with `ky-nav-item` while preserving current-page semantics.
 - `web/src/main.tsx` starts ky-ui's `watchForUpdate` (the update notice); the `GET /` handler sends `index.html` and the SPA fallback with `Cache-Control: no-cache` so the notice and Reload see the current build.
-- Delete everything wording (`web/src/components/EraseAccount.tsx`, `erasedMessage`/`storageNote`): say the account and access end at once, never that stored data is already gone. The hosted build (`profile !== 'ky'`) says files and messages leave storage within about 35 days (object-storage delete markers plus bucket lifecycle); the self-hosted build says each app then deletes them. `EraseAccount.test.tsx` pins both.
+- Delete everything wording (`web/src/components/EraseAccount.tsx`, `erasedMessage`/`storageNote`): say the account and access end at once, never that stored data is already gone. The hosted build (`profile !== 'ky'`) says files and messages leave storage within about 32 days (object-storage delete markers plus bucket lifecycle); the self-hosted build says each app then deletes them. `EraseAccount.test.tsx` pins both.
 - Legal footer (owner decision 2026-12-21; same logic as KyCalendar, KyMessages and KyPost): `web/src/components/LegalFooter.tsx` is EULA · Privacy Policy (ky-ui `legal`), then `strings.operatorLine`, then `NOTICE` ("Code not verified: you're trusting <suite>'s server for this page.") in the suite's shared box (`.ky-code-notice` in `web/src/index.css`). The hosted (Krotri) build shows the notice on every page; the Ky build has no links and shows it only on key pages: in the app shell a key page calls `useCodeNotice()` (`Keyring`), and auth-frame key pages (`GuidedOnboarding`, `KeyringHandoff`) pass `<AuthFrame notice>`. No Status or Support links; the licence line stays in the sidebar. The app shell, the enrollment-only and export-only pages and `AuthFrame` (every signed-out page, before its `after` slot) render it; nothing else repeats the line or the notice. `AuthFrame.test.tsx` runs in both builds.
 - Verify vendored files with `node web/src/ky-ui/check-vendor.mjs` from this document's directory. Builds/CI run that check.
 
