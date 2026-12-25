@@ -599,7 +599,7 @@ holder's name and email on create.
 | `POST /orgs` | `orgs:write` | `{name, home_region, plan, max_seats, storage_bytes, storage_per_seat_bytes, apps:{client_id:{enabled, quotas}}, holder_email, holder_name, holder_mailbox_address?, billing_ref, revision}`. Creates the org and a pending account holder (with its mailbox address when given; see Mailbox address), and sends an activation invite by mail (`account_tokens`, delivery `email`). `503 mail_not_configured`, creating nothing, until platform mail is set (see Roles). `409 email_in_use` if the email exists anywhere or the holder's mailbox address collides, `400 mailbox_domain` for a mailbox address off the suite domains, `400 invalid_home_region` (see Home region), `400 invalid_max_seats` outside 1–`MaxSeats` (Plans and orgs P2), `400 invalid_storage` (Org storage pool S3). The org is `kind='customer'`; the body has no `kind`. |
 | `GET /orgs/{id}`, `GET /orgs?status=&billing_ref=&cursor=` | `orgs:read` | Status, reason, plan, limits, `seats_used`, `pending_invites`, `holder_activated`, `delete_after`, `revision`, and the storage figures (Org storage pool). No names or emails of users. |
 | `PATCH /orgs/{id}` | `orgs:write` | `{revision}` plus any of: plan, `max_seats`, `storage_bytes`, `storage_per_seat_bytes`, apps and quotas, name, `account_holder_user_id` (a live member of the org, pending or activated: see Account holder guard). `max_seats` below the seats in use is `409 seats_in_use` with `seats_used`, and nothing changes: billing removes members first (Plans and orgs P3). A change that lowers the pool to below the org's usage is `409 storage_over_pool` without `storage_over_pool_ack` (Org storage pool). `400 invalid_max_seats` and `400 invalid_storage` as for `POST`. |
-| `POST /orgs/{id}/suspend` | `orgs:write` | `{reason: payment\|abuse, revision}`. Semantics below. `abuse` replaces `payment`, never the other way round: an org suspended for abuse keeps that reason until it is resumed. |
+| `POST /orgs/{id}/suspend` | `orgs:write` | `{reason: payment\|abuse, revision}`. Semantics below. `payment` replaces no other reason, since it opens the exports; `abuse` replaces each. A closed org keeps its reason until it is resumed. In `deletion_scheduled`, `abuse` ends all access at once and keeps status and `delete_after` (event `org.suspended` with that status); `payment` is `409`. |
 | `POST /orgs/{id}/resume` | `orgs:write` | `{revision}`. From `suspended`, or from `deletion_scheduled` before `delete_after`. Sign-in works again. Sessions do not come back. |
 | `POST /orgs/{id}/schedule-deletion` | `orgs:write` | `{grace_days 7–90, revision}`. Suspends the org and sets `delete_after`. Its members can still sign in to a restricted, export-only session until then, unless the org was suspended for abuse (the `active_principals` exception under Views). |
 | `POST /orgs/{id}/terminate` | `orgs:delete` | *Amended 29 Nov 2026 (owner).* No body and no `revision`. Needs the account holder's token. Deletes the org at once, members included: see Immediate termination. |
@@ -998,12 +998,17 @@ exports, session creation makes the one exception to `active_principals` describ
 Views (*widened 23 Dec 2026, owner decision*):
 
 - When (`orgExportSQL`): the org is suspended for `payment`, or it is `deletion_scheduled`
-  and `delete_after` has not passed. Never for `abuse`, also when its deletion is scheduled
-  afterwards, and never for a reason the rule does not name.
+  and `delete_after` has not passed. Never for `abuse`, whichever came first, never while it
+  is held after a restore, and never for a reason the rule does not name.
+- A resume makes the session an ordinary one, for the keyring too, and deletes its unused
+  codes: their scope was cut for the export.
+- No access token outlives the session (one hour at most) or `delete_after`.
 - Who (`exportOnlySQL`): every activated member who is not disabled. The holder whose own
   Delete everything the org waits for is refused like a suspended org (`org_suspended`).
 - The apps read the same rule as `"export": true` in `GET /api/suite/orgs`.
-- The sign-in page says why, before it goes on to the app, and so does KyIdentity's own page.
+- The sign-in page says why, before it goes on to the app, and so does KyIdentity's own page:
+  until when a deletion leaves time to export, that the sign-in lasts an hour, and to
+  everybody but the account holder whom to ask about a payment.
 - The holder's directory export stays with the scheduled deletion: a paused plan has no date
   to export it by.
 - KyDrive's record is read with such a token, and never written.
@@ -1575,7 +1580,7 @@ KyIdentity stores `max_seats` on `orgs`, and per-app enablement and opaque quota
   500/day queueing ceiling, and hosted per-message cap of 100.
   Billing supplies the verified completion timestamp through its authenticated org
   write. Identity stores it once and publishes top-level `external_send` and
-  `external_send_since` to KyPost and KyDrive only (KyDrive since schema version 65); absence is no grant in hosted mode. A timestamp-derived
+  `external_send_since` to KyPost and KyDrive only (KyDrive since schema version 68); absence is no grant in hosted mode. A timestamp-derived
   transition, also enforced by the consumer on send, needs no timer or new revision.
   Self-hosted installs are unchanged. See the [wire and upgrade contract](../../SUITE-DIRECTORY.md#external-mail-after-first-payment-hosted-only).
 - *Amended 2026-11-23:* **KyIdentity holds the org's storage pool** and grants each app

@@ -126,7 +126,7 @@ func restoredNameApp(t *testing.T, names int) (e *Engine, s *store.Store, sys *s
 func TestANameThatStaysTakenIsRefusedInTheEnd(t *testing.T) {
 	e, s, sys, app, _, holders := restoredNameApp(t, 1)
 	app.deletion = func(w http.ResponseWriter) bool { w.WriteHeader(http.StatusUnprocessableEntity); return true }
-	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	dispatch(t, e) // the removal
@@ -166,7 +166,7 @@ func TestAnUnansweredRemovalHoldsOthersForOneRequest(t *testing.T) {
 		}
 		return u.ID
 	}
-	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	second := newcomer("second")
@@ -214,7 +214,7 @@ func TestResyncFreesNamesBeforeItGivesThem(t *testing.T) {
 				other := *e
 				engines = append(engines, &other)
 			}
-			if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+			if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			settle(t, s, sys.ID, engines...)
@@ -256,7 +256,7 @@ func TestUpdatesWaitOnlyForTheFirstAnswerToARemoval(t *testing.T) {
 			if err := s.DefaultOrg().SetAppAssignment(appRecordFor(t, s, sys.ID).ID, "users", other.ID, true, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+			if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			dispatch(t, e)

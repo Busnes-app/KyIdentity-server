@@ -68,7 +68,7 @@ func (o *OrgStore) namePeople(ctx context.Context, events []AuditEvent) error {
 // auditNamesPage bounds the rows migrateAuditNames holds at once.
 const auditNamesPage = 500
 
-// migrateAuditNames (schema version 68) takes the names of people out of rows written by
+// migrateAuditNames (schema version 69) takes the names of people out of rows written by
 // earlier releases. The rows stay, with the IDs they always had.
 func migrateAuditNames(tx *sql.Tx) error {
 	labels := make([]string, 0, len(systemActorIDs))
