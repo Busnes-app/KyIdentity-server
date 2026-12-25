@@ -288,6 +288,9 @@ func TestRecoveryPartHasTheMailboxAddressAndTheOrg(t *testing.T) {
 			if want := hosted && x.ID != "zz-unknown"; strings.Contains(p, `"org_id":"`+org.ID().String()+`"`) != want || strings.Contains(p, "org_id") != want {
 				t.Errorf("hosted %v: %s", hosted, p)
 			}
+			if x.ID == u.ID && !strings.Contains(p, `"userName":"alex@example.com"`) { // as the feed says it
+				t.Errorf("hosted %v: %s", hosted, p)
+			}
 			if x.ID == u.ID && strings.Contains(p, `{"value":"alex@example.com","type":"mailbox"}`) != hosted {
 				t.Errorf("hosted %v: %s", hosted, p)
 			}

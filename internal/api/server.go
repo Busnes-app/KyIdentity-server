@@ -238,6 +238,7 @@ func (s *Server) routes() *http.ServeMux {
 	authH.office = s.office
 	s.auth = authH
 	devH := NewDeviceHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.IssuerURL)
+	devH.portalClient = s.cfg.PlatformPortalClientID
 	devH.multiTenant = s.cfg.Tenancy == "multi"
 	adminH := NewAdminHandler(s.store, s.syncEngine, s.audit, s.middleware, s.cfg.IssuerURL)
 	adminH.keyManager = s.keyManager

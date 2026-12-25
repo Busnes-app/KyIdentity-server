@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ExportLinks, ExportOnly, confirmsAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
-import { parseEnrollmentStatus } from '../parsers';
+import { ExportLinks, ExportOnly, KeepPlan, exportNotice, confirmsAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
+import { parseEnrollmentStatus, parseLauncher } from '../parsers';
 import type { EnrollmentStatus } from '../types';
 
 describe('Delete everything', () => {
@@ -59,6 +59,38 @@ describe('Delete everything', () => {
       expect(paused).not.toContain('organisation export');
     }
     for (const text of [holder, member, deleted, page({})]) expect(text).toContain('This sign-in lasts one hour. After that, sign in again.');
+  });
+
+  it('says why the organisation is being deleted, and only what the server knows', () => {
+    const until = `You can export your data until ${new Date(4102444800_000).toLocaleString()}.`;
+    for (const [endReason, why] of [
+      ['trial', 'Your free trial ended without a plan, so your organisation is being deleted.'],
+      ['payment', 'Your plan ended because a payment stayed open, so your organisation is being deleted.'],
+      ['plan', 'Your plan has ended, so your organisation is being deleted.'],
+      ['holder', 'The account holder chose to delete everything, so your organisation is being deleted.'],
+      [undefined, 'Your organisation is being deleted.'],
+    ] as const) expect(exportNotice({ exportUntil: 4102444800, endReason })).toBe(`${why} ${until} This sign-in lasts one hour. After that, sign in again.`);
+    const base = { required: false, allowedMethods: ['totp'], deadline: 0, enrolled: false, restricted: false };
+    expect(parseEnrollmentStatus({ ...base, endReason: 'trial' })).toEqual({ ...base, endReason: 'trial' });
+    expect(parseEnrollmentStatus({ ...base, endReason: 'new' })).toEqual(base);
+  });
+
+  it('offers billing to the account holder as a way to stay, never as an export', () => {
+    const { applications: apps } = parseLauncher({ applications: [
+      { id: 'kypost', key: 'client:kypost', name: 'Mail', url: 'https://mail.example.test/' },
+      { id: 'pay', key: 'client:pay', name: 'Billing', url: 'https://pay.example.test/billing', portal: true },
+    ] });
+    const links = renderToStaticMarkup(createElement(ExportLinks, { apps, retry: () => {} }));
+    expect(links).toContain('Export from Mail');
+    expect(links).not.toContain('Billing');
+    expect(renderToStaticMarkup(createElement(ExportLinks, { apps: apps.slice(1), retry: () => {} }))).toContain('no apps to export from');
+    const keep = (more: Partial<EnrollmentStatus>) => renderToStaticMarkup(createElement(KeepPlan, { apps,
+      enrollment: { required: false, allowedMethods: ['totp'], deadline: 0, enrolled: false, restricted: false, exportOnly: true, ...more } }));
+    expect(keep({ accountHolder: true, endReason: 'trial' })).toContain('href="https://pay.example.test/billing"');
+    expect(keep({ accountHolder: true, endReason: 'trial' })).toContain('Choose a plan to keep your organisation');
+    expect(keep({ accountHolder: true, paymentPaused: true })).toContain('Settle the payment');
+    expect(keep({ endReason: 'trial' })).toBe('');
+    expect(keep({ accountHolder: true, endReason: 'holder' })).toBe('');
   });
 
   it('never shows a failed or loading app list as nothing to export', () => {

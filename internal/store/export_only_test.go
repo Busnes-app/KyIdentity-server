@@ -47,7 +47,9 @@ func TestExportOnlySessions(t *testing.T) {
 		open       bool
 	}{
 		{"cancelled", `status='deletion_scheduled',delete_after=` + later, true},
-		{"unpaid", `status='deletion_scheduled',status_reason='payment',delete_after=` + later, true},
+		{"trialover", `status='deletion_scheduled',hosted_expiry_at=` + later + `,delete_after=` + later, true},
+		{"planover", `status='deletion_scheduled',first_payment_completed_at=1,delete_after=` + later, true},
+		{"unpaid", `status='deletion_scheduled',status_reason='payment',first_payment_completed_at=1,delete_after=` + later, true},
 		{"restored", `status='deletion_scheduled',status_reason='restore_reconciliation',delete_after=` + later, false},
 		{"paused", `status='suspended',status_reason='payment'`, true},
 		{"blocked", `status='suspended',status_reason='abuse'`, false},
@@ -83,7 +85,8 @@ func TestExportOnlySessions(t *testing.T) {
 			if c.org == "paused" {
 				until = 0
 			}
-			if err != nil || !status.ExportOnly || status.PaymentPaused != (c.org == "paused") || status.ExportUntil != until || status.AccountHolder != strings.HasSuffix(user, "-holder") {
+			if err != nil || !status.ExportOnly || status.PaymentPaused != (c.org == "paused") || status.ExportUntil != until || status.AccountHolder != strings.HasSuffix(user, "-holder") ||
+				status.EndReason != map[string]string{"trialover": EndReasonTrial, "planover": EndReasonPlan, "unpaid": EndReasonPayment}[c.org] {
 				t.Errorf("%s: status %+v %v", user, status, err)
 			}
 			if _, _, read, err := s.SessionSubject(sess.SessionTokenHash, time.Hour); err != nil || read == nil || !reflect.DeepEqual(*read, status) {
@@ -172,6 +175,20 @@ func TestExportOnlySessions(t *testing.T) {
 	u := createTestUserNamed(t, s, "alice")
 	if sess, err := newSessionFor(s, u.ID); err != nil || exportOnly(t, s, sess) {
 		t.Fatalf("default org: %v", err)
+	}
+}
+
+// A setup that ran out before it was finished had no trial, so no reason is given.
+func TestEndReasonOfAnUnfinishedSetup(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	erasureOrg(t, s, "setup", map[string]string{"kid": "active"})
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE,onboarding_deadline=2 WHERE id='setup'`,
+		`UPDATE orgs SET status='deletion_scheduled',hosted_expiry_at=4102444800,delete_after=4102444800 WHERE id='setup'`)
+	sess := mustSession(t, s, "setup-kid")
+	if status, err := s.SessionEnrollmentStatus("setup-kid", sess.ID); err != nil || !status.ExportOnly || status.EndReason != "" {
+		t.Errorf("status %+v %v, want an export without a reason", status, err)
 	}
 }
 

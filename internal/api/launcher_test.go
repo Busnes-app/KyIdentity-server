@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -38,6 +39,28 @@ func cardByID(cards []store.Application, id string) *store.Application {
 		}
 	}
 	return nil
+}
+
+// The billing portal is marked, so the export page never offers it as an app to export from.
+func TestLauncherMarksTheBillingPortal(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.PlatformPortalClientID = "portal" })
+	defer cleanup()
+	admin := newUser(t, db, "admin")
+	cookie := newSession(t, db, admin, time.Now().UTC().Add(time.Hour))
+	newClient(t, db, "portal", []string{"https://pay.example.test/cb"}, []string{"openid"})
+	newClient(t, db, "kypost", []string{"https://mail.example.test/cb"}, []string{"openid"})
+	for _, id := range []string{"portal", "kypost"} {
+		rr := adminRequestNoStepUp(t, srv, "PUT", "/api/admin/clients/"+id+"/launcher", cookie, `{"description":"x"}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("launcher edit: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	cards := launcherCards(t, srv, cookie)
+	portal, mail := cardByID(cards, "portal"), cardByID(cards, "kypost")
+	if portal == nil || mail == nil || !portal.Portal || mail.Portal {
+		t.Fatalf("portal card %+v, mail card %+v", portal, mail)
+	}
 }
 
 // An admin describing a launcher card is a cosmetic edit. Step-up grants are single-use, so

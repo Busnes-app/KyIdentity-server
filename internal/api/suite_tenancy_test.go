@@ -143,13 +143,21 @@ func TestMultiTenantSuiteIsScopedByOrg(t *testing.T) {
 	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
 	defer cleanup()
-	meA, _, groupA := suiteOrgFixture(t, db, db.Org(orgA), "a")
-	meB, _, groupB := suiteOrgFixture(t, db, db.Org(orgB), "b")
+	meA, otherA, groupA := suiteOrgFixture(t, db, db.Org(orgA), "a")
+	meB, otherB, groupB := suiteOrgFixture(t, db, db.Org(orgB), "b")
+	if _, _, err := db.SetSuiteEmailDomains([]string{"mail.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for org, u := range map[store.OrgID]*store.User{orgA: otherA, orgB: otherB} {
+		if _, _, err := db.Org(org).SetMailboxAddress(u.ID, u.ID+"@mail.example", false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, c := range []struct{ path, header, want string }{
 		{"/api/suite/apps?sub=" + meA.ID, orgB.String(), `{"apps":[{"id":"kycalendar","name":"KyCalendar","url":"https://cal.example.test/api/sso/kysignon/login"}]}`},
 		{"/api/suite/apps?sub=" + meB.ID, "", `{"apps":[{"id":"kycalendar","name":"KyCalendar","url":"https://cal.example.test/api/sso/kysignon/login"},{"id":"kypost","name":"KyPost","url":"https://mail.example.test/api/auth/oidc/login"}]}`},
-		{"/api/suite/people?q=al&sub=" + meA.ID, orgB.String(), `{"people":[{"sub":"a-me","name":"Al Me","email":"a-me@example.test"},{"sub":"a-other","name":"Al Other","email":"a-other@example.test"}]}`},
-		{"/api/suite/people?email=b-other@example.test&sub=" + meA.ID, "", `{"people":[]}`},
+		{"/api/suite/people?q=al&sub=" + meA.ID, orgB.String(), `{"people":[{"sub":"a-other","name":"Al Other","email":"a-other@mail.example"}]}`},
+		{"/api/suite/people?email=b-other@mail.example&sub=" + meA.ID, "", `{"people":[]}`},
 		{"/api/suite/groups?org_id=" + orgA.String(), orgB.String(), `{"groups":[{"id":"` + groupA + `","name":"a team","slug":"a-team","state":"active","members":["a-me","a-other"]}]}`},
 		{"/api/suite/groups?org_id=" + orgB.String(), "", `{"groups":[{"id":"` + groupB + `","name":"b team","slug":"b-team","state":"active","members":["b-me","b-other"]}]}`},
 		{"/api/suite/groups", orgA.String(), `{"error":"invalid_request"}`},
@@ -171,6 +179,73 @@ func TestMultiTenantSuiteIsScopedByOrg(t *testing.T) {
 	suiteOrgFixture(t, db, db.Org(orgC), "c")
 	if code, body := suiteBody(t, srv, "/api/suite/groups?org_id="+orgC.String(), ""); code != http.StatusNotFound {
 		t.Fatalf("groups of an org without the app: %d %s", code, body)
+	}
+}
+
+// In a customer organisation colleagues find each other by name and mailbox address. Whoever
+// asks with a sign-in address, or a username, finds nobody, not even part of the way: an answer
+// would confirm a guessed private address. The staff organisation's people are found as before.
+func TestSuitePeopleKeepSignInAddressesPrivate(t *testing.T) {
+	t.Parallel()
+	srv, db, orgA, _, cleanup := multiSuite(t)
+	defer cleanup()
+	if _, _, err := db.SetSuiteEmailDomains([]string{"mail.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	staff, err := store.CreateOrgForTest(db, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnableOrgAppForTest(db, staff, suiteAppRecord(t, db, "kycalendar"), `{}`); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(org store.OrgID, id, name, username, email, mailbox string) {
+		u := &store.User{ID: id, Username: username, DisplayName: name, Email: email, PasswordHash: "x", Role: "user", Status: "active"}
+		if err := db.Org(org).CreateUser(u); err != nil {
+			t.Fatal(err)
+		}
+		if mailbox != "" {
+			if _, _, err := db.Org(org).SetMailboxAddress(id, mailbox, false, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mk(orgA, "me", "Me Myself", "me-private@post.example", "me-private@post.example", "")
+	mk(orgA, "ann", "Ann Example", "secret-login@post.example", "private.ann@post.example", "ann.work@mail.example")
+	mk(orgA, "blank", "", "nameless@post.example", "nameless@post.example", "blank.work@mail.example")
+	mk(orgA, "none", "Nomail Example", "nomail-private@post.example", "nomail-private@post.example", "")
+	mk(staff, "agent", "Agent Example", "agent-login", "agent@staff.example", "")
+	const nobody = `{"people":[]}`
+	const ann = `{"people":[{"sub":"ann","name":"Ann Example","email":"ann.work@mail.example"}]}`
+	for query, want := range map[string]string{
+		"q=ann":                             ann,
+		"q=exam":                            ann, // not the member without a mailbox address
+		"q=ann.work":                        ann,
+		"q=ANN.WORK@mail.example":           ann,
+		"email=ann.work@mail.example":       ann,
+		"email=Ann.Work@MAIL.example":       ann,
+		"q=blank":                           `{"people":[{"sub":"blank","name":"blank.work@mail.example","email":"blank.work@mail.example"}]}`,
+		"q=private":                         nobody,
+		"q=private.ann@post.example":        nobody,
+		"email=private.ann@post.example":    nobody,
+		"q=secret":                          nobody,
+		"q=secret-login@post.example":       nobody,
+		"email=secret-login@post.example":   nobody,
+		"q=nameless":                        nobody,
+		"q=nomail":                          nobody,
+		"email=nomail-private@post.example": nobody,
+		"q=me-private":                      nobody,
+		"q=member-":                         nobody,
+		"email=private.ann@post.example&email=ann.work@mail.example": ann,
+	} {
+		if code, body := suiteBody(t, srv, "/api/suite/people?"+query+"&sub=me", ""); code != http.StatusOK || body != want {
+			t.Errorf("%s: %d\n got %s\nwant %s", query, code, body, want)
+		}
+	}
+	for _, query := range []string{"q=agent-login", "q=agent@staff", "email=agent@staff.example"} {
+		if _, body := suiteBody(t, srv, "/api/suite/people?"+query+"&sub=agent", ""); body != `{"people":[{"sub":"agent","name":"Agent Example","email":"agent@staff.example"}]}` {
+			t.Errorf("staff, %s: %s", query, body)
+		}
 	}
 }
 
