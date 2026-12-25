@@ -18,6 +18,9 @@ func offboardUserTx(tx *sql.Tx, u *User, deleted bool, now time.Time) error {
 
 // offboardUsersTx is offboardUserTx for each of users.
 func offboardUsersTx(tx *sql.Tx, users []*User, deleted bool, now time.Time) error {
+	if len(users) == 0 {
+		return nil
+	}
 	// Revoking sessions cascades into pending keyring transfers. Durable envelopes
 	// cascade only on deletion of the user, so re-enabling an account retains them.
 	event := logoutAccountDisabled
@@ -31,7 +34,7 @@ func offboardUsersTx(tx *sql.Tx, users []*User, deleted bool, now time.Time) err
 	if err := revokeUsersAccessTx(tx, ids, event, now); err != nil {
 		return err
 	}
-	held, err := scanPairs(tx.Query(`SELECT s.id,r.value FROM paired_systems s CROSS JOIN json_each(?) r WHERE s.status<>'disabled'
+	held, err := scanPairs(tx.Query(`SELECT DISTINCT s.id,r.value FROM paired_systems s CROSS JOIN json_each(?) r WHERE s.status<>'disabled'
  AND (EXISTS(SELECT 1 FROM sync_resource_state st WHERE st.system_id=s.id AND st.resource_id=r.value AND st.kind='user')
    OR EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=s.id AND l.local_id=r.value AND l.kind='user' AND l.remote_id<>'')) ORDER BY s.id,r.value`, idList(ids)))
 	if err != nil {

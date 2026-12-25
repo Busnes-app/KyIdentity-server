@@ -514,6 +514,9 @@ func scimUserPayloadTx(tx *sql.Tx, u *User, active bool, systemID string) ([]byt
 // scimUserPayloadsTx is scimUserPayloadTx for each of users, by ID.
 func scimUserPayloadsTx(tx *sql.Tx, users []*User, active bool, systemID string) (map[string][]byte, error) {
 	profiles := make(map[string][]byte, len(users))
+	if len(users) == 0 {
+		return profiles, nil
+	}
 	var appID string
 	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, systemID).Scan(&appID)
 	unmapped := errors.Is(err, sql.ErrNoRows)
