@@ -170,6 +170,28 @@ targets don't get it.
 - With several replicas, follow
   [Upgrading to schema version 62](RUNBOOKS.md#upgrading-to-schema-version-62-with-several-replicas).
 
+#### When it happened
+
+A signed suite webhook that ends sign-ins carries `ky_event_at`: when the event itself took place,
+in whole Unix seconds, by KyIdentity's clock. These are `user.mfa_reset`, `user.updated` with
+`active: false`, `user.deleted` and `user.erased`. Every other update, generic SCIM and Active
+Directory don't have it.
+
+- The signature's timestamp and `meta.version` say when an update was sent, so they are later, by
+  days if the app was down. `ky_event_at` is the same at every attempt, also when an administrator
+  sends the event again.
+- **After `user.mfa_reset`,** end the sessions, devices, app passwords and tokens made at or before
+  `ky_event_at`, and keep what is newer: the person signed in again since. For a sign-in through KyIdentity
+  compare the `iat` of its ID token, which comes from the same clock.
+- **After `active: false`, `user.deleted` or `user.erased`** the person has no access, whatever
+  the time says: refuse them until `active: true`. The time only says since when.
+- An update without the field was queued by an older KyIdentity. End everything then, as before.
+- An app that doesn't know the field ignores it. KyIdentity and the apps can be updated in any
+  order for it.
+
+A logout token doesn't need it: it names one login by its `sid`, and the `sid` of a "sign out
+everywhere" notice has the time in it ([Back-channel logout](INTEGRATIONS.md)).
+
 The access policy preview reports how many users would gain or lose access, which is
 the number of downstream account changes a linked connector will receive. Mutation,
 audit and provisioning work commit in one transaction. A slower worker pass also

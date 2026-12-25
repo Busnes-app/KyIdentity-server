@@ -142,6 +142,9 @@ type SCIMUserResource struct {
 	// store.UpdateAccessEnded). Only suite webhooks send it: a generic SCIM or Active
 	// Directory delivery builds its own body.
 	KyReason string `json:"ky_reason,omitempty"`
+	// KyEventAt is when an update that ends sign-ins happened, in Unix seconds, the same at every
+	// attempt (store.withEventTime). Suite webhooks only, as KyReason.
+	KyEventAt int64 `json:"ky_event_at,omitempty"`
 }
 
 // UserToSCIMResource converts an internal KySignOn user into a standard SCIM 2.0 User resource.

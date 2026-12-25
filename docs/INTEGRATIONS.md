@@ -283,6 +283,10 @@ The same `sid` can come again with a stronger reason, also when the first token 
 
 And in general:
 
+- A logout has no field for the time of its event. It ends the one login its `sid` names, however late it
+  comes, and a marker has the time in its `sid`. A signed account update has one, `ky_event_at`
+  ([When it happened](PROVISIONING.md#when-it-happened)): use it so that a two-step reset that
+  arrives late ends no newer sign-in.
 - When an app with a suite connector is turned off, its `org_not_active` logout waits up to
   10 seconds until the app has confirmed the person's account update, so normally the update is
   there first. If the app confirms none in that time (it was unreachable, its connector is on
