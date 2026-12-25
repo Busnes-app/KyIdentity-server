@@ -742,8 +742,8 @@ func (p *PlatformStore) ScheduleDeletion(tx *sql.Tx, now time.Time, c PlatformCa
 // is empty. A trial's end (ResumeHostedOrg) stays tied to the date of a deletion that stays.
 func applyOrgStatusTx(tx *sql.Tx, now time.Time, o *PlatformOrg, status, reason string, deleteAfter *int64, event string) error {
 	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,
- hosted_expiry_at=CASE WHEN hosted_expiry_at IS NOT NULL AND status='deletion_scheduled' AND ?='deletion_scheduled' THEN delete_after END,
- revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, status, reason, deleteAfter, status, now, o.ID); err != nil {
+ hosted_expiry_at=CASE WHEN hosted_expiry_at IS NOT NULL AND status='deletion_scheduled' AND ?='deletion_scheduled' THEN CAST(? AS BIGINT) END,
+ revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, status, reason, deleteAfter, status, deleteAfter, now, o.ID); err != nil {
 		return erasureError(err)
 	}
 	if status != "active" {

@@ -37,8 +37,13 @@ Staff administrators only, on the staff organisation page: select the organisati
 
 No platform call lifts the block: `resume` answers `409 org_state`. To lift it, use the same
 place: **Open**, **Keep closed, open payment** (members can export again), or **Lift the block**
-for one that waits for its deletion. That keeps the date, and members can export until then.
-Once the date has passed, nothing is left to open.
+for one that waits for its deletion. Members can then export until the date. If it is less than
+7 days ahead, it moves to 7 days ahead, because nobody could export during the block; a date
+from the account holder's own *Delete everything* stays. Once the date has passed, nothing is
+left to open.
+
+Meanwhile the platform can still suspend for payment, schedule the deletion or end a trial: the
+block stays, and only the date is set.
 
 An organisation that a restore holds is settled first ([RESTORE.md](RESTORE.md)).
 

@@ -216,3 +216,112 @@ func TestStaffBlockNote(t *testing.T) {
 		t.Fatal(category, note, at, err)
 	}
 }
+
+// Nobody could export during the block, so billing's deletion leaves at least a week after it.
+// The date of an account holder's own Delete everything is theirs.
+func TestLiftedBlockLeavesTimeToExport(t *testing.T) {
+	t.Parallel()
+	f := newHoldsFixture(t)
+	erasureOrg(t, f.s, "asked", map[string]string{"kid": "active"})
+	if _, err := erase(t, f.s, "asked", "asked-holder", "totp"); err != nil {
+		t.Fatal(err)
+	}
+	week := time.Now().Add(blockLiftGrace).Unix()
+	soon, later := time.Now().Add(time.Hour).Unix(), week+int64(time.Hour/time.Second)
+	for _, c := range []struct {
+		name, org string
+		date      int64
+		moves     bool
+	}{
+		{"soon", f.org(fmt.Sprintf(`status='deletion_scheduled',delete_after=%d`, soon)), soon, true},
+		{"a trial's end soon", f.org(fmt.Sprintf(`status='deletion_scheduled',delete_after=%d,hosted_expiry_at=%d`, soon, soon)), soon, true},
+		{"later", f.org(fmt.Sprintf(`status='deletion_scheduled',delete_after=%d`, later)), later, false},
+		{"asked by the holder", "asked", *f.read("asked").DeleteAfter, false},
+	} {
+		trial := count(t, f.s, `SELECT COUNT(*) FROM orgs WHERE id=? AND hosted_expiry_at=delete_after`, c.org)
+		blocked, err := f.block(c.org)
+		if err != nil || *blocked.DeleteAfter != c.date {
+			t.Fatalf("%s: blocked %+v %v", c.name, blocked, err)
+		}
+		o, err := f.lift(c.org, "deletion_scheduled")
+		if err != nil || o.OrgRevision <= blocked.OrgRevision {
+			t.Fatalf("%s: %+v %v", c.name, o, err)
+		}
+		if got := *o.DeleteAfter; c.moves && (got < week || got > week+60) || !c.moves && got != c.date {
+			t.Errorf("%s: the deletion date is %d, was %d", c.name, got, c.date)
+		}
+		if n := count(t, f.s, `SELECT COUNT(*) FROM orgs WHERE id=? AND hosted_expiry_at=delete_after`, c.org); n != trial {
+			t.Errorf("%s: the trial's end doesn't follow the date", c.name)
+		}
+		if last := f.lastEvent(c.org); last.Type != "org.suspended" || last.Revision != o.OrgRevision || last.Status != "deletion_scheduled" {
+			t.Errorf("%s: event %+v", c.name, last)
+		}
+	}
+}
+
+// While staff block an organisation the platform goes on with its plan: what it writes sets the
+// date and never the reason, so only staff open the organisation again.
+func TestPlatformWritesDuringAStaffBlock(t *testing.T) {
+	t.Parallel()
+	f := newHoldsFixture(t)
+	platformTestTokenRow(t, f.s)
+	if _, _, err := f.s.SetSuiteEmailDomains([]string{"mail.example.test"}, &AuditEvent{ID: "domains", Action: "test", Outcome: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	p := f.s.Platform()
+	calls := 0
+	type act = func(tx *sql.Tx, now time.Time, org string, revision int64) (*PlatformOrg, error)
+	write := func(org string, fn act) (*PlatformOrg, error) {
+		calls++
+		revision := f.read(org).Revision + 1
+		return lifecycle(f.s, fmt.Sprint("call-", calls), func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) { return fn(tx, now, org, revision) })
+	}
+	suspend := func(tx *sql.Tx, now time.Time, org string, revision int64) (*PlatformOrg, error) {
+		return p.SuspendOrg(tx, now, testCaller, org, "payment", revision)
+	}
+	schedule := func(tx *sql.Tx, now time.Time, org string, revision int64) (*PlatformOrg, error) {
+		return p.ScheduleDeletion(tx, now, testCaller, org, 30, revision)
+	}
+	resume := func(tx *sql.Tx, now time.Time, org string, revision int64) (*PlatformOrg, error) {
+		return p.ResumeOrg(tx, now, testCaller, org, revision)
+	}
+	guided, completed := setupCompletedGuidedOrg(t, f.s, "guided")
+	passkey, activated := setupActivatedPasskeyOrg(t, f.s, "passkey")
+	end := time.Now().Add(10 * 24 * time.Hour).Unix()
+	expire := func(activated, completed *int64) act {
+		return func(tx *sql.Tx, now time.Time, org string, revision int64) (*PlatformOrg, error) {
+			return p.ExpireHostedOrg(tx, now, testCaller, org, revision, activated, completed, end)
+		}
+	}
+	for _, c := range []struct {
+		name, org string
+		act       act
+		status    string
+	}{
+		{"suspend for payment", f.org(""), suspend, "suspended"},
+		{"schedule the deletion", f.org(""), schedule, "deletion_scheduled"},
+		{"end a guided trial", guided, expire(nil, &completed), "deletion_scheduled"},
+		{"end a passkey trial", passkey, expire(&activated, nil), "deletion_scheduled"},
+	} {
+		if _, err := f.block(c.org); err != nil {
+			t.Fatal(c.name, err)
+		}
+		o, err := write(c.org, c.act)
+		if err != nil || o.Status != c.status || o.StatusReason != "abuse" || (o.DeleteAfter != nil) != (c.status == "deletion_scheduled") || f.exports(c.org) {
+			t.Fatalf("%s: %+v %v", c.name, o, err)
+		}
+		if _, err := write(c.org, resume); !errors.Is(err, ErrOrgState) {
+			t.Fatalf("%s: resumed during the block: %v", c.name, err)
+		}
+		if o.Status == "deletion_scheduled" {
+			if lifted, err := f.lift(c.org, "deletion_scheduled"); err != nil || *lifted.DeleteAfter != *o.DeleteAfter || !f.exports(c.org) {
+				t.Fatalf("%s: lifted %+v %v", c.name, lifted, err)
+			}
+		} else if _, err := f.lift(c.org, "suspended"); err != nil {
+			t.Fatal(c.name, err)
+		}
+		if o, err = write(c.org, resume); err != nil || o.Status != "active" {
+			t.Fatalf("%s: resumed after the block: %+v %v", c.name, o, err)
+		}
+	}
+}

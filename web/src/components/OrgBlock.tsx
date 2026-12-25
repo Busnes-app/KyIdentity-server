@@ -23,7 +23,7 @@ export function blockPrompt(name: string, request: BlockRequest): string {
   switch (request.status) {
     case 'active': return `Open ${name}? Members can sign in again.`;
     case 'suspended': return `Lift the block on ${name} and keep it closed for an open payment? Members can sign in to export only.`;
-    case 'deletion_scheduled': return `Lift the block on ${name}? Its deletion date stays. Members can sign in to export only until then.`;
+    case 'deletion_scheduled': return `Lift the block on ${name}? Members can sign in to export until its deletion. A date less than 7 days ahead moves to 7 days ahead, unless the account holder asked for the deletion.`;
   }
 }
 
@@ -43,7 +43,7 @@ export function OrgBlockBox({ data, busy, onRequest }: {
       <p role="status"><strong>{data.status_reason === 'abuse' ? 'Blocked for abuse.' : 'Closed by our own decision.'}</strong> Members can’t sign in, also not to export.</p>
       {data.block && <p>Last block by staff on {new Date(data.block.at * 1000).toLocaleDateString()}: {isCategory(data.block.category) ? categories[data.block.category] : data.block.category}. {data.block.note}</p>}
       {over ? <p>The deletion date has passed, so there is nothing left to open.</p> : scheduled ? <>
-        <p>The deletion on {new Date(data.delete_after * 1000).toLocaleDateString()} stays. Without the block, members can export until then.</p>
+        <p>It is deleted after {new Date(data.delete_after * 1000).toLocaleDateString()}. Without the block, members can export until then. A date less than 7 days ahead moves to 7 days ahead, unless the account holder asked for the deletion.</p>
         <button type="button" className="secondary-btn" disabled={busy} onClick={() => onRequest({ status: 'deletion_scheduled' })}>Lift the block</button>
       </> : <>
         <button type="button" className="secondary-btn" disabled={busy} onClick={() => onRequest({ status: 'active' })}>Open</button>{' '}

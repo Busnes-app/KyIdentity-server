@@ -57,8 +57,13 @@ type OrgBlockLift struct {
 	Status      string `json:"status"`
 }
 
-// LiftOrgBlock takes a block for abuse or by staff off. Before a scheduled deletion the date
-// stays and the members can export again; once it has passed nothing is left to open.
+// blockLiftGrace is what a lifted block still leaves before a deletion: nobody could export
+// during the block. An account holder's own Delete everything keeps its date.
+const blockLiftGrace = 7 * 24 * time.Hour
+
+// LiftOrgBlock takes a block for abuse or by staff off. Before a scheduled deletion the
+// members can export again, for blockLiftGrace at least; once the date has passed nothing is
+// left to open.
 func (p *PlatformStore) LiftOrgBlock(org OrgID, l OrgBlockLift, audit *AuditEvent) (*PlatformOrg, error) {
 	if l.Status != "active" && l.Status != "suspended" && l.Status != "deletion_scheduled" {
 		return nil, InputError("status must be active, suspended or deletion_scheduled")
@@ -109,6 +114,14 @@ func (p *PlatformStore) staffStatus(org OrgID, revision int64, audit *AuditEvent
 	after := o.DeleteAfter
 	if status != "deletion_scheduled" {
 		after = nil
+	} else if soon := now.Add(blockLiftGrace).Unix(); block == nil && *after < soon {
+		var asked bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM org_erasures WHERE org_id=?)`, o.ID).Scan(&asked); err != nil {
+			return nil, err
+		}
+		if !asked {
+			after = &soon
+		}
 	}
 	if err := applyOrgStatusTx(tx, now, o, status, reason, after, event); err != nil {
 		return nil, err

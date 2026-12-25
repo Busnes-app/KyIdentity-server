@@ -76,7 +76,7 @@ describe('organisation limits and directory export', () => {
     expect(blockPrompt('Example Ltd', { category: 'spam', note: 'x' })).toMatch(/^Block Example Ltd for abuse\? Members can’t sign in\./);
     expect(blockPrompt('Example Ltd', { status: 'active' })).toContain('Open Example Ltd?');
     expect(blockPrompt('Example Ltd', { status: 'suspended' })).toContain('open payment');
-    expect(blockPrompt('Example Ltd', { status: 'deletion_scheduled' })).toContain('deletion date stays');
+    expect(blockPrompt('Example Ltd', { status: 'deletion_scheduled' })).toContain('moves to 7 days ahead');
   });
   it('shows a dated deletion banner and directory download, separate from app content', () => {
     expect(parseOrgExportStatus({ deleteAfter: 1900000000 })).toBe(1900000000);
