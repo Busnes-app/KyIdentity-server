@@ -32,12 +32,12 @@ export function eraseSummary(scope: Pick<EraseScope, 'holder' | 'otherMembers'>)
 
 /**
  * What happens to stored data once the click succeeds. Hosted apps hide stored files and
- * messages at once and the storage lifecycle removes them about 35 days later; a
+ * messages at once and the storage lifecycle removes them about 32 days later; a
  * self-hosted install's apps delete them when they next hear of the erasure.
  */
 export function storageNote(hosted: boolean): string {
   return hosted
-    ? 'Your files and messages are removed from storage within about 35 days.'
+    ? 'Your files and messages are removed from storage within about 32 days.'
     : 'Each app then deletes your files and messages.';
 }
 
