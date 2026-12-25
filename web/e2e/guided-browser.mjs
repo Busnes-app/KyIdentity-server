@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 const [shots] = process.argv.slice(2);
 const dir = mkdtempSync(join(tmpdir(), 'kyguided-'));
 const children = [];
-process.on('exit', () => { for (const c of children) c.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+process.on('exit', () => { for (const c of children) c.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 setTimeout(() => { console.error('FAIL: timed out'); process.exit(1); }, 600_000).unref();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = false;
@@ -144,7 +144,8 @@ async function openPage(url) {
     await page('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   };
   const all = () => [...requests.values()];
-  return { evaluate, waitFor, text, type, click, capture, all, close: () => send('Target.closeTarget', { targetId }) };
+  const forgetCookies = () => page('Network.clearBrowserCookies');
+  return { evaluate, waitFor, text, type, click, capture, all, forgetCookies, close: () => send('Target.closeTarget', { targetId }) };
 }
 
 for (const hosted of [false, true]) {
@@ -154,6 +155,19 @@ for (const hosted of [false, true]) {
   const password = 'guided-e2e-' + randomBytes(12).toString('hex') + '-Aa1';
   const contact = hosted ? '+33612345678' : `recovery-${brand}@example.net`;
   const p = await openPage(`${fx.origin}/onboarding#grant=${fx.grant}`);
+  const enter = async (secret) => {
+    await p.waitFor(`!!document.querySelector('#username')`, 'ordinary sign-in');
+    await p.type('#username', fx.address);
+    await p.type('#password', secret);
+    await p.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'sign-in proof of work', 120_000);
+    await p.click('Sign in');
+  };
+  const signIn = async (secret) => {
+    await enter(secret);
+    await p.waitFor(p.text('Continue with passkey'), 'the enrolled second factor', 60_000);
+    await p.click('Continue with passkey');
+    await p.waitFor(`!!document.querySelector('.ky-sidebar')`, 'the authenticated account');
+  };
 
   // 1. Password, over OPAQUE.
   await p.waitFor(`!!document.querySelector('#new-password')`, 'the password form');
@@ -251,8 +265,17 @@ for (const hosted of [false, true]) {
   await p.waitFor(p.text('Add a second factor'), 'the factor step after a reload');
   await p.click('Use a passkey');
 
-  // 4. Emergency Kit: a wrong key is refused in the browser and nothing is posted.
+  // Coming back later: signing in and the same passkey lead on to the first missing step.
   await p.waitFor(`!!document.querySelector('#guided-kit')`, 'the kit step');
+  await p.forgetCookies();
+  await p.evaluate(`location.href = '/'`);
+  await enter(password);
+  await p.waitFor(p.text('Continue your setup'), 'the factor to confirm', 60_000);
+  await p.capture(`${brand}-4-continue`);
+  await p.click('Use your passkey');
+
+  // 4. Emergency Kit: a wrong key is refused in the browser and nothing is posted.
+  await p.waitFor(`!!document.querySelector('#guided-kit')`, 'the kit step after coming back');
   const kit = await p.evaluate(`document.querySelector('.keyring-code').textContent.match(/KYR1(?:-[0-9A-F]{8}){8}/)[0]`);
   await p.capture(`${brand}-5-kit`);
   await p.type('#guided-kit', kit.slice(0, -1) + (kit.endsWith('0') ? '1' : '0'));
@@ -276,14 +299,7 @@ for (const hosted of [false, true]) {
   if (hosted) {
     await control('security-notice', 'POST');
     await p.evaluate(`location.href = '/'`);
-    await p.waitFor(`!!document.querySelector('#username')`, 'ordinary sign-in');
-    await p.type('#username', fx.address);
-    await p.type('#password', password);
-    await p.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'sign-in proof of work', 120_000);
-    await p.click('Sign in');
-    await p.waitFor(p.text('Continue with passkey'), 'the enrolled second factor', 60_000);
-    await p.click('Continue with passkey');
-    await p.waitFor(`!!document.querySelector('.ky-sidebar')`, 'the authenticated account');
+    await signIn(password);
     await p.evaluate(`location.hash = '#/settings/account'`);
     await p.waitFor(p.text('Your password was reset on'), 'the committed account security notice');
     await p.capture(`${brand}-7-account-notice`);
@@ -334,6 +350,64 @@ for (const hosted of [false, true]) {
     check(`${brand}: a one-time unlock delivers the key too`, once.key && once.claim.delivered === true, JSON.stringify(once));
     check(`${brand}: a one-time unlock trusts nothing`, (await (await control('done')).json()).wrappers === wrappers);
   }
+
+  // 8. A forgotten password, by the recovery contact: an emailed link, or a texted code.
+  await control('cooldown', 'POST');
+  await p.forgetCookies();
+  await p.evaluate(`location.href = '/'`);
+  await p.waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Forgot your password?')`, 'the way to a forgotten password');
+  await p.waitFor(`!!document.querySelector('#username')`, 'ordinary sign-in');
+  await p.type('#username', fx.address);
+  await p.waitFor(async () => {
+    if (!await p.evaluate(`!!document.querySelector('#recovery-contact')`)) await p.click('Forgot your password?').catch(() => {});
+    return p.evaluate(`!!document.querySelector('#recovery-contact')`);
+  }, 'the reset form');
+  if (hosted) {
+    await p.waitFor(`!!document.querySelectorAll('input[name="recovery-kind"]')[1]`, 'the choice of a text message');
+    await p.evaluate(`document.querySelectorAll('input[name="recovery-kind"]')[1].click()`);
+  }
+  await p.type('#recovery-contact', contact);
+  await p.capture(`${brand}-9-forgot`);
+  const ready = () => p.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'the proof of work', 120_000);
+  await ready();
+  const texts = hosted ? (await (await control('code?to=' + encodeURIComponent(contact))).json()).messages : 0;
+  await p.click(hosted ? 'Send code' : 'Send link');
+  const redeemed = () => p.all().filter((r) => r.url.endsWith('/api/auth/recovery/redeem')).length;
+  if (hosted) {
+    await p.waitFor(`!!document.querySelector('#recovery-code')`, 'the reset code form');
+    let answer;
+    for (let i = 0; i < 100; i++, await sleep(100)) {
+      answer = await (await control('code?to=' + encodeURIComponent(contact))).json();
+      if (answer.messages > texts) break;
+    }
+    await p.capture(`${brand}-9-code`);
+    await p.type('#recovery-code', answer.code);
+  } else {
+    await p.waitFor(p.text('Check your email'), 'the answer');
+    await p.capture(`${brand}-9-sent`);
+    const { link } = await (await control('link?to=' + encodeURIComponent(contact))).json();
+    check(`${brand}: the reset link reached the recovery contact`, link.startsWith(fx.origin + '/recover#token='));
+    await p.evaluate(`location.href = ${JSON.stringify(link)}`);
+    await p.waitFor(p.text('Your link works once.'), 'the page the link opens');
+    check(`${brand}: the link left the address bar and is not spent yet`, await p.evaluate(`location.href === location.origin + '/recover'`) && redeemed() === 0);
+    await p.capture(`${brand}-9-link`);
+  }
+  await ready();
+  await p.click('Continue');
+  await p.waitFor(`!!document.querySelector('#new-password')`, 'the new password', 60_000);
+  await p.waitFor(p.text('not to encrypted data'), 'what a reset does not open');
+  await p.capture(`${brand}-9-new-password`);
+  const renewed = 'renewed-e2e-' + randomBytes(12).toString('hex') + '-Aa1';
+  await p.type('#new-password', renewed);
+  await p.type('#confirm-password', renewed);
+  await ready();
+  await p.click('Set new password');
+  await p.waitFor(p.text('Password changed'), 'the changed password', 60_000);
+  await p.capture(`${brand}-9-changed`);
+  await p.evaluate(`location.href = '/'`);
+  await signIn(renewed);
+  check(`${brand}: the new password and the same passkey sign in`, redeemed() === 1);
+  check(`${brand}: no request carried the new password`, !p.all().some((r) => r.body.includes(renewed)));
   await p.close();
   await fetch(fx.origin + '/__fixture/stop', { method: 'POST', headers: { Authorization: 'Bearer ' + fx.control } });
   await new Promise((r) => fx.go.on('exit', r));

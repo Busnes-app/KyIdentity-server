@@ -11,12 +11,15 @@ import './ky-ui/shell.css';
 import { applyTheme, loadSuiteDefaultTheme, storedTheme } from './theme';
 import { watchForUpdate } from './ky-ui/update.js';
 import { names } from './brand';
+import { RecoverLink } from './components/ForgotPassword';
 import { captureSeenReset } from './components/SeenHeadsReset';
 
+// Both pages take a secret from the fragment: read it, then clear the address bar.
 const guided = window.location.pathname === '/onboarding';
-const grant = guided ? new URLSearchParams(window.location.hash.slice(1)).get('grant') ?? '' : '';
-if (guided && (window.location.hash || window.location.search)) {
-  window.history.replaceState(null, '', '/onboarding');
+const recovering = window.location.pathname === '/recover';
+const fragment = new URLSearchParams(guided || recovering ? window.location.hash.slice(1) : '');
+if ((guided || recovering) && (window.location.hash || window.location.search)) {
+  window.history.replaceState(null, '', window.location.pathname);
 }
 
 // KyDrive's signed record reset arrives in the fragment; keep it out of the address bar (and of
@@ -25,10 +28,10 @@ captureSeenReset();
 
 applyTheme(storedTheme());
 void loadSuiteDefaultTheme();
-if (!guided) watchForUpdate({ name: names.account });
+if (!guided && !recovering) watchForUpdate({ name: names.account });
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {guided ? <GuidedOnboarding grant={grant} /> : <App />}
+    {guided ? <GuidedOnboarding grant={fragment.get('grant') ?? ''} /> : recovering ? <RecoverLink token={fragment.get('token') ?? ''} /> : <App />}
   </React.StrictMode>
 );

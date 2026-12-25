@@ -7,7 +7,7 @@ import type { PoWState } from '../pow';
  * and the form's submit button is held (aria-disabled, still focusable) until it is done.
  * One live region announces the start, each quarter, and the end.
  */
-export const PoWCheck: React.FC<{ state: PoWState; onRetry: () => void; action?: string }> = ({ state, onRetry, action = 'continue' }) => {
+export const PoWCheck: React.FC<{ state: PoWState; onRetry: () => void; action?: string; id?: string }> = ({ state, onRetry, action = 'continue', id = 'ky-pow-check' }) => {
   const visible = state.busy && state.status === 'solving';
   const quarter = Math.min(3, Math.floor(state.progress * 4));
   const [done, setDone] = useState(false);
@@ -30,7 +30,7 @@ export const PoWCheck: React.FC<{ state: PoWState; onRetry: () => void; action?:
         </div>
       )}
       {visible && (
-        <div className="ky-pow-check" id="ky-pow-check">
+        <div className="ky-pow-check" id={id}>
           <p className="ky-auth-note">Checking your connection, this takes a few seconds while we’re busy.</p>
           <progress max={1} value={state.progress} aria-label="Connection check progress" />
         </div>
@@ -40,7 +40,7 @@ export const PoWCheck: React.FC<{ state: PoWState; onRetry: () => void; action?:
   );
 };
 
-/** Props for a submit button the check may hold: focusable, announced as unavailable. */
-export function heldButton(blocked: boolean): { 'aria-disabled'?: true; 'aria-describedby'?: string } {
-  return blocked ? { 'aria-disabled': true, 'aria-describedby': 'ky-pow-check' } : {};
+/** Props for a button the check (of the same id) may hold: focusable, announced as unavailable. */
+export function heldButton(blocked: boolean, id = 'ky-pow-check'): { 'aria-disabled'?: true; 'aria-describedby'?: string } {
+  return blocked ? { 'aria-disabled': true, 'aria-describedby': id } : {};
 }
