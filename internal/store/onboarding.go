@@ -123,7 +123,7 @@ func issueAccountTokenTx(tx *sql.Tx, org, userID, kind, delivery, raw string, tt
 	// no activation link: redeeming it could only produce a disabled account.
 	eligible := `SELECT email,email_unsettled FROM users WHERE org_id=? AND id=? AND pending AND NOT hosted_passkey AND NOT hosted_guided AND (source_connector_id IS NULL OR (source_active AND NOT locally_disabled)) AND ` + orgActiveSQL("users")
 	if kind == "reset" {
-		eligible = `SELECT email,email_unsettled FROM users WHERE org_id=? AND id=? AND status='active' AND NOT pending AND NOT hosted_passkey AND NOT hosted_guided AND ` + orgActiveSQL("users")
+		eligible = `SELECT email,email_unsettled FROM users WHERE org_id=? AND id=? AND status='active' AND NOT pending AND NOT hosted_passkey AND NOT hosted_guided AND ` + orgSignInSQL("users")
 	}
 	if verifiedReset {
 		eligible += ` AND email_verified_at IS NOT NULL`
@@ -245,7 +245,7 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
  status=CASE WHEN ?='activation' THEN CASE WHEN source_connector_id IS NULL OR (source_active AND NOT locally_disabled) THEN 'active' ELSE 'disabled' END ELSE status END,
  email_verified_at=CASE WHEN email_verified_at IS NOT NULL THEN email_verified_at WHEN ?='email' THEN ? END,
  email_verified_source=CASE WHEN ?='email' THEN 'email' ELSE email_verified_source END, updated_at=?
- WHERE id=? AND NOT hosted_passkey AND NOT hosted_guided AND ((?='activation' AND pending) OR (?='reset' AND status='active' AND NOT pending)) AND `+orgActiveSQL("users")+``, kind, delivery, now, delivery, now, userID, kind, kind)
+ WHERE id=? AND NOT hosted_passkey AND NOT hosted_guided AND ((?='activation' AND pending AND `+orgActiveSQL("users")+`) OR (?='reset' AND status='active' AND NOT pending AND `+orgSignInSQL("users")+`))`, kind, delivery, now, delivery, now, userID, kind, kind)
 		if errors.Is(staffOrgError(err), ErrSeatLimit) {
 			return ErrNotFound // the seat-cap backstop at activation reads as an expired link
 		}

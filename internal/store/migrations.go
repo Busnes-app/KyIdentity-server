@@ -88,6 +88,7 @@ var migrations = []migration{
 	{version: 61, name: "app_session_links", up: migrateAppSessionLinks, pgUp: migrateAppSessionLinksPostgres},
 	{version: 62, name: "logout_reason", up: migrateLogoutReason, pgUp: migrateLogoutReasonPostgres},
 	{version: 63, name: "retired_mailbox_addresses", up: migrateRetiredAddresses},
+	{version: 65, name: "org_export_feed", up: migrateOrgExportFeed, pgUp: migrateOrgExportFeedPostgres},
 	{version: 66, name: "mail_users", up: migrateMailUsers, pgUp: migrateMailUsersPostgres},
 	{version: 67, name: "recovery_send_country", up: migrateRecoverySendCountry, pgUp: migrateRecoverySendCountryPostgres},
 	{version: 68, name: "audit_names", up: migrateAuditNames},

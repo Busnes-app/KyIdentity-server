@@ -570,3 +570,38 @@ func TestReconcileTickEndsAnOlderReplicasChangeOfRights(t *testing.T) {
 		t.Fatal("the tick left a session opened before the change")
 	}
 }
+
+// The tick tells the apps that an org's deletion date has passed, on a hosted install.
+func TestReconcileTickEndsDueExports(t *testing.T) {
+	e, s, _, cleanup := setupTestSyncEngine(t)
+	defer cleanup()
+	org, err := store.CreateOrgForTest(s, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.OpenRawForTest(syncTestDBs[s])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	revision := func() (n int64) {
+		t.Helper()
+		if err := raw.QueryRow(`SELECT revision FROM orgs WHERE id=?`, org.String()).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if _, err := raw.Exec(`UPDATE orgs SET status='deletion_scheduled',delete_after=1000000000 WHERE id=?`, org.String()); err != nil {
+		t.Fatal(err)
+	}
+	before := revision()
+	e.reconcileTick(context.Background())
+	if revision() != before {
+		t.Fatal("a self-hosted install wrote an org")
+	}
+	e.SetMultiTenant(true)
+	e.reconcileTick(context.Background())
+	if revision() <= before {
+		t.Fatal("the date passed and no app hears of it")
+	}
+}
