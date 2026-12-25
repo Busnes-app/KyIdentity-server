@@ -374,6 +374,12 @@ func TestClosedDeletionTurnsAppsOffInTheFeed(t *testing.T) {
 // An app that read the orgs before the feed carried export gets every one that isn't active
 // again, once.
 func TestExportFeedReplayOnUpgrade(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restored=%v", restored), func(t *testing.T) { exportFeedReplayOnUpgrade(t, restored) })
+	}
+}
+
+func exportFeedReplayOnUpgrade(t *testing.T, restored bool) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
 	for migrations[len(migrations)-1].version >= 68 {
@@ -434,6 +440,13 @@ func TestExportFeedReplayOnUpgrade(t *testing.T) {
 		return rev
 	}
 	untouched := calendar()
+	if restored {
+		// Restored under the version before, so nobody knows which orgs were confirmed since.
+		if err := s.SetSetting(RestoreGenerationSetting, "before"); err != nil {
+			t.Fatal(err)
+		}
+		want["paused"], want["going"] = false, false
+	}
 	migrations = saved
 	for range 2 {
 		s.Close()

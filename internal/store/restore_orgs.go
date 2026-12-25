@@ -12,6 +12,18 @@ import (
 const restoreOrgReason = "restore_reconciliation"
 const RestoreGenerationSetting = "org_restore_generation"
 
+// The database itself keeps an organisation that a restore holds closed (restore_holds.go).
+const restoreHoldCheck = `CHECK (restore_hold='' OR status<>'active')`
+
+// holdEarlierRestoreTx holds what isn't open after a restore by an earlier release. Which of
+// these billing has confirmed since isn't recorded, so staff decide on each.
+func holdEarlierRestoreTx(tx *sql.Tx) error {
+	_, err := tx.Exec(`UPDATE orgs SET restore_hold=(SELECT value FROM system_settings WHERE key=?)
+ WHERE kind='customer' AND status IN ('suspended','deletion_scheduled') AND EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value<>'')`,
+		RestoreGenerationSetting, RestoreGenerationSetting)
+	return err
+}
+
 // A capsule cannot tell us about cancellations or erasures after it was taken. Billing
 // must reconcile against its live ledger before any restored customer is admitted, so every
 // organisation that isn't deleted gets this restore's hold (restore_holds.go).

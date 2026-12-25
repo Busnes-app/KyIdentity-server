@@ -389,6 +389,11 @@ cleared. Snapshot-era billing idempotency answers are removed and queued platfor
 are failed; fresh `org.restore_reconciliation_required` events and per-org audit rows name
 all customer organisations, including deleted ones.
 
+Nobody in a restored customer organisation can sign in before step 4, not even to export. That
+includes an organisation whose plan was paused or whose deletion was scheduled in the capsule:
+it keeps that state, but its members' export stays closed, and the apps read it without
+`export`.
+
 1. Reconcile the restored directory against **live billing and erasure records**, including
    changes after the capsule, in the order of [What you reapply by hand](#what-you-reapply-by-hand). Reapply cancellations, erasures, limits, entitlements and
    membership removals before admitting any restored customer. A restore cannot recover

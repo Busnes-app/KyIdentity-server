@@ -442,7 +442,7 @@ func TestHoldEarlierRestore(t *testing.T) {
 	if err := f.s.inTx(holdEarlierRestoreTx); err != nil {
 		t.Fatal(err)
 	}
-	if f.read(held).RestoreHold != "before" || f.read(unpaid).RestoreHold != "" || f.read(open).RestoreHold != "" {
+	if f.read(held).RestoreHold != "before" || f.read(unpaid).RestoreHold != "before" || f.read(open).RestoreHold != "" {
 		t.Fatal(f.read(held).RestoreHold, f.read(unpaid).RestoreHold, f.read(open).RestoreHold)
 	}
 }
