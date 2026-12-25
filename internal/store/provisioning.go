@@ -69,19 +69,20 @@ func (s *Store) migrateProvisioning() error {
 	return tx.Commit()
 }
 
-func scimUserPayload(u *User, active bool) ([]byte, error) {
+func scimUserPayload(u *User, username string, active bool) ([]byte, error) {
 	var roles []scim.MultiValue
 	if u.Role != "" {
 		roles = []scim.MultiValue{{Value: u.Role, Primary: true}}
 	}
-	return scimUserPayloadWithRoles(u, active, roles)
+	return scimUserPayloadWithRoles(u, username, active, roles)
 }
 
-// scimUserPayloadWithRoles always states the role list, empty included: a receiver that
-// merges attributes must see "no roles" as an assertion, not as a missing field.
-func scimUserPayloadWithRoles(u *User, active bool, roles []scim.MultiValue) ([]byte, error) {
+// scimUserPayloadWithRoles takes the username from appUsernamesTx. It always states the role
+// list, empty included: a receiver that merges attributes must see "no roles" as an assertion,
+// not as a missing field.
+func scimUserPayloadWithRoles(u *User, username string, active bool, roles []scim.MultiValue) ([]byte, error) {
 	res := scim.User{
-		Schemas: []string{scim.UserSchema}, ID: u.ID, ExternalID: u.ID, UserName: u.Username,
+		Schemas: []string{scim.UserSchema}, ID: u.ID, ExternalID: u.ID, UserName: username,
 		DisplayName: u.DisplayName, Name: &scim.Name{Formatted: u.DisplayName}, Active: active,
 		Meta: &scim.Meta{ResourceType: "User", Created: &u.CreatedAt, LastModified: &u.UpdatedAt},
 	}

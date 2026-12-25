@@ -136,7 +136,7 @@ describe('the sign-in page after a phone approval that could not finish', () => 
     it.each([
       [{ paymentPaused: true, accountHolder: true }, 'You can export your data or settle the payment.'],
       [{ paymentPaused: true }, 'Ask the person who manages your plan about the payment.'],
-      [{ exportUntil: 4102444800, planEnded: true }, 'Your plan has ended.'],
+      [{ exportUntil: 4102444800, endReason: 'plan' as const }, 'Your plan has ended, so your organisation is being deleted.'],
       [{ exportUntil: 4102444800 }, `You can export your data until ${new Date(4102444800_000).toLocaleString()}.`],
     ])('tells an export-only sign-in why before it goes on (%o)', async (why, text) => {
       finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { exportOnly: true, ...why } } });

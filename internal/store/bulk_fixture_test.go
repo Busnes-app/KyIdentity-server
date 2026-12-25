@@ -213,7 +213,7 @@ func (f *bulkFixture) dump() []string {
 
 func (f *bulkFixture) plain(s string) string {
 	for id, name := range f.names {
-		s = strings.ReplaceAll(s, id, name)
+		s = strings.ReplaceAll(strings.ReplaceAll(s, id, name), "member-"+id[:8], "member-"+name)
 	}
 	s = bulkName.ReplaceAllString(bulkUUID.ReplaceAllString(s, "ID"), "NAME")
 	return bulkTime.ReplaceAllString(bulkHex.ReplaceAllString(s, "HEX"), "TIME")
