@@ -107,20 +107,22 @@ export async function apiRequest(path: string, options: ApiOptions = {}): Promis
     data = parseBody(await res.text());
   }
 
-  // invalid_credentials is a wrong password (sign-in, step-up, current password), never an
-  // ended session: the form that sent it shows the error.
-  if (res.status === 401 && !path.startsWith('/api/auth/opaque/login') &&
-      !(isRecord(data) && data.error === 'invalid_credentials')) {
-    window.dispatchEvent(new CustomEvent('kyidentity:unauthorized'));
-  }
-
-  if (res.status === 403 && isRecord(data) && data.error === 'enrollment_required') { window.dispatchEvent(new CustomEvent('kyidentity:enrollment-required')); }
-  if (res.status === 403 && isRecord(data) && data.error === 'password_change_required') { window.dispatchEvent(new CustomEvent('kyidentity:password-change-required')); }
+  if (res.status !== 401 || !path.startsWith('/api/auth/opaque/login')) announceSession(res.status, data);
   if (!res.ok) {
     throw new ApiError(res.status, data);
   }
 
   return data;
+}
+
+/** Tells the app when a refusal is about this browser's session, not about the request. */
+export function announceSession(status: number, data: unknown): void {
+  const code = isRecord(data) ? data.error : undefined;
+  // invalid_credentials is a wrong password (sign-in, step-up, current password), never an
+  // ended session: the form that sent it shows the error.
+  if (status === 401 && code !== 'invalid_credentials') window.dispatchEvent(new CustomEvent('kyidentity:unauthorized'));
+  if (status === 403 && code === 'enrollment_required') window.dispatchEvent(new CustomEvent('kyidentity:enrollment-required'));
+  if (status === 403 && code === 'password_change_required') window.dispatchEvent(new CustomEvent('kyidentity:password-change-required'));
 }
 
 function parseBody(text: string): unknown {

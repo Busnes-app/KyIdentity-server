@@ -631,7 +631,7 @@ func dropUnprovedFactorsTx(tx *sql.Tx, now time.Time, org, userID string) (map[s
 }
 
 func checkGuidedExpiry(now time.Time, o *PlatformOrg, activatedAt, completedAt *int64, deleteAfter int64) error {
-	if activatedAt != nil || o.StatusReason != "" || ((o.OnboardingCompletedAt == nil) != (completedAt == nil)) {
+	if activatedAt != nil || ((o.OnboardingCompletedAt == nil) != (completedAt == nil)) {
 		return ErrOrgState
 	}
 	if completedAt == nil {

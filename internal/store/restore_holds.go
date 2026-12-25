@@ -16,9 +16,6 @@ import (
 // restoreHoldGrace is what a date from the backup that has passed still leaves when a hold ends.
 const restoreHoldGrace = 7 * 24 * time.Hour
 
-// The database itself keeps a held organisation closed.
-const restoreHoldCheck = `CHECK (restore_hold='' OR status<>'active')`
-
 // notHeldSQL is an organisation (its ID in column org) whose dates count.
 func notHeldSQL(org string) string {
 	return `NOT EXISTS(SELECT 1 FROM orgs h WHERE h.id=` + org + ` AND h.restore_hold<>'')`
@@ -40,40 +37,30 @@ func heldOwnAppAccessViewSQL() string {
 }
 
 func migrateRestoreHolds(tx *sql.Tx) error {
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('orgs') WHERE name='restore_hold'`).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN restore_hold TEXT NOT NULL DEFAULT '' ` + restoreHoldCheck); err != nil {
+	for _, c := range [][2]string{ // staff_blocks.go owns them; restore_hold came with version 68
+		{"block_category", `TEXT NOT NULL DEFAULT ''`}, {"block_note", `TEXT NOT NULL DEFAULT ''`}, {"blocked_at", `INTEGER`}} {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('orgs') WHERE name=?`, c[0]).Scan(&n); err != nil {
 			return err
 		}
+		if n == 0 {
+			if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN ` + c[0] + ` ` + c[1]); err != nil {
+				return err
+			}
+		}
 	}
-	if _, err := tx.Exec(`DROP TRIGGER IF EXISTS orgs_erasure_held; DROP VIEW IF EXISTS own_app_access;` +
-		sqliteTriggerSQL(restoreHoldErasureHeld, restoreHoldErasureHeld.refusal) + heldOwnAppAccessViewSQL()); err != nil {
-		return err
-	}
-	return holdEarlierRestoreTx(tx)
+	_, err := tx.Exec(`DROP TRIGGER IF EXISTS orgs_erasure_held; DROP VIEW IF EXISTS own_app_access;` +
+		sqliteTriggerSQL(restoreHoldErasureHeld, restoreHoldErasureHeld.refusal) + heldOwnAppAccessViewSQL())
+	return err
 }
 
 func migrateRestoreHoldsPostgres(tx *sql.Tx) error {
 	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS restore_hold TEXT NOT NULL DEFAULT '' CONSTRAINT orgs_restore_hold_check ` + restoreHoldCheck + `;
+	_, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS block_category TEXT NOT NULL DEFAULT '',ADD COLUMN IF NOT EXISTS block_note TEXT NOT NULL DEFAULT '',ADD COLUMN IF NOT EXISTS blocked_at BIGINT;
 DROP TRIGGER orgs_erasure_held ON orgs; DROP FUNCTION orgs_erasure_held(); DROP VIEW IF EXISTS own_app_access;` +
-		pgTriggerSQL(restoreHoldErasureHeld, restoreHoldErasureHeld.refusal) + heldOwnAppAccessViewSQL()); err != nil {
-		return err
-	}
-	return holdEarlierRestoreTx(tx)
-}
-
-// holdEarlierRestoreTx marks what an earlier release suspended after a restore and nobody has
-// confirmed since.
-func holdEarlierRestoreTx(tx *sql.Tx) error {
-	_, err := tx.Exec(`UPDATE orgs SET restore_hold=(SELECT value FROM system_settings WHERE key=?)
- WHERE status<>'active' AND status_reason=? AND EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value<>'')`,
-		RestoreGenerationSetting, restoreOrgReason, RestoreGenerationSetting)
+		pgTriggerSQL(restoreHoldErasureHeld, restoreHoldErasureHeld.refusal) + heldOwnAppAccessViewSQL())
 	return err
 }
 
@@ -137,7 +124,7 @@ func (p *PlatformStore) SettleRestore(org OrgID, r RestoreSettlement, audit *Aud
 	switch {
 	case r.Status == "deletion_scheduled":
 		reason = o.StatusReason
-	case reason == "payment" && (o.StatusReason == "abuse" || o.StatusReason == "operator"): // as in SuspendOrg
+	case reason == "payment" && staffClosed(o.StatusReason): // as in SuspendOrg
 		reason = o.StatusReason
 	}
 	switch {
@@ -165,9 +152,8 @@ func (p *PlatformStore) SettleRestore(org OrgID, r RestoreSettlement, audit *Aud
 	}
 	event := map[string]string{"active": "org.resumed", "suspended": "org.suspended", "deletion_scheduled": "org.deletion_scheduled"}[r.Status]
 	var after *int64
-	var hosted bool
 	if r.Status == "deletion_scheduled" {
-		if err := tx.QueryRow(`SELECT delete_after,hosted_expiry_at IS NOT NULL FROM orgs WHERE id=?`, o.ID).Scan(&after, &hosted); err != nil {
+		if err := tx.QueryRow(`SELECT delete_after FROM orgs WHERE id=?`, o.ID).Scan(&after); err != nil {
 			return nil, err
 		}
 	}
@@ -175,12 +161,6 @@ func (p *PlatformStore) SettleRestore(org OrgID, r RestoreSettlement, audit *Aud
 	out, err := p.setOrgStatusTx(tx, now, c, o, r.Status, reason, after, event, o.Revision)
 	if err != nil {
 		return nil, err
-	}
-	// A trial's end (ResumeHostedOrg) stays tied to the date, which may be a new one.
-	if hosted {
-		if _, err := tx.Exec(`UPDATE orgs SET hosted_expiry_at=delete_after WHERE id=?`, o.ID); err != nil {
-			return nil, err
-		}
 	}
 	return out, tx.Commit()
 }

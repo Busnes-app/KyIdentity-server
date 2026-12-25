@@ -199,7 +199,7 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 		out.Deleted = true
 		return out, tx.Commit()
 	}
-	if out.Notices, err = queueDeletionNoticesTx(tx, o.org, userID, now); err != nil {
+	if out.Notices, err = queueDeletionNoticesTx(tx, o.org, now); err != nil {
 		return nil, err
 	}
 	// The org stops as a suspension does: every grant of every member ends now.
@@ -437,7 +437,7 @@ func (s *Store) deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.
 	if err := s.offboardErasedTx(tx, org, ids, now); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
+	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',block_category='',block_note='',blocked_at=NULL,account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
 		return erasureError(err)
 	}
 	boundDomains, err := scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state IN ('verified','lapsed','releasing') ORDER BY domain`, org))
@@ -572,15 +572,16 @@ func migrateExportReminderPostgres(tx *sql.Tx) error {
 	return err
 }
 
-// queueDeletionNoticesTx owes every activated member of org but except a mail that it will be
-// deleted, in the transaction that schedules it, so a restart or a mail outage cannot lose
-// one. Notices left from an earlier date go.
-func queueDeletionNoticesTx(tx *sql.Tx, org, except string, now time.Time) (int, error) {
+// queueDeletionNoticesTx owes every activated member of org, but not a holder who asked for the
+// deletion, a mail that it will be deleted, in the transaction that schedules it, so a restart
+// or a mail outage cannot lose one. Notices left from an earlier date go.
+func queueDeletionNoticesTx(tx *sql.Tx, org string, now time.Time) (int, error) {
 	if _, err := tx.Exec(`DELETE FROM erase_notices WHERE org_id=?`, org); err != nil {
 		return 0, err
 	}
 	res, err := tx.Exec(`INSERT INTO erase_notices(org_id,user_id,next_attempt_at) SELECT org_id,id,? FROM users
- WHERE org_id=? AND id<>? AND status='active' AND NOT pending AND ends_at IS NULL AND email<>''`, now, org, except)
+ WHERE org_id=? AND status='active' AND NOT pending AND ends_at IS NULL AND email<>''
+ AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=users.org_id AND e.holder_user_id=users.id)`, now, org)
 	if err != nil {
 		return 0, err
 	}

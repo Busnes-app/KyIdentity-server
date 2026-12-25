@@ -705,12 +705,17 @@ func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, 
 
 // ResumeOrg makes a suspended org, or one scheduled for deletion before delete_after,
 // active again. Sessions do not come back; pending members need a new invite.
+// It lifts only what the platform closed itself: a block for abuse or by an operator, and any
+// reason added later, are staff's to lift.
 func (p *PlatformStore) ResumeOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64) (*PlatformOrg, error) {
 	o, err := lifecycleOrgTx(tx, id, revision)
 	if err != nil {
 		return nil, err
 	}
 	if o.Status != "suspended" && !(o.Status == "deletion_scheduled" && o.DeleteAfter != nil && *o.DeleteAfter > now.Unix()) {
+		return nil, ErrOrgState
+	}
+	if o.StatusReason != "" && o.StatusReason != "payment" {
 		return nil, ErrOrgState
 	}
 	return p.setOrgStatusTx(tx, now, c, o, "active", "", nil, "org.resumed", revision)
@@ -733,29 +738,41 @@ func (p *PlatformStore) ScheduleDeletion(tx *sql.Tx, now time.Time, c PlatformCa
 	return p.setOrgStatusTx(tx, now, c, o, "deletion_scheduled", o.StatusReason, &after, "org.deletion_scheduled", revision)
 }
 
-func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCaller, o *PlatformOrg, status, reason string, deleteAfter *int64, event string, revision int64) (*PlatformOrg, error) {
-	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,hosted_expiry_at=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
-		status, reason, deleteAfter, now, o.ID); err != nil {
-		return nil, erasureError(err)
+// applyOrgStatusTx makes an organisation what the caller decided, and queues event unless it
+// is empty. A trial's end (ResumeHostedOrg) stays tied to the date of a deletion that stays.
+func applyOrgStatusTx(tx *sql.Tx, now time.Time, o *PlatformOrg, status, reason string, deleteAfter *int64, event string) error {
+	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,
+ hosted_expiry_at=CASE WHEN hosted_expiry_at IS NOT NULL AND status='deletion_scheduled' AND ?='deletion_scheduled' THEN CAST(? AS BIGINT) END,
+ revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, status, reason, deleteAfter, status, deleteAfter, now, o.ID); err != nil {
+		return erasureError(err)
 	}
 	if status != "active" {
 		if err := endOrgAccessTx(tx, o.ID, now); err != nil {
-			return nil, err
+			return err
 		}
 	} else if err := endExportCodesTx(tx, o.ID); err != nil {
-		return nil, err
+		return err
 	}
 	if status == "deletion_scheduled" {
-		if _, err := queueDeletionNoticesTx(tx, o.ID, "", now); err != nil {
-			return nil, err
+		if _, err := queueDeletionNoticesTx(tx, o.ID, now); err != nil {
+			return err
 		}
 	}
+	if event == "" {
+		return nil
+	}
+	return queuePlatformEventTx(tx, o.ID, event, "", "", now)
+}
+
+func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCaller, o *PlatformOrg, status, reason string, deleteAfter *int64, event string, revision int64) (*PlatformOrg, error) {
 	// The end of a hold leaves a scheduled deletion as it was: billing takes this event as a new
 	// cancellation, so it hears nothing and sees restore_hold gone.
-	if o.RestoreHold == "" || status != "deletion_scheduled" {
-		if err := queuePlatformEventTx(tx, o.ID, event, "", "", now); err != nil {
-			return nil, err
-		}
+	told := event
+	if o.RestoreHold != "" && status == "deletion_scheduled" {
+		told = ""
+	}
+	if err := applyOrgStatusTx(tx, now, o, status, reason, deleteAfter, told); err != nil {
+		return nil, err
 	}
 	action := "platform." + strings.TrimPrefix(event, "org.")
 	details := map[string]any{"from": o.Status, "to": status, "reason": reason, "revision": revision}

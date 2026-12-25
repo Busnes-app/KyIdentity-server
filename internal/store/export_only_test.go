@@ -181,6 +181,18 @@ func TestExportOnlySessions(t *testing.T) {
 	}
 }
 
+// liftBlock is staff lifting a block for abuse (staff_blocks.go).
+func liftBlock(t *testing.T, s *Store, org, to string) {
+	t.Helper()
+	o, err := s.Platform().PlatformOrg(org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Platform().LiftOrgBlock(OrgID{id: org}, OrgBlockLift{OrgRevision: o.OrgRevision, Status: to}, &AuditEvent{ID: uuid.NewString(), ActorID: "staff"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An app reads only the orgs whose revision rose, so each change of export brings one.
 func TestExportChangesReachTheFeed(t *testing.T) {
 	t.Parallel()
@@ -206,6 +218,9 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 	resume := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ResumeOrg(tx, now, testCaller, org.ID, billing)
 	})
+	unblock := func(to string) func() error {
+		return func() error { liftBlock(t, s, org.ID, to); return nil }
+	}
 	schedule := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ScheduleDeletion(tx, now, testCaller, org.ID, 30, billing)
 	})
@@ -226,9 +241,10 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 		{"paid again", resume, org.ID, false},
 		{"paused once more", suspend("payment"), org.ID, true},
 		{"blocked for abuse", suspend("abuse"), org.ID, false},
-		{"unblocked", resume, org.ID, false},
+		{"unblocked", unblock("active"), org.ID, false},
 		{"deletion scheduled", schedule, org.ID, true},
 		{"blocked while it waits", suspend("abuse"), org.ID, false},
+		{"unblocked while it waits", unblock("deletion_scheduled"), org.ID, true},
 		{"deletion cancelled", resume, org.ID, false},
 		{"deletion scheduled again", schedule, org.ID, true},
 		{"the date comes", dateComes, org.ID, false},
@@ -348,8 +364,10 @@ func TestClosedDeletionTurnsAppsOffInTheFeed(t *testing.T) {
 	check("blocked for abuse", "suspended", true, false)
 	schedule()
 	check("blocked, then scheduled", "deletion_scheduled", false, false)
+	liftBlock(t, s, org.ID, "deletion_scheduled")
+	check("the block lifted", "deletion_scheduled", true, true)
 	resume()
-	check("the block lifted", "active", true, false)
+	check("the deletion taken back", "active", true, false)
 	suspend("abuse")
 	schedule()
 	deleteAfter(1000000000)
@@ -360,6 +378,12 @@ func TestClosedDeletionTurnsAppsOffInTheFeed(t *testing.T) {
 // An app that read the orgs before the feed carried export gets every one that isn't active
 // again, once.
 func TestExportFeedReplayOnUpgrade(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restored=%v", restored), func(t *testing.T) { exportFeedReplayOnUpgrade(t, restored) })
+	}
+}
+
+func exportFeedReplayOnUpgrade(t *testing.T, restored bool) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
 	for migrations[len(migrations)-1].version >= 68 {
@@ -420,6 +444,13 @@ func TestExportFeedReplayOnUpgrade(t *testing.T) {
 		return rev
 	}
 	untouched := calendar()
+	if restored {
+		// Restored under the version before, so nobody knows which orgs were confirmed since.
+		if err := s.SetSetting(RestoreGenerationSetting, "before"); err != nil {
+			t.Fatal(err)
+		}
+		want["paused"], want["going"] = false, false
+	}
 	migrations = saved
 	for range 2 {
 		s.Close()

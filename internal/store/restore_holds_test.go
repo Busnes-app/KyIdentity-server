@@ -388,8 +388,8 @@ func TestHeldErasureWaits(t *testing.T) {
 	if n, err := f.s.Platform().FinishDueErasures(); err != nil || n != 0 {
 		t.Fatal("deleted in the moment the hold ended", n, err)
 	}
-	// The date may be a new one, so everybody hears it, the holder too.
-	if n := mails(time.Now()); n != 2 {
+	// The date may be a new one, so everybody who can export hears it: not the holder, who asked.
+	if n := mails(time.Now()); n != 1 {
 		t.Fatal("notices after the hold", n)
 	}
 }
@@ -443,7 +443,7 @@ func TestHoldEarlierRestore(t *testing.T) {
 	if err := f.s.inTx(holdEarlierRestoreTx); err != nil {
 		t.Fatal(err)
 	}
-	if f.read(held).RestoreHold != "before" || f.read(unpaid).RestoreHold != "" || f.read(open).RestoreHold != "" {
+	if f.read(held).RestoreHold != "before" || f.read(unpaid).RestoreHold != "before" || f.read(open).RestoreHold != "" {
 		t.Fatal(f.read(held).RestoreHold, f.read(unpaid).RestoreHold, f.read(open).RestoreHold)
 	}
 }
