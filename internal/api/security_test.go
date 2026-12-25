@@ -645,26 +645,26 @@ func TestLoginDoesNotRevealWhetherAUserExists(t *testing.T) {
 	registerFixturePassword(t, srv, existing.ID, "correct-horse-battery")
 
 	postLogin(t, srv, "warm-up", "definitely-wrong-password", "198.51.100.9") // first-request setup is not the account's
-	best := func(username, ip string) (int, time.Duration) {
-		code, least := 0, time.Hour
-		for range 5 {
-			c, d := postLogin(t, srv, username, "definitely-wrong-password", ip)
-			code, least = c, min(least, d)
+	// In turns, and until both have met a calm moment: a busy machine slows either name for a
+	// while, but a difference in the work stays however often one asks.
+	realCode, fakeCode := 0, 0
+	realDur, fakeDur := time.Hour, time.Hour
+	for i := 0; i < 5 || i < 40 && (fakeDur*2 < realDur || realDur*2 < fakeDur); i++ {
+		var d time.Duration
+		realCode, d = postLogin(t, srv, existing.Username, "definitely-wrong-password", fmt.Sprintf("198.51.100.%d", 10+i/4))
+		realDur = min(realDur, d)
+		fakeCode, d = postLogin(t, srv, "no-such-user-here", "definitely-wrong-password", fmt.Sprintf("198.51.100.%d", 30+i/4))
+		fakeDur = min(fakeDur, d)
+		if fakeCode != realCode {
+			t.Fatalf("status differs by user existence: real=%d fake=%d", realCode, fakeCode)
 		}
-		return code, least
 	}
-	realCode, realDur := best(existing.Username, "198.51.100.10")
-	fakeCode, fakeDur := best("no-such-user-here", "198.51.100.11")
 
 	if realCode != http.StatusUnauthorized {
 		t.Fatalf("a wrong password for a real user returned %d, want 401", realCode)
 	}
-	if fakeCode != realCode {
-		t.Errorf("status differs by user existence: real=%d fake=%d", realCode, fakeCode)
-	}
-	// The known-user path pays for a full Argon2id verification. If the unknown-user path
-	// skips it, the gap is orders of magnitude and identifies valid usernames.
-	if fakeDur*4 < realDur {
+	// A path that skips the other's work identifies valid usernames.
+	if fakeDur*2 < realDur || realDur*2 < fakeDur {
 		t.Errorf("unknown user answered in %v vs %v for a real user; timing reveals valid usernames",
 			fakeDur, realDur)
 	}
@@ -924,13 +924,26 @@ func TestIssuedCSRFTokenIsAccepted(t *testing.T) {
 // standing in for the operator re-entering their password and authenticator code.
 func mintStepUp(t *testing.T, srv *Server, sessionToken, operation string) string {
 	t.Helper()
-	return mintFactorStepUp(t, srv, sessionToken, operation, "")
+	return mintStepUpForOrg(t, srv, sessionToken, operation, "")
 }
 
 // mintStepUpForOrg issues a fresh single-use step-up grant bound to org when non-empty.
 func mintStepUpForOrg(t *testing.T, srv *Server, sessionToken, operation, org string) string {
 	t.Helper()
-	return mintFactorStepUp(t, srv, sessionToken, stepUpBoundOperation(operation, org), "")
+	sess, err := srv.store.GetSessionByTokenHash(crypto.HashSHA256(sessionToken), time.Hour)
+	if err != nil || sess == nil {
+		t.Fatalf("no live session behind the test cookie: %v", err)
+	}
+	// As the real step-up: whoever has a factor proves one.
+	methods, err := srv.auth.stepUpMethods(sess.UserID, operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factor := ""
+	if len(methods) > 0 {
+		factor = methods[0]
+	}
+	return mintFactorStepUp(t, srv, sessionToken, stepUpBoundOperation(operation, org), factor)
 }
 
 // mintFactorStepUp is mintStepUp for a grant that proved factor ("" for the password alone).

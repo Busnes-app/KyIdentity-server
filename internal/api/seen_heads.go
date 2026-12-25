@@ -397,6 +397,9 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "The request body is too large.")
 			return
 		}
+		if refusedPassword(w, body) {
+			return
+		}
 		keyText, ok1 := singleHeader(r, "KyIdentity-Device-Key")
 		date, ok2 := singleHeader(r, "KyIdentity-Date")
 		nonce, ok3 := singleHeader(r, "KyIdentity-Nonce")
