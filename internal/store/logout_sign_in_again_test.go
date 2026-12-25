@@ -60,9 +60,24 @@ func (f *reasonFixture) changePassword() error {
 	return f.o.ChangePassword(f.member.ID, seedSession(f.t, f.s, f.member.ID, now.Add(time.Hour), now), 1, 0, []byte("record"), nil)
 }
 
-// enrollTOTP sets up an authenticator app in the browser session keep.
+// enrollTOTP sets up an authenticator app in the browser session keep, after a step-up with a
+// factor.
 func (f *reasonFixture) enrollTOTP(keep string, audit *AuditEvent) error {
-	return f.o.EnrollTOTP(&MFAMethod{ID: uuid.NewString(), UserID: f.member.ID, MethodType: "totp", EncryptedSecret: uuid.NewString()}, keep, audit)
+	return f.o.EnrollTOTP(newTOTPFor(f.member.ID), keep, stepUpFor(f.t, f.s, f.member.ID, keep, "totp"), audit)
+}
+
+func newTOTPFor(user string) *MFAMethod {
+	return &MFAMethod{ID: uuid.NewString(), UserID: user, MethodType: "totp", EncryptedSecret: uuid.NewString()}
+}
+
+// stepUpFor is the hash of a live grant for "op" that proved factor ("" the password alone).
+func stepUpFor(t *testing.T, s *Store, user, session, factor string) string {
+	t.Helper()
+	hash := uuid.NewString()
+	if err := s.CreateStepUpToken(&StepUpToken{ID: uuid.NewString(), UserID: user, SessionID: session, TokenHash: hash, Operation: "op", FactorMethod: factor, ExpiresAt: time.Now().UTC().Add(time.Minute)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	return hash
 }
 
 // offForEveryone ends every login at "app" for the installation's sake, and turns it on again.
@@ -94,7 +109,8 @@ var rightsChanges = []struct {
 	{"password reset by link", func(f *reasonFixture) { f.ok(f.resetPassword(false)) }, true},
 	{"password changed", func(f *reasonFixture) { f.ok(f.changePassword()) }, true},
 	{"authenticator app replaced", func(f *reasonFixture) {
-		other := uuid.NewString()
+		now := time.Now().UTC()
+		other := seedSession(f.t, f.s, f.member.ID, now.Add(time.Hour), now)
 		f.ok(f.enrollTOTP(other, nil))
 		f.ok(f.enrollTOTP(other, nil))
 	}, true},
