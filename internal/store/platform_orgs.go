@@ -679,6 +679,7 @@ func endOrgAccessTx(tx *sql.Tx, org string, now time.Time) error {
 }
 
 // SuspendOrg suspends an active or suspended org (payment or abuse) and ends every grant.
+// A payment suspension never replaces one for abuse, because it opens the export-only sign-in.
 func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, reason string, revision int64) (*PlatformOrg, error) {
 	if reason != "payment" && reason != "abuse" {
 		return nil, InputError("reason must be payment or abuse")
@@ -689,6 +690,9 @@ func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, 
 	}
 	if o.Status != "active" && o.Status != "suspended" {
 		return nil, ErrOrgState
+	}
+	if o.StatusReason == "abuse" {
+		reason = "abuse"
 	}
 	return p.setOrgStatusTx(tx, now, c, o, "suspended", reason, nil, "org.suspended", revision)
 }
@@ -714,8 +718,8 @@ func (p *PlatformStore) ResumeOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 	return p.setOrgStatusTx(tx, now, c, o, "active", "", nil, "org.resumed", revision)
 }
 
-// ScheduleDeletion suspends the org and sets delete_after grace days on. The account
-// holder keeps an export-only sign-in until then.
+// ScheduleDeletion suspends the org and sets delete_after grace days on. Its members keep
+// an export-only sign-in until then, unless it was suspended for abuse (orgExportSQL).
 func (p *PlatformStore) ScheduleDeletion(tx *sql.Tx, now time.Time, c PlatformCaller, id string, graceDays int, revision int64) (*PlatformOrg, error) {
 	if graceDays < 7 || graceDays > 90 {
 		return nil, InputError("grace_days must be 7 to 90")

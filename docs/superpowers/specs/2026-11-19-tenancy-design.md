@@ -208,9 +208,9 @@ Views (`app_access.go:58-65`, `pg_schema.go:510-545`):
     | Flow | User rule (today's, unchanged) | Org condition | In an org that is not `active` |
     |---|---|---|---|
     | Activation invite and resend-invite (`IssueAccountToken`, activation) | pending (`onboarding.go:45`) | `org_active` | Refused. The member endpoints answer `409 org_not_active`. |
-    | Reset link (`IssueAccountToken`, reset) | active and not pending (`onboarding.go:47`) | `org_active` | Refused |
-    | Forgot-password | as reset | `org_active` | The usual identical answer, and no mail is sent |
-    | Activation and reset redemption (`RedeemAccountToken`) | the issuance rule, re-asserted in its transaction (`onboarding.go:113`) | `org_active`, read in the same transaction | Refused like an expired link. Nobody activates, sets a password or clears a lockout. |
+    | Reset link (`IssueAccountToken`, reset) | active and not pending (`onboarding.go:47`) | `org_active`, or the user may sign in to export (`orgSignInSQL`, 23 Dec 2026) | Refused, except to a member who may sign in to export |
+    | Forgot-password | as reset | as reset | The usual identical answer, and no mail is sent, except to a member who may sign in to export |
+    | Activation and reset redemption (`RedeemAccountToken`) | the issuance rule, re-asserted in its transaction (`onboarding.go:113`) | the issuance condition, read in the same transaction | Refused like an expired link. Nobody activates, sets a password or clears a lockout. |
     | Step-up | `active_principals` (a signed-in, activated user) | included | Refused. The export-only session cannot step up, because it reaches no route that needs it. |
 
     - `org_active` is one SQL fragment shared by these call sites,
@@ -220,18 +220,17 @@ Views (`app_access.go:58-65`, `pg_schema.go:510-545`):
       in the same transaction (as `revokeUserAccessTx` does). The redemption check is the
       backstop.
     - After a resume, pending members need a new invite (`resend-invite`).
-    - An account holder who cannot sign in while the org is `deletion_scheduled` gets no
-      reset. Staff export on request instead (open question 9, (c)). This keeps the
-      export-only exception to one place, session creation.
-- One exception is outside `active_principals`. While its org is `deletion_scheduled`,
-  the org's account holder may sign in with password and second factor.
+    - *Amended 23 Dec 2026:* a member who may sign in to export may also reset their
+      password, and a guided holder may recover the account, since either opens nothing but
+      the export. Every such rule reads `orgExportSQL`, so they cannot drift apart.
+- One exception is outside `active_principals`. While its org is open for exports, its
+  members may sign in with password and second factor (*amended 23 Dec 2026*; until then
+  only the account holder could). Who and when: "The `export_only` claim" below.
   - The session is marked restricted. It works like today's `enrollment_only` sessions
     (`pg_schema.go:56`, refused by `mfa_session_access` at `:539`).
   - It reaches only the export page, the export download and sign-out.
   - It opens no suite or forward session. It issues codes and tokens only to suite apps,
-    carrying the `export_only` claim (amendment, Delete everything). The same session is
-    given to the other members after a holder's Delete everything, and refused to that
-    holder.
+    carrying the `export_only` claim (amendment, Delete everything).
   - A test calls every other route with such a session and expects a refusal.
 
 ### Migration of an existing install (the tenancy schema version)
@@ -374,7 +373,7 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
 | Single | Administrator (`role='admin'`) and delegations (`permissions.go:17-41`) | Unchanged. This includes Enterprise installs (decision 7). | Unchanged |
 | Multi | **Staff**: accounts in the staff org (D8), admins and staff with today's delegations | The admin UI in any customer org, one selected org at a time, with today's permissions. Staff admins also use `platform` routes. | Sign in as a user, set a customer's password, change a customer's email, see an activation or reset link, read app content |
 | Multi | **Member**: every customer account | Its own account pages, and the apps its org's plan enables | Any admin route (refused as today, `writeForbidden` at `permissions.go:84`), any platform-listener route |
-| Multi | **Account holder**: one member (D9) | What a member can, plus the export-only session while a deletion is scheduled, the deletion banner, and member-change notices by mail | Anything a member cannot. It maps to no `Access` field and passes no permission check. |
+| Multi | **Account holder**: one member (D9) | What a member can, plus the directory export while a deletion is scheduled, the deletion banner, and member-change notices by mail | Anything a member cannot. It maps to no `Access` field and passes no permission check. |
 | Multi | **Billing service**: a platform token with `orgs:*` | Org lifecycle, plan, seats, apps, account holder (by `user_id`), counts | Read any user data, member emails and statuses included: those are `members:*` only |
 | Multi | **Billing portal**: a platform token with `members:*` | Member endpoints, which read member emails and statuses | Org lifecycle |
 
@@ -600,9 +599,9 @@ holder's name and email on create.
 | `POST /orgs` | `orgs:write` | `{name, home_region, plan, max_seats, storage_bytes, storage_per_seat_bytes, apps:{client_id:{enabled, quotas}}, holder_email, holder_name, holder_mailbox_address?, billing_ref, revision}`. Creates the org and a pending account holder (with its mailbox address when given; see Mailbox address), and sends an activation invite by mail (`account_tokens`, delivery `email`). `503 mail_not_configured`, creating nothing, until platform mail is set (see Roles). `409 email_in_use` if the email exists anywhere or the holder's mailbox address collides, `400 mailbox_domain` for a mailbox address off the suite domains, `400 invalid_home_region` (see Home region), `400 invalid_max_seats` outside 1–`MaxSeats` (Plans and orgs P2), `400 invalid_storage` (Org storage pool S3). The org is `kind='customer'`; the body has no `kind`. |
 | `GET /orgs/{id}`, `GET /orgs?status=&billing_ref=&cursor=` | `orgs:read` | Status, reason, plan, limits, `seats_used`, `pending_invites`, `holder_activated`, `delete_after`, `revision`, and the storage figures (Org storage pool). No names or emails of users. |
 | `PATCH /orgs/{id}` | `orgs:write` | `{revision}` plus any of: plan, `max_seats`, `storage_bytes`, `storage_per_seat_bytes`, apps and quotas, name, `account_holder_user_id` (a live member of the org, pending or activated: see Account holder guard). `max_seats` below the seats in use is `409 seats_in_use` with `seats_used`, and nothing changes: billing removes members first (Plans and orgs P3). A change that lowers the pool to below the org's usage is `409 storage_over_pool` without `storage_over_pool_ack` (Org storage pool). `400 invalid_max_seats` and `400 invalid_storage` as for `POST`. |
-| `POST /orgs/{id}/suspend` | `orgs:write` | `{reason: payment\|abuse, revision}`. Semantics below. |
+| `POST /orgs/{id}/suspend` | `orgs:write` | `{reason: payment\|abuse, revision}`. Semantics below. `abuse` replaces `payment`, never the other way round: an org suspended for abuse keeps that reason until it is resumed. |
 | `POST /orgs/{id}/resume` | `orgs:write` | `{revision}`. From `suspended`, or from `deletion_scheduled` before `delete_after`. Sign-in works again. Sessions do not come back. |
-| `POST /orgs/{id}/schedule-deletion` | `orgs:write` | `{grace_days 7–90, revision}`. Suspends the org and sets `delete_after`. The account holder can still sign in to a restricted, export-only session (the `active_principals` exception under Views). |
+| `POST /orgs/{id}/schedule-deletion` | `orgs:write` | `{grace_days 7–90, revision}`. Suspends the org and sets `delete_after`. Its members can still sign in to a restricted, export-only session until then, unless the org was suspended for abuse (the `active_principals` exception under Views). |
 | `POST /orgs/{id}/terminate` | `orgs:delete` | *Amended 29 Nov 2026 (owner).* No body and no `revision`. Needs the account holder's token. Deletes the org at once, members included: see Immediate termination. |
 | `DELETE /orgs/{id}` | `orgs:delete` | No `revision`: the state gate replaces it. Only for `deletion_scheduled` once `delete_after` has passed, otherwise `409`, so a late `DELETE` after a resume does nothing. Deletes every org-owned and derived row in one transaction and leaves the tombstone. That includes the org's `audit_events`. This is a second, named audit-deletion path beside `DeleteAuditEventsOlderThan`, and the audit retention contract in `AGENTS.md` must be amended to say so. The org's audit is in the account holder's export. In the same transaction, a platform audit row (`org_id` NULL), `platform.org_deleted`, records the org ID, the token and row counts per table, with no content. If it cannot be written, nothing is deleted (fail closed). A test proves both. |
 
@@ -690,6 +689,8 @@ After that:
   - Only after every factor the account requires has passed does session creation read
     `active_principals`, refuse, and answer `org_suspended` ("Your organisation is
     suspended"). It issues no session, code or token, and the MFA token is spent.
+    *Amended 23 Dec 2026:* a suspension for `payment` gives an export-only session
+    instead ("The `export_only` claim").
   - The factors required are whatever the platform-wide enrollment policy (D10) requires
     of that account. Where it requires a second factor, the answer needs both. A member it
     leaves with a password only sees the answer after a correct password.
@@ -991,13 +992,20 @@ whose org the caller is told about (`suiteOrgVisibleSQL`), ordered by `revision`
 pass back as `since`. Apps re-read it from `since=0` after a restore, with `/api/suite/orgs`
 (K "A restore does not bring it back").
 
-**The `export_only` claim (K open question 4, option (a)).** While an org is
-`deletion_scheduled`, session creation makes the one exception to `active_principals`
-described under Views. This amendment widens it:
+**The `export_only` claim (K open question 4, option (a)).** While an org is open for
+exports, session creation makes the one exception to `active_principals` described under
+Views (*widened 23 Dec 2026, owner decision*):
 
-- Who: the account holder, when the deletion came from billing (no `org_erasures` row), and
-  every other activated member, when it came from the holder's request. The holder who asked
-  is refused like a suspended org (`org_suspended`).
+- When (`orgExportSQL`): the org is suspended for `payment`, or it is `deletion_scheduled`
+  and `delete_after` has not passed. Never for `abuse`, also when its deletion is scheduled
+  afterwards, and never for a reason the rule does not name.
+- Who (`exportOnlySQL`): every activated member who is not disabled. The holder whose own
+  Delete everything the org waits for is refused like a suspended org (`org_suspended`).
+- The apps read the same rule as `"export": true` in `GET /api/suite/orgs`.
+- The sign-in page says why, before it goes on to the app, and so does KyIdentity's own page.
+- The holder's directory export stays with the scheduled deletion: a paused plan has no date
+  to export it by.
+- KyDrive's record is read with such a token, and never written.
 - The session is restricted as before, and it may now complete an authorization-code flow
   for a suite app that its org's plan enables. The tokens carry `"export_only": true` in the
   ID token, the access token and UserInfo. They carry no refresh token, `scope` is cut to
@@ -1565,8 +1573,8 @@ KyIdentity stores `max_seats` on `orgs`, and per-app enablement and opaque quota
   from editable quotas; KyPost also owns the 1,000/day org cap, shared sending-IP
   500/day queueing ceiling, and hosted per-message cap of 100.
   Billing supplies the verified completion timestamp through its authenticated org
-  write. Identity stores it once and publishes KyPost-only top-level `external_send`
-  and `external_send_since`; absence is no grant in hosted mode. A timestamp-derived
+  write. Identity stores it once and publishes top-level `external_send` and
+  `external_send_since` to KyPost and KyDrive only (KyDrive since schema version 65); absence is no grant in hosted mode. A timestamp-derived
   transition, also enforced by the consumer on send, needs no timer or new revision.
   Self-hosted installs are unchanged. See the [wire and upgrade contract](../../SUITE-DIRECTORY.md#external-mail-after-first-payment-hosted-only).
 - *Amended 2026-11-23:* **KyIdentity holds the org's storage pool** and grants each app
