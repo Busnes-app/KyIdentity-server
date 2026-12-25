@@ -14,7 +14,7 @@ func TestUnknownOrgsAreListedForStaff(t *testing.T) {
 	t.Parallel()
 	f := newHoldsFixture(t)
 	org, _ := poolFixtureApps(t, f.s, OrgLimits{MaxSeats: 5, StorageBytes: MinPoolBytes}, "kydrive", "kypost")
-	deleted, other := uuid.NewString(), f.org()
+	deleted, other := uuid.NewString(), f.org("")
 	newTestOrg(t, f.s, deleted, "deleted")
 	f.hold(time.Now().UTC())
 	lost, lost2 := uuid.NewString(), uuid.NewString()
@@ -109,7 +109,7 @@ func TestUnknownOrgsAreBounded(t *testing.T) {
 		}
 	}
 	holds, err := f.s.Platform().RestoreHolds()
-	if err != nil || holds.Counts.Unknown != maxUnknownOrgs || len(holds.Unknown) != MaxRestoreLifts {
-		t.Fatal(err, holds.Counts.Unknown, len(holds.Unknown))
+	if err != nil || holds.Unknown != maxUnknownOrgs || len(holds.UnknownOrgs) != maxHeldOrgs {
+		t.Fatal(err, holds.Unknown, len(holds.UnknownOrgs))
 	}
 }
