@@ -1366,7 +1366,7 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	if err := execScript(tx, s.postgres, script, scriptArgs); err != nil {
 		return err
 	}
-	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, id, id, id, sess.UserID)); err != nil {
+	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, id, id, id, id, sess.UserID)); err != nil {
 		return err
 	}
 	if sess.Office != nil && !sess.Enrollment.Restricted && !sess.Enrollment.ExportOnly {
