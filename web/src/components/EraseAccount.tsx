@@ -192,17 +192,17 @@ export const EraseAccount: React.FC = () => {
 
 /**
  * What an export-only sign-in is told: on the sign-in page before it goes on to an app,
- * and on its own page.
+ * and on its own page. Only the account holder can settle a payment. A paused plan has no
+ * last day: the server learns one when the deletion is scheduled.
  */
-export const EXPORT_PAUSED = 'Your plan is paused because of an open payment. You can export your data or settle the payment.';
-
-export function exportReason(e: Pick<EnrollmentStatus, 'paymentPaused' | 'exportUntil' | 'planEnded'>): string {
-  if (e.paymentPaused) return EXPORT_PAUSED;
-  const why = e.planEnded ? 'Your plan has ended.' : 'Your organisation is being deleted.';
-  if (!e.exportUntil) return why + ' Until then you can export your data.';
-  // The date the mail gives, whatever the browser's time zone.
-  const until = new Date(e.exportUntil * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-  return `${why} You can export your data until ${until}. After that it is deleted.`;
+export function exportNotice({ paymentPaused, accountHolder, exportUntil, planEnded }: Pick<EnrollmentStatus, 'paymentPaused' | 'accountHolder' | 'exportUntil' | 'planEnded'>): string {
+  const going = planEnded ? 'Your plan has ended.' : 'Your organisation is being deleted.';
+  const why = paymentPaused
+    ? `Your plan is paused because of an open payment. ${accountHolder ? 'You can export your data or settle the payment.' : 'You can export your data. Ask the person who manages your plan about the payment.'}`
+    : exportUntil
+      ? `${going} You can export your data until ${new Date(exportUntil * 1000).toLocaleString()}. After that it is deleted.`
+      : `${going} You can export your data until it is deleted.`;
+  return `${why} This sign-in lasts one hour. After that, sign in again.`;
 }
 
 /**
@@ -210,17 +210,16 @@ export function exportReason(e: Pick<EnrollmentStatus, 'paymentPaused' | 'export
  * payment): each app to export from, and sign out. The server refuses everything else for this session.
  */
 export const ExportOnly: React.FC<{ enrollment: EnrollmentStatus; onLogout: () => void }> = ({ enrollment, onLogout }) => {
-  const paused = enrollment.paymentPaused === true;
   const [apps, retry] = useExportApps(true);
   return (
     <>
-      <PageHead title={paused ? 'Your plan is paused' : enrollment.planEnded ? 'Your plan has ended' : 'Your organisation is being deleted'} lede={exportReason(enrollment)} />
+      <PageHead title={enrollment.paymentPaused ? 'Your plan is paused' : enrollment.planEnded ? 'Your plan has ended' : 'Your organisation is being deleted'} lede={exportNotice(enrollment)} />
       <div className="settings-page security-page"><div className="settings-section">
         <div className="section-header">
           <div className="section-title-wrap"><h2>Export your data</h2></div>
           <button className="secondary-btn sm" onClick={onLogout}><span>Sign out</span></button>
         </div>
-        {!paused && <HolderOrgExport />}
+        {!enrollment.paymentPaused && <HolderOrgExport />}
         <ExportLinks apps={apps} retry={retry} />
       </div></div>
     </>

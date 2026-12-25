@@ -26,16 +26,8 @@ import {
   Users,
   PlugZap,
 } from 'lucide-react';
-import { names, profile } from '../brand';
-
-// A signed webhook hears again of people deleted here; the other types only ever disable.
-const deletesPeople = (s: PairedSystem) => s.systemType !== 'scim' && s.systemType !== 'active_directory';
-// Self-hosted apps delete what belongs to the person; hosted ones keep it until it is erased.
-const resyncDeletes = profile === 'ky'
-  ? `People deleted here are deleted in the app again, with their files in ${names.drive} and their personal calendars.`
-  : 'People deleted here are deleted in the app again.';
-export const resyncQuestion = (s: PairedSystem) =>
-  deletesPeople(s) ? `Resync '${s.name}'? The app gets every account again. ${resyncDeletes}` : null;
+import { names } from '../brand';
+import { deletesPeople, resyncApp, resyncDeletes } from '../resend';
 
 const PRESET_METADATA: Record<
   string,
@@ -131,7 +123,7 @@ export const AdminSystems: React.FC = () => {
     setFormError(null);
   };
 
-  // Connection changes require operation-bound step-up; resync retains its existing gate.
+  // Connection changes and a resync require operation-bound step-up.
   const { requestGrant, stepUpPrompt } = useStepUp();
 
   const handleCreateSCIMTarget = async (e: React.FormEvent) => {
@@ -200,13 +192,12 @@ export const AdminSystems: React.FC = () => {
   };
 
   const handleTriggerResync = async (s: PairedSystem) => {
-    const question = resyncQuestion(s);
-    if (question && !confirm(question)) return;
     try {
-      await apiRequest(`/api/admin/systems/${s.id}/resync`, { method: 'POST' });
-      alert(`Full account directory resync queued for '${s.name}'`);
+      const n = await resyncApp(s, requestGrant);
+      alert(`Resync queued for '${s.name}': ${n.active} active, ${n.inactive} inactive, ${n.deleted} deleted, ${n.erased} erased.`);
       fetchSystems();
     } catch (err) {
+      if (isCancelled(err)) return;
       alert(errorMessage(err, 'Failed to trigger resync'));
     }
   };

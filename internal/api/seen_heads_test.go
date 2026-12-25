@@ -525,8 +525,10 @@ func TestSeenHeadsExportOnlyReads(t *testing.T) {
 	set(`UPDATE orgs SET status_reason='abuse'`)
 	export.want(export.do(dev, "GET", get, "", nil), 401)
 	// The refused append was a good one: an ordinary session of the active plan makes it.
+	// The one that began as an export is ordinary now, and its export goes on reading.
 	set(`UPDATE orgs SET status='active',status_reason=''`)
-	set(`UPDATE sessions SET export_only=FALSE`)
+	export.want(export.do(dev, "GET", get, "", nil), 200)
+	export.want(export.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, body), 401)
 	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, body), 200)
 	fresh := newSeenHTTP(t, srv, db, "kydrive")
 	fresh.want(fresh.do(dev, "GET", get, "", nil), 200)

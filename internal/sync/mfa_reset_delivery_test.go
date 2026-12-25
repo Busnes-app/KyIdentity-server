@@ -115,7 +115,7 @@ func TestSignedMFAResetDelivery(t *testing.T) {
 					dispatch(t, e)
 				}
 				// Newer desired state must not overtake an exhausted reset.
-				if err = s.ResyncSystem(sys.ID, nil); err != nil {
+				if _, err = s.ResyncSystem(sys.ID, nil); err != nil {
 					t.Fatal(err)
 				}
 				elapse(t, s)

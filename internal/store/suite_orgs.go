@@ -13,7 +13,7 @@ import (
 // Postgres advisory lock), so two never take the same value.
 const nextOrgRevisionSQL = `(SELECT COALESCE(MAX(revision),0)+1 FROM orgs)`
 
-// Schema version 65: orgs.export_ended_for is the delete_after whose passing the apps were
+// Schema version 68: orgs.export_ended_for is the delete_after whose passing the apps were
 // told about (EndDueExports). Every org that isn't active takes a new revision, so that apps
 // which saw it before the feed carried export read it again, and so does every org KyDrive is
 // told about, whose entries now carry the first payment (external_send).
@@ -31,6 +31,9 @@ func migrateOrgExportFeed(tx *sql.Tx) error {
 }
 
 func migrateOrgExportFeedPostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS export_ended_for BIGINT`); err != nil {
 		return err
 	}

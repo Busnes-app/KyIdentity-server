@@ -22,16 +22,16 @@ func TestResyncSystemReplaysRemovals(t *testing.T) {
 	if err := s.SaveSCIMUserLink("target", "gone-user", "remote-gone"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ResyncSystem("missing", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ResyncSystem("missing", nil); !errors.Is(err, ErrNotFound) {
 		t.Fatal("unknown system", err)
 	}
-	if err := s.ResyncSystem("target", poisonedAudit(t, s, "admin.system_resynced", "target")); err == nil {
+	if _, err := s.ResyncSystem("target", poisonedAudit(t, s, "admin.system_resynced", "target")); err == nil {
 		t.Fatal("resync ignored audit failure")
 	}
 	if got := pendingFor(t, s, "target", former.ID); len(got) != 0 {
 		t.Fatal("failed resync queued events", got)
 	}
-	if err := s.ResyncSystem("target", &AuditEvent{ID: "resync", Action: "admin.system_resynced", Outcome: "success", CreatedAt: time.Now().UTC()}); err != nil {
+	if _, err := s.ResyncSystem("target", &AuditEvent{ID: "resync", Action: "admin.system_resynced", Outcome: "success", CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	got := pendingFor(t, s, "target", former.ID)

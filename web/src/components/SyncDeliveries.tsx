@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { apiJson, apiRequest, errorMessage } from '../api';
-import { parseFailingDeliveries, parseSuccess, parseSyncDeliveries, parseSyncReadBack } from '../parsers';
+import { parseFailingDeliveries, parseSyncDeliveries, parseSyncReadBack } from '../parsers';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import type { PairedSystem } from '../types';
 import { names } from '../brand';
+import { retryDelivery } from '../resend';
 
 type FailingDelivery = ReturnType<typeof parseFailingDeliveries>[number];
 
@@ -20,7 +21,7 @@ export function FailingDeliveriesTable({ failing, busy, onRetry }: {
         : `Retrying${f.nextAttemptAt ? `, next ${new Date(f.nextAttemptAt).toLocaleString()}` : ''}`}
         {f.refusedAt && <><br />Refused since {new Date(f.refusedAt).toLocaleString()}</>}</td>
       <td>{f.attempts}</td><td>{f.lastError}</td><td>{f.httpStatus ? `HTTP ${f.httpStatus}` : ''}{f.errorBody && <><br /><span className="cell-id">{f.errorBody}</span></>}</td>
-      <td>{f.status === 'failed' && <button type="button" className="secondary-btn sm" disabled={busy} onClick={() => onRetry(f.userId)}>Retry</button>}</td></tr>)}</tbody></table>;
+      <td>{(f.status === 'failed' || f.eventType === 'user.deleted' || f.eventType === 'user.erased') && <button type="button" className="secondary-btn sm" disabled={busy} onClick={() => onRetry(f.userId)}>Retry</button>}</td></tr>)}</tbody></table>;
 }
 
 export function SyncDeliveries({ system, onClose }: { system: PairedSystem; onClose: () => void }) {
@@ -74,10 +75,10 @@ export function SyncDeliveries({ system, onClose }: { system: PairedSystem; onCl
   async function retryResource(resourceId: string) {
     setBusy(true);
     try {
-      await apiJson(`/api/admin/systems/${encodeURIComponent(system.id)}/provisioning/${encodeURIComponent(resourceId)}/retry`, parseSuccess, { method: 'POST' });
+      await retryDelivery(system, resourceId, requestGrant);
       setMessage('Delivery re-queued.');
       await refresh();
-    } catch (err) { setMessage(errorMessage(err, 'Could not retry delivery')); }
+    } catch (err) { if (!isCancelled(err)) setMessage(errorMessage(err, 'Could not retry delivery')); }
     finally { setBusy(false); }
   }
   return <section className="table-card" aria-label={`Deliveries for ${system.name}`} style={{ padding: '1rem', marginBottom: '1rem' }}>

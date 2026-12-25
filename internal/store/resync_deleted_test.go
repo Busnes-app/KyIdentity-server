@@ -22,7 +22,7 @@ func webhookSystem(t *testing.T, s *Store, id, kind string) (app string) {
 
 func resync(t *testing.T, s *Store, system string) {
 	t.Helper()
-	if err := s.ResyncSystem(system, nil); err != nil {
+	if _, err := s.ResyncSystem(system, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -382,5 +382,175 @@ func TestResyncOfADeletionGoesAboveTheEvidence(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// An app that is restored while a deletion is on its way answers it, but forgets it again. So the
+// deletion goes out once more; it changes nothing twice. A second reset would, so it doesn't.
+func TestARepeatOfADeletionIsSentAfterTheFirstAnswer(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		eventType string
+		sent      int
+	}{{"user.deleted", 1}, {"user.mfa_reset", 0}} {
+		t.Run(c.eventType, func(t *testing.T) {
+			t.Parallel()
+			s, _, u := resendFixture(t, "suite_webhook")
+			change := s.DefaultOrg().DeleteUserAtOnceForTest
+			if c.eventType == "user.mfa_reset" {
+				change = s.DefaultOrg().ResetUserMFA
+			}
+			if err := change(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			first := claimOne(t, s)
+			if ok, err := s.BeginSyncDelivery(first, time.Minute); err != nil || !ok || first.EventType != c.eventType {
+				t.Fatal(first.EventType, ok, err)
+			}
+			resync(t, s, "target")
+			if err := s.FinishSyncDelivery(first, "delivered", "", 1, nil); err != nil {
+				t.Fatal(err)
+			}
+			sent := 0
+			for range 3 {
+				allDue(t, s)
+				for _, ev := range deliverAll(t, s) {
+					if ev.EventType != c.eventType {
+						continue
+					}
+					if sent++; ev.ID == first.ID || ev.DeliveryRevision <= first.DeliveryRevision {
+						t.Errorf("sent %s with version %d after %d", ev.ID, ev.DeliveryRevision, first.DeliveryRevision)
+					}
+				}
+			}
+			if sent != c.sent {
+				t.Errorf("sent again %d times, want %d", sent, c.sent)
+			}
+		})
+	}
+}
+
+// A connector of a type nobody knows never hears of an erasure or, by a resync, of a deletion: it
+// may become generic SCIM later, which only ever disables.
+func TestAnUnknownConnectorTypeHearsNoErasure(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	mustExec(t, s, `INSERT INTO system_settings(key,value,updated_at) VALUES('tenancy_mode','multi',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='multi'`)
+	erasureOrg(t, s, "home", map[string]string{"kid": "active"})
+	webhookSystem(t, s, "old", "custom")
+	webhookSystem(t, s, "post", "kypost")
+	if _, err := erase(t, s, "home", "home-kid", "totp"); err != nil {
+		t.Fatal(err)
+	}
+	for system, want := range map[string]string{"old": "user.deleted", "post": "user.erased"} {
+		if got := eventTypes(t, s, system, "home-kid"); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %v, want %s", system, got, want)
+		}
+	}
+	mustExec(t, s, `DELETE FROM account_sync_events`)
+	resync(t, s, "old")
+	if got := eventTypes(t, s, "old", "home-kid"); !slices.Equal(got, []string{"user.updated"}) {
+		t.Errorf("resync: %v", got)
+	}
+}
+
+// Retry makes a deletion that waits for its next attempt due at once. One whose attempt is under
+// way stays as it is.
+func TestRetryTakesAWaitingDeletion(t *testing.T) {
+	t.Parallel()
+	for _, underWay := range []bool{false, true} {
+		s, _, u := resendFixture(t, "suite_webhook")
+		if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		first := claimOne(t, s)
+		if ok, err := s.BeginSyncDelivery(first, time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if !underWay {
+			next := time.Now().UTC().Add(30 * time.Minute)
+			if err := s.FinishSyncDeliveryAnswer(first, "pending", "HTTP 503", 7, &next, DeliveryAnswer{HTTPStatus: 503}); err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, s, `UPDATE account_sync_events SET refused_at=updated_at WHERE id='`+first.ID+`'`)
+			claimNone(t, s)
+		}
+		if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		if underWay {
+			if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events e JOIN sync_delivery_attempts a ON a.event_id=e.id WHERE e.claim_token<>'' AND e.id='`+first.ID+`'`); n != 1 {
+				t.Error("Retry took the attempt that is under way")
+			}
+			continue
+		}
+		if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status='pending' AND (attempts<>0 OR refused_at IS NOT NULL OR last_error<>'')`); n != 0 {
+			t.Error("the attempts or the refusal are still counted")
+		}
+		if again := claimOne(t, s); again.EventType != "user.deleted" || again.DeliveryRevision <= first.DeliveryRevision {
+			t.Errorf("sent %+v", again)
+		}
+	}
+}
+
+// Retry on the failed reset of somebody deleted since queues the deletion too: the app may have
+// lost it.
+func TestRetryOfAResetTellsTheDeletionToo(t *testing.T) {
+	t.Parallel()
+	s, _, u := resendFixture(t, "suite_webhook")
+	if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	refuseOne(t, s, "user.mfa_reset")
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, s)
+	mustExec(t, s, `UPDATE account_sync_events SET status='failed' WHERE event_type='user.mfa_reset'`)
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE event_type='user.mfa_reset' AND status='failed'`); n != 1 {
+		t.Fatalf("%d failed resets", n)
+	}
+	if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE event_type='user.deleted' AND status='pending'`); n != 1 {
+		t.Errorf("%d deletions wait, want 1", n)
+	}
+}
+
+// A resync says how many people it names as what, and touches no other connector.
+func TestResyncCountsPeopleAndKeepsToItsConnector(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	webhook, scim, other := webhookSystem(t, s, "webhook", "kynotes"), webhookSystem(t, s, "scim", "scim"), webhookSystem(t, s, "other", "kypost")
+	var users []*User
+	for range 4 {
+		u := createTestUser(t, s)
+		users = append(users, u)
+		for _, app := range []string{webhook, scim, other} {
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	deliverAll(t, s)
+	userStatus(t, s, users[1], "disabled")
+	for _, u := range users[2:] {
+		if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec(t, s, `INSERT INTO erased_subjects(subject,org_id,revision,erased_at) SELECT '`+users[3].ID+`',id,1,CURRENT_TIMESTAMP FROM orgs LIMIT 1`)
+	deliverAll(t, s)
+	mustExec(t, s, `UPDATE sync_resource_state SET active=FALSE WHERE resource_id='`+users[0].ID+`'`) // a change no pass has seen yet
+	for system, want := range map[string]ResyncCounts{"webhook": {1, 1, 1, 1}, "scim": {1, 3, 0, 0}} {
+		if got, err := s.ResyncSystem(system, nil); err != nil || got != want {
+			t.Errorf("%s: %+v %v, want %+v", system, got, err, want)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE system_id='other' AND status='pending'`); n != 0 {
+		t.Errorf("%d events of another connector", n)
 	}
 }

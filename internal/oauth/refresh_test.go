@@ -580,7 +580,7 @@ func TestRefreshedIDTokenNamesALoginThatEndsWithTheRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	set(false)
-	resp, err := f.e.tokenResponseWith(family, family.User, f.client.ID, family.SessionID, "openid profile", family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
+	resp, err := f.e.tokenResponseWith(family, nil, family.User, f.client.ID, family.SessionID, "openid profile", family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
