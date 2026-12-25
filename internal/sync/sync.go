@@ -32,7 +32,7 @@ type Engine struct {
 	mailSource    mail.Source
 	// multiTenant adds org_id to signed suite webhook bodies; see SetMultiTenant.
 	multiTenant bool
-	// eraseEarlier also erases people deleted before schema version 70; see SetEraseEarlierDeletions.
+	// eraseEarlier also erases people deleted before schema version 71; see SetEraseEarlierDeletions.
 	eraseEarlier bool
 	// issuerURL is where an erase notice tells members to sign in; see SetIssuerURL.
 	issuerURL string

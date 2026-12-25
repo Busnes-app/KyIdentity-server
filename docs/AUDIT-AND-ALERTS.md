@@ -8,7 +8,7 @@ Commands and unlinked file paths below are relative to the repository root.
 
 An event names people by ID only. The page shows the username the account has now above the
 event's target; once the account is gone, the ID is what remains. Exports carry the IDs.
-Events from before schema version 69 lost the usernames, device names and mail addresses
+Events from before schema version 70 lost the usernames, device names and mail addresses
 they held at the upgrade. Every event stays, with its time, action, IDs and outcome.
 
 The audit log page filters by actor (id or username), target id, action prefix (for
