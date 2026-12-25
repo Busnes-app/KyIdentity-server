@@ -180,6 +180,15 @@ func TestSettleRestore(t *testing.T) {
 	if o, err = f.settle(late, RestoreSettlement{Status: "deletion_scheduled"}); err != nil || *o.DeleteAfter != far {
 		t.Fatal(o, err)
 	}
+	// Billing hears of each opening and closing, and nothing of a deletion it knows.
+	for org, want := range map[string]string{open: "org.resumed", closed: "org.suspended", unpaid: "org.suspended", abuse: "org.suspended", due: "", late: ""} {
+		if n := count(t, f.s, `SELECT COUNT(*) FROM platform_events WHERE org_id=? AND type<>'org.restore_reconciliation_required' AND type<>?`, org, want); n != 0 {
+			t.Fatal(want, "and other events", n)
+		}
+		if n := count(t, f.s, `SELECT COUNT(*) FROM platform_events WHERE org_id=? AND type=?`, org, want); (n == 1) != (want != "") {
+			t.Fatal(want, n)
+		}
+	}
 	if holds, err = f.s.Platform().RestoreHolds(); err != nil || holds.Held != 0 || len(holds.Orgs) != 0 {
 		t.Fatal(holds, err)
 	}
