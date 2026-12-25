@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +48,7 @@ func TestExportOnlySessions(t *testing.T) {
 	}{
 		{"cancelled", `status='deletion_scheduled',delete_after=` + later, true},
 		{"unpaid", `status='deletion_scheduled',status_reason='payment',delete_after=` + later, true},
-		{"restored", `status='deletion_scheduled',status_reason='restore_reconciliation',delete_after=` + later, true},
+		{"restored", `status='deletion_scheduled',status_reason='restore_reconciliation',delete_after=` + later, false},
 		{"paused", `status='suspended',status_reason='payment'`, true},
 		{"blocked", `status='suspended',status_reason='abuse'`, false},
 		{"blockedthengoing", `status='deletion_scheduled',status_reason='abuse',delete_after=` + later, false},
@@ -77,10 +79,14 @@ func TestExportOnlySessions(t *testing.T) {
 				continue
 			}
 			status, err := s.SessionEnrollmentStatus(user, sess.ID)
-			if err != nil || !status.ExportOnly || status.PaymentPaused != (c.org == "paused") {
+			until, _ := strconv.ParseInt(later, 10, 64)
+			if c.org == "paused" {
+				until = 0
+			}
+			if err != nil || !status.ExportOnly || status.PaymentPaused != (c.org == "paused") || status.ExportUntil != until || status.AccountHolder != strings.HasSuffix(user, "-holder") {
 				t.Errorf("%s: status %+v %v", user, status, err)
 			}
-			if _, _, read, err := s.SessionSubject(sess.SessionTokenHash, time.Hour); err != nil || read == nil || read.PaymentPaused != status.PaymentPaused {
+			if _, _, read, err := s.SessionSubject(sess.SessionTokenHash, time.Hour); err != nil || read == nil || !reflect.DeepEqual(*read, status) {
 				t.Errorf("%s: session read %+v %v", user, read, err)
 			}
 		}
@@ -216,6 +222,7 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 		{"blocked for abuse", suspend("abuse"), org.ID, false},
 		{"unblocked", resume, org.ID, false},
 		{"deletion scheduled", schedule, org.ID, true},
+		{"blocked while it waits", suspend("abuse"), org.ID, false},
 		{"deletion cancelled", resume, org.ID, false},
 		{"deletion scheduled again", schedule, org.ID, true},
 		{"the date comes", dateComes, org.ID, false},
@@ -349,8 +356,12 @@ func TestClosedDeletionTurnsAppsOffInTheFeed(t *testing.T) {
 func TestExportFeedReplayOnUpgrade(t *testing.T) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
-	for migrations[len(migrations)-1].version >= 65 {
+	for migrations[len(migrations)-1].version >= 68 {
 		migrations = migrations[:len(migrations)-1]
+	}
+	before := migrations // what is on master: versions up to 67
+	if last := before[len(before)-1].version; last != 67 {
+		t.Fatalf("the version before is %d, want 67", last)
 	}
 	path := filepath.Join(t.TempDir(), "export.db")
 	s, err := New(path)
@@ -427,6 +438,14 @@ func TestExportFeedReplayOnUpgrade(t *testing.T) {
 			t.Errorf("an org KyDrive isn't told about moved from revision %d to %d", untouched, rev)
 		}
 	}
+	// Its number is above the ones before it, so an older build refuses the upgraded database.
+	migrations = before
+	if old, err := New(path); err == nil || !strings.Contains(err.Error(), "version 68") {
+		if old != nil {
+			old.Close()
+		}
+		t.Errorf("a build that knows version 67 opened the database: %v", err)
+	}
 }
 
 // A grant from a full session of an org that stopped being active is refused at every
@@ -492,6 +511,9 @@ func TestExportOnlySessionEndsWithItsReason(t *testing.T) {
 	for org, end := range map[string]string{
 		"blocked": `UPDATE orgs SET status_reason='abuse' WHERE id='blocked'`,
 		"due":     `UPDATE orgs SET delete_after=1000000000 WHERE id='due'`,
+		// Its session is over, by its own end or an hour after it began.
+		"ended": `UPDATE sessions SET expires_at='2020-01-01 00:00:00' WHERE user_id='ended-kid'`,
+		"old":   `UPDATE sessions SET created_at='2020-01-01 00:00:00' WHERE user_id='old-kid'`,
 	} {
 		erasureOrg(t, s, org, map[string]string{"kid": "active"})
 		tenancyExec(t, s, `UPDATE orgs SET status='deletion_scheduled',status_reason='payment',delete_after=4102444800 WHERE id='`+org+`'`)
@@ -511,6 +533,57 @@ func TestExportOnlySessionEndsWithItsReason(t *testing.T) {
 			if live {
 				tenancyExec(t, s, end)
 			}
+		}
+	}
+}
+
+// A code of an export-only session carries a scope cut for the export: a resume ends it, one
+// written after the resume is refused, and an ordinary code of the same session is not.
+func TestResumeEndsExportCodes(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	if err := s.CreateOAuthClient(&OAuthClient{ID: "c", ClientName: "c", ClientType: "public", RedirectURIsJSON: `["https://example.com/cb"]`, AllowedScopesJSON: "[]", Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	tenancyExec(t, s, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='c'`)
+	p := s.Platform()
+	deadline := time.Now().Add(30 * 24 * time.Hour).Unix()
+	for org, resume := range map[string]func(tx *sql.Tx, now time.Time) (*PlatformOrg, error){
+		"paid": func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ResumeOrg(tx, now, testCaller, "paid", 1000)
+		},
+		"trial": func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ResumeHostedOrg(tx, now, testCaller, "trial", 1000, deadline)
+		},
+	} {
+		erasureOrg(t, s, org, map[string]string{"kid": "active"})
+		tenancyExec(t, s, fmt.Sprintf(`UPDATE orgs SET all_apps=TRUE,status='deletion_scheduled',delete_after=%d,hosted_expiry_at=%[1]d,onboarding_deadline=2,onboarding_completed_at=1 WHERE id='%s'`, deadline, org))
+		sess := mustSession(t, s, org+"-kid")
+		if !exportOnly(t, s, sess) {
+			t.Fatalf("%s: not an export-only session", org)
+		}
+		code := func(export bool) (string, error) {
+			hash := uuid.NewString()
+			return hash, s.CreateAuthorizationCode(&AuthorizationCode{ID: uuid.NewString(), CodeHash: hash, ClientID: "c", UserID: org + "-kid", RedirectURI: "https://example.com/cb",
+				SessionID: sess.ID, ExportOnly: export, ExpiresAt: time.Now().UTC().Add(time.Minute)})
+		}
+		early, err := code(true)
+		if err != nil {
+			t.Fatalf("%s: %v", org, err)
+		}
+		if _, err := lifecycle(s, uuid.NewString(), resume); err != nil {
+			t.Fatalf("%s: resume: %v", org, err)
+		}
+		if c, err := s.GetValidAuthorizationCode(early); err != nil || c != nil {
+			t.Errorf("%s: the export's code outlived the resume: %+v %v", org, c, err)
+		}
+		if _, err := code(true); !errors.Is(err, ErrAppAccessDenied) {
+			t.Errorf("%s: an export's code after the resume: %v", org, err)
+		}
+		if _, err := code(false); err != nil {
+			t.Errorf("%s: an ordinary code after the resume: %v", org, err)
 		}
 	}
 }

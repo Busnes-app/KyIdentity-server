@@ -575,14 +575,14 @@ serving Identity replica before a fresh KyPost snapshot and before billing sends
 new field; an old replica can otherwise return a new revision with the old shape or
 refuse the new write field. Existing paid orgs stay locked until billing supplies
 verified payment evidence. No live backfill or rollout is performed by this migration.
-Schema version 65 replays every organisation KyDrive is told about once more, deleted ones
+Schema version 68 replays every organisation KyDrive is told about once more, deleted ones
 excepted, so that KyDrive reads its two fields; other apps may see that new `revision` with
 unchanged content.
 
 `export` is `true` while the organisation is not active but its members may sign in to
 export: its plan is paused for an open payment, or its deletion is scheduled and the date
 has not come. It is absent otherwise, and always for an organisation blocked for abuse,
-also when its deletion is scheduled afterwards. Decide by `export`, never by `status`
+whether the block or the deletion came first. Decide by `export`, never by `status`
 alone: only a JSON `true` opens the export. An app that doesn't know the field stays closed
 for a paused plan. An organisation in `deletion_scheduled` without `export` also has
 `enabled` `false`, so an app that goes by the status closes too. Treat that as a pause:
@@ -599,7 +599,7 @@ update has another cause: the app was turned off, or the person's account or acc
 Every change of `export` comes with a new `revision`, whatever the cause: a payment
 suspension, a resume, a scheduled deletion, a block for abuse, and also the deletion date
 itself, within about a minute of it. From the date on KyIdentity issues no export sign-in,
-whether or not an app has heard yet. Schema version 65 gives every organisation that is
+whether or not an app has heard yet. Schema version 68 gives every organisation that is
 suspended or waiting for its deletion one new `revision`, so that apps read it again with the
 field, and every other one that KyDrive is told about (External mail after first payment). An older KyIdentity replica would answer that revision without the field, so stop all
 old servers before the first new one starts.

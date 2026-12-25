@@ -1406,7 +1406,7 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	if err := execScript(tx, s.postgres, script, scriptArgs); err != nil {
 		return err
 	}
-	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, id, sess.UserID)); err != nil {
+	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, id, id, id, sess.UserID)); err != nil {
 		return err
 	}
 	if sess.Office != nil && !sess.Enrollment.Restricted && !sess.Enrollment.ExportOnly {
@@ -3494,9 +3494,9 @@ func (s *Store) CreateAuthorizationCode(code *AuthorizationCode) error {
 	query := `INSERT INTO authorization_codes (id, code_hash, client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, expires_at, created_at, session_id, primary_authenticated_at, factor_authenticated_at, factor_method, authentication_expires_at, auth_app_id, auth_policy_revision, role_revision, keyring_handoff, keyring_version, keyring_key_version, keyring_delivered) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS
  (SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id JOIN oauth_clients c ON c.id=a.client_id
  JOIN sessions sess ON sess.user_id=e.user_id WHERE c.id=? AND c.enabled AND e.user_id=? AND sess.id=? AND sess.expires_at>? AND EXISTS(SELECT 1 FROM mfa_session_access_v2 m WHERE m.id=sess.id AND m.allowed)
- AND NOT EXISTS(SELECT 1 FROM users pw WHERE pw.id=sess.user_id AND pw.password_change_required) AND ` + sessionOrgSQL("sess") + handoffGate + `)`
+ AND NOT EXISTS(SELECT 1 FROM users pw WHERE pw.id=sess.user_id AND pw.password_change_required) AND ` + sessionOrgSQL("sess") + ` AND (NOT ? OR ` + exportOnlyNowSQL("sess") + `)` + handoffGate + `)`
 	code.CreatedAt = time.Now().UTC()
-	result, err := tx.Exec(query, code.ID, code.CodeHash, code.ClientID, code.UserID, code.RedirectURI, code.Scope, code.CodeChallenge, code.CodeChallengeMethod, code.Nonce, code.ExpiresAt, code.CreatedAt, code.SessionID, code.PrimaryAuthenticatedAt, code.FactorAuthenticatedAt, code.FactorMethod, code.AuthenticationExpiresAt, code.AuthenticationAppID, code.AuthenticationPolicyRevision, code.RoleRevision, code.Keyring.Handoff, code.Keyring.Version, code.Keyring.KeyVersion, code.Keyring.Delivered, code.ClientID, code.UserID, code.SessionID, code.CreatedAt)
+	result, err := tx.Exec(query, code.ID, code.CodeHash, code.ClientID, code.UserID, code.RedirectURI, code.Scope, code.CodeChallenge, code.CodeChallengeMethod, code.Nonce, code.ExpiresAt, code.CreatedAt, code.SessionID, code.PrimaryAuthenticatedAt, code.FactorAuthenticatedAt, code.FactorMethod, code.AuthenticationExpiresAt, code.AuthenticationAppID, code.AuthenticationPolicyRevision, code.RoleRevision, code.Keyring.Handoff, code.Keyring.Version, code.Keyring.KeyVersion, code.Keyring.Delivered, code.ClientID, code.UserID, code.SessionID, code.CreatedAt, code.ExportOnly)
 	if err != nil {
 		return err
 	}
@@ -3620,17 +3620,19 @@ func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
 // registry at all is treated as revoked: it was either already cleaned up after expiry
 // or never issued by this server. Tokens of an account that must choose a new password
 // read as revoked until it has. A token counts under its session's authority version, or 0
-// without a session, and reads as revoked once the account's has moved.
+// without a session, and reads as revoked once the account's has moved. A token of an
+// export-only session ends with that session.
 func (s *Store) IsTokenRevoked(jti string) (bool, error) {
 	var revokedAt sql.NullTime
+	now := time.Now().UTC()
 	err := s.rdb.QueryRow(
 		`SELECT revoked_at FROM issued_tokens WHERE jti = ? AND expires_at > ?
  AND (session_id IS NULL OR EXISTS (SELECT 1 FROM mfa_session_access_v2 WHERE id = issued_tokens.session_id AND allowed))
  AND EXISTS(SELECT 1 FROM users ou JOIN orgs oo ON oo.id=ou.org_id WHERE ou.id=issued_tokens.user_id AND ou.org_id=oo.id
-  AND (oo.status='active' OR EXISTS(SELECT 1 FROM sessions xs WHERE xs.id=issued_tokens.session_id AND xs.export_only AND `+exportOnlySQL("ou", "oo")+`)))
+  AND (oo.status='active' OR EXISTS(SELECT 1 FROM sessions xs WHERE xs.id=issued_tokens.session_id AND xs.export_only AND xs.expires_at>? AND xs.created_at>? AND `+exportOnlySQL("ou", "oo")+`)))
  AND NOT EXISTS (SELECT 1 FROM users WHERE id = issued_tokens.user_id AND password_change_required)
  AND COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=issued_tokens.session_id),0)=COALESCE((SELECT ua.version FROM user_authority ua WHERE ua.user_id=issued_tokens.user_id),0)`,
-		jti, time.Now().UTC()).Scan(&revokedAt)
+		jti, now, now, now.Add(-ExportOnlySessionTTL)).Scan(&revokedAt)
 	if err == sql.ErrNoRows {
 		return true, nil
 	}

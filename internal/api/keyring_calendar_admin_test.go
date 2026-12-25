@@ -315,6 +315,13 @@ func TestCalendarAdminAdmission(t *testing.T) {
 				if _, err := raw.Exec("UPDATE sessions SET export_only=TRUE WHERE id=$1", sid); err != nil {
 					t.Fatal(err)
 				}
+				if tc.name == "export" {
+					// Paid again, the session is an ordinary one.
+					assertKeyringEligible(t, p, true)
+					if _, err := raw.Exec("UPDATE orgs SET status='suspended',status_reason='payment' WHERE id=$1", org.String()); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if tc.name == "export-scheduled" {
 					if err := store.SetAccountHolderForTest(db, org, u.ID); err != nil {
 						t.Fatal(err)
@@ -335,7 +342,7 @@ func TestCalendarAdminAdmission(t *testing.T) {
 			if target.Path == "/keyring-handoff" {
 				t.Fatal("ineligible admin reached handoff")
 			}
-			if tc.name == "export-scheduled" && target.Query().Get("error") != "access_denied" {
+			if strings.HasPrefix(tc.name, "export") && target.Query().Get("error") != "access_denied" {
 				t.Fatalf("export-only admin was not refused: %s", target.Path)
 			}
 		})

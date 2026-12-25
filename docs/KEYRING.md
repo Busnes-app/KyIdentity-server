@@ -237,6 +237,7 @@ members is required to attest delivery. KyIdentity rechecks eligibility when
 completing the handoff and issuing tokens. An export-only member session gets
 Calendar's key as it gets any other app's: only a key that already exists, and
 read-only (below). A dedicated administrator has no export-only session here.
+Once the organisation is active again, such a session counts as an ordinary one.
 Registration alone does not enable the hosted Calendar web client.
 
 ## Cross-origin OIDC key handoff
