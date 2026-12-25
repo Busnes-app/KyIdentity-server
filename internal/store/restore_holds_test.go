@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -65,12 +64,10 @@ func (f *holdsFixture) settle(org string, r RestoreSettlement) (*PlatformOrg, er
 	if r.RestoreGeneration == "" {
 		r.RestoreGeneration = f.generation
 	}
-	var out *PlatformOrg
-	err := f.s.inTx(func(tx *sql.Tx) (err error) {
-		out, err = f.s.Platform().SettleRestore(tx, time.Now().UTC(), testCaller, org, r)
-		return err
-	})
-	return out, err
+	if r.OrgRevision == 0 {
+		r.OrgRevision = f.read(org).OrgRevision
+	}
+	return f.s.Platform().SettleRestore(OrgID{id: org}, r, &AuditEvent{ID: uuid.NewString(), ActorID: "staff"})
 }
 
 func (f *holdsFixture) refused(org string, r RestoreSettlement, want error) {
@@ -95,16 +92,16 @@ func (f *holdsFixture) want(o *PlatformOrg, status, reason string) {
 }
 
 // Every organisation that isn't deleted is held, whatever billing had made of it, and each
-// becomes exactly what the one call says.
+// becomes what staff decide.
 func TestSettleRestore(t *testing.T) {
 	t.Parallel()
 	f := newHoldsFixture(t)
 	far := time.Now().Add(60 * 24 * time.Hour).Unix()
-	open, unpaid, abuse, due, late := f.org(""), f.org(`status='suspended',status_reason='payment'`), f.org(`status='suspended',status_reason='abuse'`),
+	open, closed, unpaid, abuse, due, late := f.org(""), f.org(""), f.org(`status='suspended',status_reason='payment'`), f.org(`status='suspended',status_reason='abuse'`),
 		f.org(`status='deletion_scheduled',delete_after=1700000000,hosted_expiry_at=1700000000`), f.org(`status='deletion_scheduled'`)
 	mustExec(t, f.s, `UPDATE orgs SET delete_after=? WHERE id=?`, far, late)
 	f.hold(time.Now())
-	for _, org := range []string{open, unpaid, abuse, due, late} {
+	for _, org := range []string{open, closed, unpaid, abuse, due, late} {
 		if o := f.read(org); o.RestoreHold != f.generation || o.Status == "active" {
 			t.Fatalf("%+v", o)
 		}
@@ -113,50 +110,59 @@ func TestSettleRestore(t *testing.T) {
 		t.Fatal("the hold replaced billing's own reason", o.StatusReason)
 	}
 	holds, err := f.s.Platform().RestoreHolds()
-	if err != nil || holds.Held != 5 || len(holds.Orgs) != 5 || holds.RestoreGeneration != f.generation {
+	if err != nil || holds.Held != 6 || len(holds.Orgs) != 6 || holds.RestoreGeneration != f.generation {
 		t.Fatal(holds, err)
 	}
 
-	f.refused(open, RestoreSettlement{RestoreGeneration: "older", Revision: 9, Status: "active"}, ErrRestoreReconciliation)
-	f.refused(open, RestoreSettlement{Revision: f.read(open).Revision, Status: "active"}, nil)
-	f.refused(open, RestoreSettlement{Revision: 9, Status: "deletion_scheduled"}, ErrOrgState)
-	for _, r := range []RestoreSettlement{{Status: "suspended"}, {Status: "suspended", StatusReason: "restore_reconciliation"}, {Status: "active", StatusReason: "payment"}, {Status: "deleted"}, {}} {
-		r.Revision = 9
+	f.refused(open, RestoreSettlement{RestoreGeneration: "older", Status: "active"}, ErrRestoreReconciliation)
+	f.refused(open, RestoreSettlement{OrgRevision: f.read(open).OrgRevision - 1, Status: "active"}, nil)
+	f.refused(open, RestoreSettlement{Status: "deletion_scheduled"}, ErrOrgState)
+	// What the backup already had closed isn't opened by the end of a hold.
+	for _, org := range []string{unpaid, abuse, due} {
+		f.refused(org, RestoreSettlement{Status: "active"}, ErrOrgState)
+	}
+	f.refused(due, RestoreSettlement{Status: "suspended", StatusReason: "abuse"}, ErrOrgState)
+	for _, r := range []RestoreSettlement{{Status: "suspended"}, {Status: "suspended", StatusReason: "restore_reconciliation"}, {Status: "active", StatusReason: "payment"},
+		{Status: "deletion_scheduled", StatusReason: "payment"}, {Status: "deleted"}, {}} {
 		var input InputError
 		if _, err := f.settle(open, r); !errors.As(err, &input) {
 			t.Fatalf("%+v: %v", r, err)
 		}
 	}
 
-	plan, seats := "team", int64(7)
-	yes := RestoreSettlement{Revision: 9, Status: "active", Plan: &plan, MaxSeats: &seats}
+	before := f.read(open)
+	yes := RestoreSettlement{OrgRevision: before.OrgRevision, Status: "active"}
 	o, err := f.settle(open, yes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.want(o, "active", "")
-	if o.Plan != plan || o.MaxSeats != seats || o.Revision != 9 {
-		t.Fatalf("%+v", o)
+	if o.Revision != before.Revision {
+		t.Fatal("billing's number changed", o.Revision)
 	}
 	// Staff press twice: the same answer, and nothing is written.
 	again, err := f.settle(open, yes)
-	if err != nil || again.OrgRevision != o.OrgRevision || again.Revision != 9 {
+	if err != nil || again.OrgRevision != o.OrgRevision || again.Status != "active" {
 		t.Fatal(again, err)
 	}
-	for _, r := range []RestoreSettlement{{Revision: 10, Status: "active"}, {Revision: 9, Status: "suspended", StatusReason: "payment"}, {Revision: 9, Status: "active", RestoreGeneration: "older"}} {
+	for _, r := range []RestoreSettlement{{Status: "suspended", StatusReason: "payment"}, {Status: "active", RestoreGeneration: "older"}} {
 		f.refused(open, r, ErrOrgState)
 	}
-	if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action IN ('platform.resumed','platform.org_updated')`, open); n != 2 {
+	if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND actor_id='staff' AND action='platform.resumed'`, open); n != 1 {
 		t.Fatal("audit rows", n)
 	}
 
-	if o, err = f.settle(unpaid, RestoreSettlement{Revision: 9, Status: "suspended", StatusReason: "operator"}); err != nil {
+	if o, err = f.settle(closed, RestoreSettlement{Status: "suspended", StatusReason: "payment"}); err != nil {
+		t.Fatal(err)
+	}
+	f.want(o, "suspended", "payment")
+	if o, err = f.settle(unpaid, RestoreSettlement{Status: "suspended", StatusReason: "operator"}); err != nil {
 		t.Fatal(err)
 	}
 	f.want(o, "suspended", "operator")
 	// A payment suspension never replaces one for abuse, and the repeat knows that.
 	for range 2 {
-		if o, err = f.settle(abuse, RestoreSettlement{Revision: 9, Status: "suspended", StatusReason: "payment"}); err != nil {
+		if o, err = f.settle(abuse, RestoreSettlement{Status: "suspended", StatusReason: "payment"}); err != nil {
 			t.Fatal(err)
 		}
 		f.want(o, "suspended", "abuse")
@@ -164,14 +170,14 @@ func TestSettleRestore(t *testing.T) {
 
 	// A date that has passed leaves seven days from the call; a later one stays.
 	soon := time.Now().Add(restoreHoldGrace - time.Minute).Unix()
-	if o, err = f.settle(due, RestoreSettlement{Revision: 9, Status: "deletion_scheduled"}); err != nil {
+	if o, err = f.settle(due, RestoreSettlement{Status: "deletion_scheduled"}); err != nil {
 		t.Fatal(err)
 	}
 	f.want(o, "deletion_scheduled", "")
 	if *o.DeleteAfter < soon || *o.DeleteAfter > soon+120 || count(t, f.s, `SELECT COUNT(*) FROM orgs WHERE id=? AND hosted_expiry_at=delete_after`, due) != 1 {
 		t.Fatal(*o.DeleteAfter, soon)
 	}
-	if o, err = f.settle(late, RestoreSettlement{Revision: 9, Status: "deletion_scheduled"}); err != nil || *o.DeleteAfter != far {
+	if o, err = f.settle(late, RestoreSettlement{Status: "deletion_scheduled"}); err != nil || *o.DeleteAfter != far {
 		t.Fatal(o, err)
 	}
 	if holds, err = f.s.Platform().RestoreHolds(); err != nil || holds.Held != 0 || len(holds.Orgs) != 0 {
@@ -181,20 +187,22 @@ func TestSettleRestore(t *testing.T) {
 	// A second restore holds all of them again, for itself.
 	first := f.generation
 	f.hold(time.Now().Add(time.Second))
-	f.refused(open, RestoreSettlement{RestoreGeneration: first, Revision: 99, Status: "active"}, ErrRestoreReconciliation)
+	f.refused(open, RestoreSettlement{RestoreGeneration: first, Status: "active"}, ErrRestoreReconciliation)
 	if o = f.read(due); o.RestoreHold != f.generation || o.Status != "deletion_scheduled" {
 		t.Fatalf("%+v", o)
 	}
 }
 
-// Two calls at once: one number wins, the other changes nothing.
+// Two decisions at once: the first one counts, the other changes nothing.
 func TestSettleRestoreTwoAtOnce(t *testing.T) {
 	t.Parallel()
 	f := newHoldsFixture(t)
 	org := f.org("")
 	f.hold(time.Now())
 	errs := make(chan error)
-	for _, r := range []RestoreSettlement{{Revision: 9, Status: "active"}, {Revision: 10, Status: "suspended", StatusReason: "payment"}} {
+	revision := f.read(org).OrgRevision
+	for _, r := range []RestoreSettlement{{Status: "active"}, {Status: "suspended", StatusReason: "payment"}} {
+		r.OrgRevision = revision
 		go func() { _, err := f.settle(org, r); errs <- err }()
 	}
 	a, b := <-errs, <-errs
@@ -221,9 +229,9 @@ func TestSettleRestoreOfAnErasedOrg(t *testing.T) {
 	}
 	mustExec(t, f.s, `UPDATE orgs SET restore_hold='',delete_after=delete_after+86400 WHERE id=?`, f.org.ID)
 	mustExec(t, f.s, `UPDATE orgs SET restore_hold=? WHERE id=?`, h.generation, f.org.ID)
-	h.refused(f.org.ID, RestoreSettlement{Revision: 99, Status: "active"}, ErrOrgErased)
-	h.refused(f.org.ID, RestoreSettlement{Revision: 99, Status: "suspended", StatusReason: "operator"}, ErrOrgErased)
-	o, err := h.settle(f.org.ID, RestoreSettlement{Revision: 99, Status: "deletion_scheduled"})
+	h.refused(f.org.ID, RestoreSettlement{Status: "active"}, ErrOrgState)
+	h.refused(f.org.ID, RestoreSettlement{Status: "suspended", StatusReason: "operator"}, ErrOrgState)
+	o, err := h.settle(f.org.ID, RestoreSettlement{Status: "deletion_scheduled"})
 	f.ok(err)
 	h.want(o, "deletion_scheduled", "")
 }
@@ -273,7 +281,7 @@ func TestNothingComesDueWhileHeld(t *testing.T) {
 		}
 	}
 
-	o, err := h.settle(f.org.ID, RestoreSettlement{Revision: 99, Status: "active"})
+	o, err := h.settle(f.org.ID, RestoreSettlement{Status: "active"})
 	f.ok(err)
 	h.want(o, "active", "")
 	f.runExpiries()
@@ -318,7 +326,7 @@ func TestHeldErasureWaits(t *testing.T) {
 	if n, err := f.s.Platform().FinishDueErasures(); err != nil || n != 0 {
 		t.Fatal(n, err)
 	}
-	if _, err := h.settle(f.org.ID, RestoreSettlement{Revision: 99, Status: "deletion_scheduled"}); err != nil {
+	if _, err := h.settle(f.org.ID, RestoreSettlement{Status: "deletion_scheduled"}); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := f.s.Platform().FinishDueErasures(); err != nil || n != 0 {
@@ -330,40 +338,38 @@ func TestHeldErasureWaits(t *testing.T) {
 	}
 }
 
-// Staff open one that nothing else closes, by the restore and the revision they saw.
-func TestStaffOpenOnlyWhatTheRestoreCloses(t *testing.T) {
+// The database itself keeps a held organisation closed.
+func TestAHeldOrgIsNeverActive(t *testing.T) {
 	t.Parallel()
 	f := newHoldsFixture(t)
-	open, unpaid := f.org(""), f.org(`status='suspended',status_reason='payment'`)
+	org := f.org("")
 	f.hold(time.Now())
-	staff := func(org string, revision int64, generation string) (*PlatformOrg, error) {
-		return f.s.Platform().ResumeOrgForStaff(OrgID{id: org}, revision, &AuditEvent{ID: uuid.NewString(), ActorID: "staff"}, generation)
-	}
-	if _, err := staff(unpaid, f.read(unpaid).OrgRevision, f.generation); !errors.Is(err, ErrOrgState) {
-		t.Fatal("staff opened an unpaid organisation", err)
-	}
-	if _, err := staff(open, f.read(open).OrgRevision, "older"); !errors.Is(err, ErrRestoreReconciliation) {
-		t.Fatal(err)
-	}
-	var stale *StaleRevisionError
-	if _, err := staff(open, f.read(open).OrgRevision-1, f.generation); !errors.As(err, &stale) {
-		t.Fatal(err)
-	}
-	before := f.read(open)
-	o, err := staff(open, before.OrgRevision, f.generation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.want(o, "active", "")
-	if o.Revision != before.Revision {
-		t.Fatal("billing's number changed")
-	}
-	if _, err := staff(open, o.OrgRevision, f.generation); !errors.Is(err, ErrOrgState) {
-		t.Fatal(err)
-	}
-	// The database itself keeps a held organisation closed.
-	if _, err := f.s.db.Exec(`UPDATE orgs SET status='active',status_reason='' WHERE id=?`, unpaid); err == nil {
+	if _, err := f.s.db.Exec(`UPDATE orgs SET status='active',status_reason='' WHERE id=?`, org); err == nil {
 		t.Fatal("a held organisation became active")
+	}
+}
+
+// The last successful sign-in of anybody in the organisation, and of nobody else.
+func TestLastSignIn(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	last := func() *time.Time {
+		at, err := f.s.Platform().LastSignIn(OrgID{id: f.org.ID})
+		f.ok(err)
+		return at
+	}
+	if at := last(); at != nil {
+		t.Fatal(at)
+	}
+	day := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	for i, e := range []struct{ actor, action, outcome string }{
+		{f.member.ID, "auth.login", "success"}, {f.holder.ID, "auth.login", "success"}, {f.member.ID, "auth.login", "success"},
+		{f.member.ID, "auth.login", "failure"}, {f.member.ID, "auth.logout", "success"}, {"somebody-else", "auth.login", "success"},
+	} {
+		mustExec(t, f.s, `INSERT INTO audit_events(id,actor_id,actor_username,target_id,target_type,ip_address,user_agent,action,outcome,created_at) VALUES(?,?,'','','','','',?,?,?)`, uuid.NewString(), e.actor, e.action, e.outcome, day.AddDate(0, 0, i))
+	}
+	if at := last(); at == nil || !at.Equal(day.AddDate(0, 0, 2)) {
+		t.Fatal(at)
 	}
 }
 
