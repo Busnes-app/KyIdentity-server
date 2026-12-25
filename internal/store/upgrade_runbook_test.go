@@ -43,7 +43,7 @@ mfa.* oauth.* onboarding.* org.*
 platform. platform.activation_link_captured platform.email_checked platform.events_secret_set platform.holder_apps_assigned
 platform.holder_apps_backfilled platform.invite_delivery platform.member_invite_resent platform.members_listed platform.notice_delivery
 platform.org_blocks_grant_issued platform.org_created platform.org_read platform.orgs_listed platform.refused platform.replayed
-platform.resumed platform.token_*
+platform.token_*
 recovery.* reserved_name.* scim.group_created scim.user_created staff.* suite.* system.*
 user. user.created user.deleted user.erased user.mfa_reset user.updated`
 
