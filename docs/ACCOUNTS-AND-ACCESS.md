@@ -164,9 +164,14 @@ On a hosted server the same link opens a form for the sign-in address and the re
 contact. A plan holder who signed up alone gets a 15-minute link to `/recover` by email, or a
 five-minute code by text or call; a passkey works too. Either leads to a new password within
 ten minutes, and the next sign-in uses the factor already set up. An invited member enters the
-verified email address they sign in with as the contact and gets the 30-minute reset link.
-The answer is always the same and is written before any lookup. At most three messages a day
-go to one contact, one a minute.
+verified email address they sign in with as the contact and gets a 15-minute reset link; the
+passkey way is not for them. The answer is always the same and is written before any lookup. At
+most three messages a day go to one contact, one a minute, whoever asked. A reset ends every
+session and does not bring back encrypted data; the reset page says both.
+
+An unfinished sign-up continues after signing in again. Once the passkey or phone is set up, that
+same one has to confirm. When the sign-up completes, any other passkey or phone that was begun and
+never confirmed is removed.
 
 **Signing out everywhere.** Settings → "Sign out other sessions" signs out every other browser
 and closes the sessions your apps opened from any earlier sign-in, also when that browser
