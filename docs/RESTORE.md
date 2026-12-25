@@ -379,6 +379,13 @@ Before you start, know four things:
   list with the restored one, and keep the apps' data of a missing organisation: missing
   doesn't mean deleted.
 
+KyPost's mail of somebody deleted after the capsule may stay until this is settled.
+[Erasure orders](SUITE-DIRECTORY.md#post-apisuitepurge-orders) are signed only for what the
+restored server knows: an order that names an account or an organisation newer than the capsule,
+or an erasure recorded after it, is refused with a `purge_refused` alert, and nothing is erased.
+Step 1 below records the later erasures and deletions again. An account created after the
+capsule can't be recorded yet; keep such a refusal open until there is a command for it.
+
 On restore, active customer organisations become `suspended` with
 `status_reason: restore_reconciliation`. The platform/staff organisation is unchanged;
 existing suspensions, deletion schedules, erasure requests and deleted tombstones remain.

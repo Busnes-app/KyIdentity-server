@@ -17,6 +17,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/netallow"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/purgeorder"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/webauthn"
 )
@@ -201,6 +202,9 @@ type Config struct {
 	// Email is the Twilio Email sender (KYIDENTITY_EMAIL_*_FILE), multi-tenant only. A hosted
 	// build requires it and refuses KYIDENTITY_HOSTED_SMTP_FILE.
 	Email *EmailConfig
+	// PurgeKeys signs the orders with which KyPost erases mail (KYIDENTITY_PURGE_KEYS_FILE),
+	// multi-tenant only. nil: none is signed.
+	PurgeKeys *purgeorder.Signer
 	// SMSSender selects no sender, the .test-only sink, or deployment-configured Twilio Verify.
 	SMSSender string
 	// RecoveryTextsPerDay is how many recovery texts and calls this install sends a UTC day,
@@ -556,6 +560,10 @@ func Load() (*Config, error) {
 	case email != nil && hostedSMTP != "":
 		return nil, errors.New(HostedSMTPFileEnv + " and Twilio Email are both set; keep one (a hosted build keeps Twilio Email)")
 	}
+	purgeKeys, err := loadPurgeKeys(tenancy)
+	if err != nil {
+		return nil, err
+	}
 	domainResolver := strings.TrimSpace(os.Getenv("KYIDENTITY_DOMAIN_RESOLVER"))
 	if domainResolver != "" {
 		if tenancy != "multi" {
@@ -655,6 +663,7 @@ func Load() (*Config, error) {
 		OfficeEdgeCIDRs:            officeEdge,
 		HostedSMTP:                 hostedSMTP,
 		Email:                      email,
+		PurgeKeys:                  purgeKeys,
 		SMSSender:                  smsSender,
 		RecoveryTextsPerDay:        recoveryTexts,
 		ActivationSink:             activationSink,
