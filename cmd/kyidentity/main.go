@@ -445,6 +445,7 @@ func main() {
 	gracefulStop(shutdownPlan(cfg.Replicated), server, cancel, cancelWork, map[string]func(context.Context) bool{
 		"the sync worker (an attempt it began stays fenced for operator recovery)":     waitSync,
 		"the logout worker (an attempt it began is tried again once its lease lapses)": waitLogouts,
+		"password reset requests already answered":                                     server.WaitResets,
 		"the scheduled backup": func(done context.Context) bool {
 			select {
 			case <-backupDone:

@@ -166,7 +166,7 @@ jobs:
 
   # The required check covers both SQLite profiles and all PostgreSQL legs.
   go:
-    needs: [go-checks, go-default, go-strong-key, postgres, web, relay, samba-ad, docker]
+    needs: [go-checks, go-default, go-strong-key, postgres, pgbouncer, web, relay, samba-ad, docker]
     if: (always()) && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -236,6 +236,19 @@ jobs:
             read -r -a packages <<< "$PACKAGE_PATTERNS"
             go test -race -count=1 -timeout 60m -p 2 -parallel 4 "${packages[@]}"
           fi
+
+  # A hosted server reaches PostgreSQL through PgBouncer, which resets a session and hands it on.
+  pgbouncer:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: scripts/test-pgbouncer.sh
 
   # Keep the existing check name for the Go, publish and tagged release gates.
   postgres:
