@@ -22,6 +22,7 @@ type OAuthHandler struct {
 	middleware  *MiddlewareManager
 	discovery   oauth.OIDCConfiguration
 	multiTenant bool // hosted: provision-app exists
+	hosted      bool
 }
 
 func NewOAuthHandler(s *store.Store, oauthEngine *oauth.Engine, audit *audit.Logger, mm *MiddlewareManager) *OAuthHandler {
@@ -551,7 +552,7 @@ func (h *OAuthHandler) denyAccess(w http.ResponseWriter, r *http.Request, user *
 	if e, err := h.store.Org(user.Org()).ExplainClientAccess(user.ID, clientID); err == nil {
 		details = map[string]any{"reason": e.Reason, "revision": e.Revision, "authenticationRevision": e.AuthRevision, "roleRevision": e.RoleRevision}
 		if e.Requestable {
-			description = "You do not have access to this application. You can request it from your KyIdentity dashboard"
+			description = "You do not have access to this application. You can request it from your " + identityBrandName(h.hosted) + " dashboard"
 		}
 	}
 	h.audit.Observe("oauth.authorize", user.ID, user.Username, clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "denied", details)
