@@ -105,6 +105,35 @@ func migrateErasurePostgres(tx *sql.Tx) error {
 	return err
 }
 
+// migrateDeletedAccounts adds the record of whose account an org deleted, for CheckPurge.
+// A trigger writes it, so every path does, an older replica included; erased accounts are in
+// erased_subjects instead. It is never taken back and outlives the org's rows, as
+// erased_subjects does. The ID is random and names nobody.
+const (
+	deletedAccountsTableSQL = `CREATE TABLE IF NOT EXISTS deleted_accounts (user_id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id));
+CREATE INDEX IF NOT EXISTS idx_deleted_accounts_org ON deleted_accounts(org_id);
+`
+	deletedAccountSQL = `INSERT INTO deleted_accounts(user_id,org_id) SELECT OLD.id,OLD.org_id WHERE NOT EXISTS(SELECT 1 FROM erased_subjects WHERE subject=OLD.id) ON CONFLICT DO NOTHING;`
+)
+
+func migrateDeletedAccounts(tx *sql.Tx) error {
+	_, err := tx.Exec(deletedAccountsTableSQL + `CREATE TRIGGER IF NOT EXISTS users_deleted_account AFTER DELETE ON users FOR EACH ROW
+ BEGIN ` + deletedAccountSQL + ` END;`)
+	return err
+}
+
+func migrateDeletedAccountsPostgres(tx *sql.Tx) error {
+	// Wait briefly for each lock: sign-ins queue behind a waiting migration. applyMigration retries.
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(deletedAccountsTableSQL + `CREATE OR REPLACE FUNCTION users_deleted_account() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ ` + deletedAccountSQL + `
+ RETURN NULL; END $$;
+CREATE TRIGGER users_deleted_account AFTER DELETE ON users FOR EACH ROW EXECUTE FUNCTION users_deleted_account();`)
+	return err
+}
+
 // erasureError maps the triggers' refusals to the store's errors.
 func erasureError(err error) error {
 	switch {
@@ -663,4 +692,95 @@ func (p *PlatformStore) SuiteErased(clientID string, since int64, limit int) ([]
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// PurgeRefusal is why KyIdentity signs no erasure order: a word for the caller and the audit.
+type PurgeRefusal struct {
+	Reason string
+	// Subject is the listed account that the refusal is about, if it is about one.
+	Subject string
+}
+
+func (e *PurgeRefusal) Error() string { return "purge order refused: " + e.Reason }
+
+// PurgeFacts is what the directory adds to an erasure order.
+type PurgeFacts struct {
+	Cell string // the org's home region
+	// Unlisted counts erased subjects of the scope that the caller does not list: it never had
+	// them.
+	Unlisted int
+}
+
+// CheckPurge decides whether the client's app may erase the org, or the member subject of it,
+// with an erasure that covers these subjects. Only what this directory recorded as erased
+// itself may be: the org is deleted, or the member is in erased_subjects. Nobody listed may
+// have an account now, and every listed one must be known here as the org's: erased, or
+// deleted before (deleted_accounts). Neither record is ever taken
+// back, so an order signed after this answer still holds.
+func (p *PlatformStore) CheckPurge(ctx context.Context, clientID, org, subject string, listed []string) (*PurgeFacts, error) {
+	app, err := p.s.suiteAppID(clientID)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := p.s.rdb.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var facts PurgeFacts
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT o.home_region,o.status FROM orgs o WHERE o.id=? AND `+suiteOrgVisibleSQL, org, app).Scan(&facts.Cell, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, &PurgeRefusal{Reason: "unknown_org"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	// First: a list with a current account is the one refusal that shows something wrong in
+	// the caller, whatever else is.
+	for part := range slices.Chunk(listed, 500) {
+		args := make([]any, len(part))
+		for i, id := range part {
+			args[i] = id
+		}
+		live, err := scanStrings(tx.QueryContext(ctx, `SELECT id FROM users WHERE id IN (?`+strings.Repeat(",?", len(part)-1)+`) ORDER BY id`, args...))
+		if err != nil {
+			return nil, err
+		}
+		if len(live) > 0 {
+			return nil, &PurgeRefusal{Reason: "current_account", Subject: live[0]}
+		}
+	}
+	erased, err := scanStrings(tx.QueryContext(ctx, `SELECT subject FROM erased_subjects WHERE org_id=?`, org))
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(erased)
+	if subject != "" {
+		if _, ok := slices.BinarySearch(erased, subject); !ok {
+			return nil, &PurgeRefusal{Reason: "not_erased", Subject: subject}
+		}
+		if len(listed) != 1 || listed[0] != subject {
+			return nil, &PurgeRefusal{Reason: "other_members", Subject: subject}
+		}
+		return &facts, nil
+	}
+	if status != "deleted" {
+		return nil, &PurgeRefusal{Reason: "not_erased"}
+	}
+	left, err := scanStrings(tx.QueryContext(ctx, `SELECT user_id FROM deleted_accounts WHERE org_id=?`, org))
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(left)
+	found := 0
+	for _, id := range listed {
+		if _, ok := slices.BinarySearch(erased, id); ok {
+			found++
+		} else if _, ok := slices.BinarySearch(left, id); !ok {
+			return nil, &PurgeRefusal{Reason: "unknown_member", Subject: id}
+		}
+	}
+	facts.Unlisted = len(erased) - found
+	return &facts, nil
 }

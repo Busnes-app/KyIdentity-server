@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/purgeorder"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 )
 
@@ -76,6 +77,14 @@ func changed(t *testing.T, c *Config, field string) *Config {
 			out.Verify = &sms.Config{Service: "VA11111111111111111111111111111111", Countries: []string{"US"}}
 		case "Email":
 			out.Email = &EmailConfig{KeySID: "SK11111111111111111111111111111111", From: "Krotri <a@example.test>", secret: "s"}
+		case "PurgeKeys":
+			line, _, err := purgeorder.NewKey(1, "local")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.PurgeKeys, err = purgeorder.Parse([]byte(line)); err != nil {
+				t.Fatal(err)
+			}
 		default:
 			t.Fatalf("unhandled pointer field %s", field)
 		}
@@ -178,6 +187,7 @@ func TestMultiTenantReplicasShareProxyTrust(t *testing.T) {
 		"RecoveryTextsPerDay":      RecoveryTextsEnv,
 		"Verify":                   "KYIDENTITY_VERIFY_FILE",
 		"Email":                    EmailKeySIDFileEnv,
+		"PurgeKeys":                PurgeKeysFileEnv,
 	} {
 		if diff := DiffFingerprint(base, fingerprint(t, changed(t, c, field), k)); !slices.Equal(diff, []string{env}) {
 			t.Errorf("multi-tenant: changing %s reported %v, want [%s]", field, diff, env)

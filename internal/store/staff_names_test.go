@@ -397,6 +397,51 @@ func TestStaffRightsThroughAConnectedDirectory(t *testing.T) {
 	}
 }
 
+// The apps know a customer's member without a mailbox as "member-" and a part of the ID, so no
+// staff account gets such a name, with or without rights, by hand or from a connected directory.
+func TestStaffNamesAreNotLikeAMembers(t *testing.T) {
+	t.Parallel()
+	f, _, _ := staffRightsFixture(t, "staff")
+	source, err := f.o.CreateSCIMConnector("upstream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(name string) (*User, error) {
+		u := &User{ID: uuid.NewString(), Username: name, Email: uuid.NewString() + "@outside.example", DisplayName: "Dave", Role: "user", Status: "disabled", Pending: true}
+		return u, f.o.CreateUserWithSyncEvents(u, nil)
+	}
+	connected := func(name string) (*User, error) {
+		u := &User{Username: name, Email: uuid.NewString() + "@upstream.example", ExternalID: name, SourceConnectorID: source.ID, SourceActive: true}
+		return u, f.s.CreateUpstreamUser(u, nil)
+	}
+	dave, err := create("dave")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dora, err := connected("dora")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]error{"member-0a1b2c3d": ErrUserConflict, "Member-X": ErrUserConflict, "membership": nil, "member-services@corp.example": nil} {
+		_, byHand := create(name)
+		_, renamed := f.o.EditUser(dave.ID, nil, func(u *User) (bool, error) { u.Username = name; return false, nil })
+		_, connectedRename := f.s.UpdateUpstreamUser(source.ID, dora.ID, nil, func(u *User) error { u.Username = name; return nil })
+		_, byDirectory := connected(name)
+		for path, got := range map[string]error{"created": byHand, "renamed": renamed, "connected": byDirectory, "renamed by the directory": connectedRename} {
+			if want != nil && !errors.Is(got, want) {
+				t.Errorf("%s as %s: %v, want %v", path, name, got, want)
+			}
+		}
+		if want == nil && byHand != nil {
+			t.Errorf("created as %s: %v", name, byHand)
+		}
+	}
+	// A customer's own names aren't told to the apps.
+	if err := testOrg(t, f.s, customerKind).CreateUser(&User{ID: uuid.NewString(), Username: "member-0a1b2c3d", Email: "m@outside.example", DisplayName: "M", Role: "user", Status: "active"}); err != nil {
+		t.Errorf("a customer's: %v", err)
+	}
+}
+
 // A staff name somebody was renamed from stays theirs for a while: nobody else gets it, by
 // any capitals, and the answer is the one for a taken name.
 func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
