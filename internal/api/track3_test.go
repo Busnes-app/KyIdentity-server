@@ -416,8 +416,7 @@ func TestStaffResumeRefusesBillingSuspensionAndPreservesBillingRevision(t *testi
 		t.Fatal(code, out)
 	}
 
-	// Also verify a billing-suspended org remains unresumable by staff even after a restore,
-	// while a restore-held org resumes via org_revision without advancing billing_revision.
+	// After a restore staff open a held org via org_revision, without advancing billing_revision.
 	other := ps.create("billing-payment-after-restore", "pay2-holder@example.test")
 	otherID := other["id"].(string)
 	code, otherSusp, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+otherID+"/suspend", "pay2-suspend", `{"revision":2,"reason":"payment"}`)
@@ -434,12 +433,19 @@ func TestStaffResumeRefusesBillingSuspensionAndPreservesBillingRevision(t *testi
 	}
 	generation := read["restore_generation"].(string)
 	heldOrgRev := int64(read["org_revision"].(float64))
-	otherOrgRev := int64(otherSusp["org_revision"].(float64))
 
-	// Payment-suspended org cannot be resumed by staff even with the current restore_generation.
-	res = staffCall(t, ps.srv, "POST", "/api/admin/org/restore-hold", admin, otherID, fmt.Sprintf(`{"org_revision":%d,"restore_generation":%q,"status":"active"}`, otherOrgRev, generation))
-	if res.Code != 409 {
-		t.Fatalf("expected 409 for payment org after restore, got %d: %s", res.Code, res.Body.String())
+	// The page says what can be opened, and an unpaid one can: billing may have been paid since.
+	res = staffCall(t, ps.srv, "GET", "/api/admin/org/limits", admin, otherID, "")
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"can_open":true`) {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	var otherHeld store.PlatformOrg
+	if err := json.Unmarshal(res.Body.Bytes(), &otherHeld); err != nil || otherHeld.StatusReason != "payment" {
+		t.Fatal(otherHeld, err)
+	}
+	res = staffCall(t, ps.srv, "POST", "/api/admin/org/restore-hold", admin, otherID, fmt.Sprintf(`{"org_revision":%d,"restore_generation":%q,"status":"active"}`, otherHeld.OrgRevision, generation))
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"status":"active"`) || strings.Contains(res.Body.String(), "can_open") {
+		t.Fatal(res.Code, res.Body.String())
 	}
 
 	// Stale org_revision is rejected with 409.

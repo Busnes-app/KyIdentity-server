@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -117,10 +118,7 @@ func TestSettleRestore(t *testing.T) {
 	f.refused(open, RestoreSettlement{RestoreGeneration: "older", Status: "active"}, ErrRestoreReconciliation)
 	f.refused(open, RestoreSettlement{OrgRevision: f.read(open).OrgRevision - 1, Status: "active"}, nil)
 	f.refused(open, RestoreSettlement{Status: "deletion_scheduled"}, ErrOrgState)
-	// What the backup already had closed isn't opened by the end of a hold.
-	for _, org := range []string{unpaid, abuse, due} {
-		f.refused(org, RestoreSettlement{Status: "active"}, ErrOrgState)
-	}
+	f.refused(abuse, RestoreSettlement{Status: "active"}, ErrOrgState)
 	f.refused(due, RestoreSettlement{Status: "suspended", StatusReason: "abuse"}, ErrOrgState)
 	for _, r := range []RestoreSettlement{{Status: "suspended"}, {Status: "suspended", StatusReason: "restore_reconciliation"}, {Status: "active", StatusReason: "payment"},
 		{Status: "deletion_scheduled", StatusReason: "payment"}, {Status: "deleted"}, {}} {
@@ -199,6 +197,49 @@ func TestSettleRestore(t *testing.T) {
 	f.refused(open, RestoreSettlement{RestoreGeneration: first, Status: "active"}, ErrRestoreReconciliation)
 	if o = f.read(due); o.RestoreHold != f.generation || o.Status != "deletion_scheduled" {
 		t.Fatalf("%+v", o)
+	}
+}
+
+// Staff open what only the restore closes, and what billing had closed in the backup: billing
+// may have opened it since and doesn't say so twice. Nothing else opens.
+func TestStaffOpenWhatBillingHadClosed(t *testing.T) {
+	t.Parallel()
+	f := newHoldsFixture(t)
+	far := time.Now().Add(60 * 24 * time.Hour).Unix()
+	cases := map[string]bool{
+		``: true, `status='suspended',status_reason='payment'`: true,
+		`status='deletion_scheduled',delete_after=1700000000,hosted_expiry_at=1700000000`:       true,
+		fmt.Sprintf(`status='deletion_scheduled',status_reason='payment',delete_after=%d`, far): true,
+		fmt.Sprintf(`status='deletion_scheduled',status_reason='abuse',delete_after=%d`, far):   false,
+		`status='suspended',status_reason='abuse'`:                                              false,
+		`status='suspended',status_reason='operator'`:                                           false,
+	}
+	orgs := map[string]string{}
+	for set := range cases {
+		orgs[set] = f.org(set)
+	}
+	f.hold(time.Now())
+	for set, opens := range cases {
+		org := orgs[set]
+		facts, err := f.s.Platform().HeldFacts(OrgID{id: org})
+		if err != nil || facts.CanOpen != opens {
+			t.Fatal(set, facts, err)
+		}
+		if !opens {
+			f.refused(org, RestoreSettlement{Status: "active"}, ErrOrgState)
+			continue
+		}
+		o, err := f.settle(org, RestoreSettlement{Status: "active"})
+		if err != nil {
+			t.Fatal(set, err)
+		}
+		f.want(o, "active", "")
+		if o.DeleteAfter != nil || count(t, f.s, `SELECT COUNT(*) FROM orgs WHERE id=? AND hosted_expiry_at IS NOT NULL`, org) != 0 {
+			t.Fatal(set, "still due for deletion")
+		}
+		if n := count(t, f.s, `SELECT COUNT(*) FROM platform_events WHERE org_id=? AND type='org.resumed'`, org); n != 1 {
+			t.Fatal(set, "events", n)
+		}
 	}
 }
 
@@ -362,9 +403,9 @@ func TestLastSignIn(t *testing.T) {
 	t.Parallel()
 	f := newReasonFixture(t)
 	last := func() *time.Time {
-		at, err := f.s.Platform().LastSignIn(OrgID{id: f.org.ID})
+		facts, err := f.s.Platform().HeldFacts(OrgID{id: f.org.ID})
 		f.ok(err)
-		return at
+		return facts.LastSignIn
 	}
 	if at := last(); at != nil {
 		t.Fatal(at)
