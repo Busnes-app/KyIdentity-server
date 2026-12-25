@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -233,4 +234,30 @@ func fixtureKE1(t *testing.T) []byte {
 		t.Fatal("no KE1")
 	}
 	return ke1
+}
+
+// hasPasswordField finds the field a decoder would fill, and only that one, without copying the
+// values it passes.
+func TestHasPasswordField(t *testing.T) { // not parallel: it measures memory
+	for body, want := range map[string]bool{
+		`{"password":"x"}`: true, ` {"a":1, "newPassword" : null}`: true, `{"CURRENTPASSWORD":{}}`: true,
+		`{"a":{"b":[1,{"c":"}"}]},"password":1}`: true, `{"a":"\\","password":1}`: true, `{"a":"\"","password":1}`: true,
+		`{"pa\u017f\u017fword":1}`: true, `{"paſſword":1}`: true,
+		`{"\u0063\u0075\u0072\u0072\u0065\u006e\u0074\u0070\u0061\u0073\u0073\u0077\u006f\u0072\u0064":1}`: true,
+		`{"a":1,"password`: false, `{}`: false, ``: false, `null`: false, `"password"`: false, `["password","password"]`: false,
+		`{"a":"password"}`: false, `{"a":["b","password"]}`: false, `{"a":{"password":1}}`: false, `{"a":"\",\"password\":1"}`: false,
+		`{"passwords":1}`: false, `{} {"password":1}`: false,
+	} {
+		if got := hasPasswordField([]byte(body)); got != want {
+			t.Errorf("%s: %v, want %v", body, got, want)
+		}
+	}
+	large := []byte(`{"sealed":"` + strings.Repeat("a", 1<<20) + `","last":1}`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	hasPasswordField(large)
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 512<<10 {
+		t.Errorf("%d bytes copied", n)
+	}
 }

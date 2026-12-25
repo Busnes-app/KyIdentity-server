@@ -482,3 +482,52 @@ func TestStaffStepUpBoundToSelectedOrg(t *testing.T) {
 		t.Fatalf("platform route with grant: %d %s", rr.Code, rr.Body.String())
 	}
 }
+
+// Two people sign in with one password before there is a second factor. Once the owner sets up an
+// authenticator app, nothing the other opened with the password alone goes on: no new app, no
+// passkey, no phone. The other's session itself stays.
+func TestFirstAuthenticatorAppShutsOutThePasswordAlone(t *testing.T) {
+	t.Parallel()
+	owner, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	second := *owner
+	second.signInAgain(t)
+	const enable, passkey, phone = "/api/user/mfa/totp/enable", "/api/user/passkeys/register/finish", "/api/user/devices/pairing-token"
+	totp := func() map[string]string {
+		secret, _, err := owner.srv.mfaEngine.GenerateTOTPSecret(owner.user.Username, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"secret": secret, "code": testTOTPCode(t, secret)}
+	}
+	bodies := map[string]any{enable: totp(), passkey: map[string]string{"credentialId": "x", "attestationObject": "x", "clientDataJSON": "x"}, phone: map[string]bool{"signOn": false}, "/api/user/passkeys/register/begin": map[string]string{}}
+	grants := map[string]string{}
+	for path := range bodies {
+		grants[path] = second.grant(t, "POST "+path)
+	}
+	if w := second.post(t, phone, bodies[phone], second.grant(t, "POST "+phone)); w.Code != http.StatusOK {
+		t.Fatalf("pairing code: %d %s", w.Code, w.Body.String())
+	}
+
+	if w := owner.post(t, enable, totp(), owner.grant(t, "POST "+enable)); w.Code != http.StatusOK {
+		t.Fatalf("enable: %d %s", w.Code, w.Body.String())
+	}
+	before, err := owner.store.GetMFAMethod(owner.user.ID, "totp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range bodies {
+		if w := second.post(t, path, body, grants[path]); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "step_up_required") {
+			t.Errorf("%s with an earlier grant: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	if after, err := owner.store.GetMFAMethod(owner.user.ID, "totp"); err != nil || after.EncryptedSecret != before.EncryptedSecret {
+		t.Errorf("the authenticator app was replaced: %v", err)
+	}
+	if codes, err := owner.store.ListValidDevicePairingTokens(owner.user.ID); err != nil || len(codes) != 0 {
+		t.Errorf("%d pairing codes left, %v", len(codes), err)
+	}
+	if w := second.post(t, "/api/auth/step-up", map[string]string{"password": second.pass, "operation": "POST " + enable}, ""); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "mfa_required") {
+		t.Errorf("a new step-up with the password alone: %d %s", w.Code, w.Body.String())
+	}
+}
