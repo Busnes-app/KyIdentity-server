@@ -198,7 +198,7 @@ func TestSessionSubjectMatchesTheSingleReads(t *testing.T) {
 	set(`UPDATE users SET status='disabled' WHERE id=?`, u.ID)
 	check("disabled user", "h1", true)
 	set(`UPDATE users SET status='active' WHERE id=?`, u.ID)
-	set(`UPDATE orgs SET status='deletion_scheduled' WHERE id=?`, u.Org().id)
+	set(`UPDATE orgs SET status='deletion_scheduled',delete_after=4102444800 WHERE id=?`, u.Org().id)
 	if err := SetAccountHolderForTest(s, u.Org(), u.ID); err != nil {
 		t.Fatal(err)
 	}
