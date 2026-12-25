@@ -4049,6 +4049,9 @@ func revokeUserAccessTx(tx *sql.Tx, userID string, event logoutEvent, now time.T
 
 // revokeUsersAccessTx is the same for each of users, in as many statements as for one.
 func revokeUsersAccessTx(tx *sql.Tx, users []string, event logoutEvent, now time.Time) error {
+	if len(users) == 0 {
+		return nil
+	}
 	theirs, ids := inListSQL(`user_id`, users)
 	if event.reason() != LogoutOrgNotActive {
 		if err := settleLogoutReasonTx(tx, now, event, theirs, ids); err != nil {

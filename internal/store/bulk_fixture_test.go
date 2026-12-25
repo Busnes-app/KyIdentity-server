@@ -40,6 +40,8 @@ func newBulkFixture(t *testing.T, plain int) *bulkFixture {
 	f.ok(err)
 	f.role = role.ID
 	f.ok(f.o.SetAppRoleAssignment(f.app, f.role, "groups", "team", true, nil))
+	mustExec(t, f.s, `INSERT INTO applications(id,name,url,icon_name,enabled,created_at) VALUES('proxied','Proxied','https://proxied.test/','favicon',TRUE,?)`, time.Now().UTC())
+	mustExec(t, f.s, `INSERT INTO proxy_apps(application_id,host,secret_hash,login_header,session_seconds,created_at) VALUES('proxied','proxied.test','hash','X-Ky-User',43200,1)`)
 	kinds := slices.Clone(bulkKinds)
 	for i := range plain {
 		kinds = append(kinds, fmt.Sprint("plain ", i))
@@ -117,6 +119,12 @@ func (f *bulkFixture) seedGrants(user, n string) {
 	mustExec(f.t, f.s, `INSERT INTO mfa_tokens(id,user_id,token_hash,expires_at) VALUES(?,?,?,?)`, "mt-"+n, user, "mth-"+n, soon)
 	mustExec(f.t, f.s, `INSERT INTO webauthn_challenges(id,user_id,challenge,purpose,expires_at,created_at) VALUES(?,?,?,'login',?,?)`, "wc-"+n, user, "chal-"+n, soon, now)
 	mustExec(f.t, f.s, `INSERT INTO step_up_tokens(id,user_id,session_id,token_hash,operation,expires_at,created_at) VALUES(?,?,?,?,'GET /x',?,?)`, "sut-"+n, user, session, "suth-"+n, soon, now)
+	mustExec(f.t, f.s, `INSERT INTO step_up_challenges(token_hash,user_id,session_id,operation,method,proof,primary_authenticated_at,expires_at) VALUES(?,?,?,'GET /x','password','p',?,?)`, "suc-"+n, user, session, now, soon)
+	mustExec(f.t, f.s, `INSERT INTO forward_codes(hash,application_id,host,session_id,user_id,nonce_hash,path,expires_at) VALUES(?,'proxied','proxied.test',?,?,'nonce','/',?)`, "fc-"+n, session, user, soon.Unix())
+	mustExec(f.t, f.s, `INSERT INTO forward_sessions(hash,application_id,host,user_id,session_id,created_at,expires_at) VALUES(?,'proxied','proxied.test',?,'purged',1,?)`, "fs-"+n, user, soon.Unix())
+	for _, notice := range []bool{false, true} { // a notice of what happened is still sent
+		mustExec(f.t, f.s, `INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at) VALUES(?,'email',?,'dest',?,'sealed',?,0)`, fmt.Sprint("ro-", notice, n), user, notice, soon.Unix())
+	}
 	mustExec(f.t, f.s, `INSERT INTO account_tokens(id,user_id,kind,token_hash,delivery,recipient,expires_at,created_at) VALUES(?,?,'reset',?,'email',(SELECT email FROM users WHERE id=?),?,?)`, "at-"+n, user, "ath-"+n, user, soon, now)
 	mustExec(f.t, f.s, `INSERT INTO device_pairing_tokens(id,user_id,token_hash,pin_hash,expires_at) VALUES(?,?,?,'pin',?)`, "dpt-"+n, user, "dpth-"+n, soon)
 	mustExec(f.t, f.s, `INSERT INTO recovery_proofs(id,org_id,user_id,purpose,kind,proof,expires_at,created_at) VALUES(?,?,?,'reset','email',?,?,?)`, "rp-"+n, f.org.ID, user, "proof-"+n, soon.Unix(), now.Unix())
@@ -135,7 +143,7 @@ func (f *bulkFixture) workstation(user, n string) {
 // bulkTables are the tables that ending access, provisioning or a deletion writes.
 var bulkTables = []string{"account_sync_events", "sync_resource_state", "sync_delivery_attempts", "scim_user_links", "logout_deliveries", "app_session_links",
 	"oidc_client_sessions", "sessions", "issued_tokens", "authorization_codes", "authorization_interactions", "device_codes", "device_pairing_tokens",
-	"step_up_tokens", "mfa_tokens", "webauthn_challenges", "account_tokens", "recovery_proofs", "erased_subjects", "users", "group_memberships",
+	"step_up_tokens", "step_up_challenges", "forward_codes", "forward_sessions", "recovery_outbox", "mfa_tokens", "webauthn_challenges", "account_tokens", "recovery_proofs", "erased_subjects", "users", "group_memberships",
 	"app_role_user_assignments", "audit_events", "platform_events"}
 
 var (
