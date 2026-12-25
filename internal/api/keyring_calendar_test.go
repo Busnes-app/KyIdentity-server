@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -212,6 +213,21 @@ func TestHostedCalendarHandoffAdmission(t *testing.T) {
 					t.Fatalf("fixture rows: %d, %v", n, err)
 				}
 			}
+			// What an ordinary sign-in's ID token says about the key.
+			var ordinary any
+			if tc.state == "export-only" {
+				earlier := p.do("GET", authorize, nil)
+				w := p.do("POST", "/api/user/keyring/handoff/"+location(earlier.Header().Get("Location")).Query().Get("interaction")+"/complete", nil, device)
+				var done struct{ Code string }
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &done) != nil || done.Code == "" {
+					t.Fatal("expected an ordinary member code")
+				}
+				tokens, err := p.f.srv.oauthEngine.ExchangeAuthorizationCode(done.Code, tc.client, calendarTestSecret, callback, verifier)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ordinary = idTokenClaims(t, tokens.IDToken)["keyring_handoff"]
+			}
 			// Hold a completed member code across the staff transition as well.
 			var outstanding string
 			var candidate *store.AuthorizationCode
@@ -304,8 +320,11 @@ func TestHostedCalendarHandoffAdmission(t *testing.T) {
 			}
 			claims := idTokenClaims(t, tokens.IDToken)
 			handoff, _ := claims["keyring_handoff"].(map[string]any)
-			if claims["export_only"] != true || handoff["delivered"] != true {
-				t.Fatal("export sign-in did not deliver the existing key")
+			if claims["export_only"] != true || handoff["delivered"] != true || handoff["keyring_version"] != p.ring || handoff["key_version"] != float64(1) || handoff["org_id"] != org.String() {
+				t.Fatalf("export sign-in did not deliver the existing key: %v", handoff)
+			}
+			if !reflect.DeepEqual(ordinary, claims["keyring_handoff"]) {
+				t.Errorf("an export sign-in's keyring_handoff is %v, an ordinary one's %v", claims["keyring_handoff"], ordinary)
 			}
 		})
 	}

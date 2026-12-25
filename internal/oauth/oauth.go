@@ -23,6 +23,12 @@ import (
 // /oauth/userinfo, which consults the revocation list on every request.
 const AccessTokenTTL = 15 * time.Minute
 
+// longExportClient is the app whose export needs KyIdentity for as long as it runs: KyDrive
+// reads the seen-heads record whenever it opens a workspace. An export-only session gets no
+// refresh token, so this app's access token lives as long as the session, an hour at most.
+// It opens reads only (ReadingAccessToken), and every one rechecks the session and the org.
+const longExportClient = "kydrive"
+
 // AuthorizationCodeTTL bounds the window between the authorize redirect and the exchange.
 const AuthorizationCodeTTL = 60 * time.Second
 
@@ -365,6 +371,7 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 		CodeChallengeMethod:    method,
 		Nonce:                  nonce,
 		Keyring:                keyring,
+		ExportOnly:             exportOnly,
 		ExpiresAt:              time.Now().UTC().Add(AuthorizationCodeTTL),
 	}
 	if requirements.MaxAge != nil {
@@ -479,6 +486,37 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 
 	now := time.Now().UTC()
 	exp := now.Add(AccessTokenTTL)
+	exportOnly, err := e.exportOnly(authCode.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	policy, _, err := e.store.ClientAuthenticationPolicyBinding(clientID)
+	if err != nil {
+		return nil, err
+	}
+	if exportOnly {
+		// No token outlives the export; KyDrive's lasts as long as it does.
+		end, err := e.store.ExportOnlySessionEnd(authCode.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if clientID == longExportClient && end.After(exp) {
+			// A sign-in the app or this request wants renewed sooner keeps its shorter end,
+			// but no less than an ordinary token's life.
+			long := end
+			for _, at := range []*time.Time{authCode.AuthenticationExpiresAt, policy.Deadline(authCode.AuthenticationEvidence)} {
+				if at != nil && at.Before(long) {
+					long = *at
+				}
+			}
+			if long.After(exp) {
+				exp = long
+			}
+		}
+		if end.Before(exp) {
+			exp = end
+		}
+	}
 	// A token never outlives the access it carries: the union's end or the account's.
 	if end, err := e.store.AccessEndsAt(user.ID, clientID); err != nil {
 		return nil, err
@@ -486,15 +524,7 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 		exp = *end
 	}
 	accessJTI := uuid.New().String()
-	policy, _, err := e.store.ClientAuthenticationPolicyBinding(clientID)
-	if err != nil {
-		return nil, err
-	}
 	ws, err := e.store.GetWorkstationApp(clientID)
-	if err != nil {
-		return nil, err
-	}
-	exportOnly, err := e.exportOnly(authCode.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -533,7 +563,7 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 	if err := e.store.RecordIssuedTokenWithRefresh(issued, family, refreshHash); err != nil {
 		return nil, fmt.Errorf("failed to record issued token: %w", err)
 	}
-	resp, err := e.tokenResponse(user, clientID, authCode.SessionID, authCode.Scope, authCode.AuthenticationEvidence, authCode.Nonce, accessJTI, exp, now, e.keyringClaim(user, authCode.Keyring))
+	resp, err := e.tokenResponseWith(nil, &exportOnly, user, clientID, authCode.SessionID, authCode.Scope, authCode.AuthenticationEvidence, authCode.Nonce, accessJTI, exp, now, e.keyringClaim(user, authCode.Keyring))
 	if err != nil {
 		return nil, err
 	}
@@ -779,7 +809,7 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 		// because presenting the spent token again would be reuse and end the family.
 		return nil, userID, serverFault(err)
 	}
-	resp, err := e.tokenResponseWith(family, family.User, clientID, family.SessionID, granted, family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
+	resp, err := e.tokenResponseWith(family, nil, family.User, clientID, family.SessionID, granted, family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
 	if err != nil {
 		return nil, userID, err
 	}
@@ -790,12 +820,13 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 // tokenResponse signs an access token already registered under accessJTI and, for the
 // openid scope, an ID token describing the login that established sessionID.
 func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
-	return e.tokenResponseWith(nil, user, clientID, sessionID, scope, evidence, nonce, accessJTI, exp, now, keyring)
+	return e.tokenResponseWith(nil, nil, user, clientID, sessionID, scope, evidence, nonce, accessJTI, exp, now, keyring)
 }
 
 // tokenResponseWith is tokenResponse with the app's claims and the sid as the refresh rotation
-// read them; nil reads them now.
-func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
+// read them; nil reads them now. export is what the grant found about its session, so a resume
+// in between never leaves a token with an export's scope unmarked; nil reads it now.
+func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, export *bool, user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
 	access := map[string]any{
 		"iss":       e.issuerURL,
 		"sub":       user.ID,
@@ -807,8 +838,11 @@ func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, user *store.Use
 		"token_use": "access_token",
 	}
 	e.addOrg(access, user.Org().String())
-	exportOnly, err := e.exportOnly(sessionID)
-	if err != nil {
+	var exportOnly bool
+	var err error
+	if export != nil {
+		exportOnly = *export
+	} else if exportOnly, err = e.exportOnly(sessionID); err != nil {
 		return nil, err
 	}
 	if exportOnly {
@@ -842,7 +876,7 @@ func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, user *store.Use
 		claims["sid"] = sid
 		claims["iss"] = e.issuerURL
 		claims["aud"] = clientID
-		claims["exp"] = exp.Unix()
+		claims["exp"] = min(exp.Unix(), now.Add(AccessTokenTTL).Unix())
 		claims["iat"] = now.Unix()
 		claims["jti"] = uuid.New().String()
 		claims["token_use"] = "id_token"
@@ -923,15 +957,25 @@ func (e *Engine) verifyAccessToken(tokenString string) (map[string]any, error) {
 // registered token, exact audience, user and session together with current app access;
 // the platform API's member writes check the holder's the same way (CheckHolderToken).
 func (e *Engine) KeyringAccessToken(raw string) (sub, client, jti, org string, valid bool) {
-	claims, err := e.keyManager.VerifyJWT(raw, e.issuerURL, "access_token")
-	if err != nil || claims["export_only"] == true {
+	sub, client, jti, org, exportOnly, valid := e.ReadingAccessToken(raw)
+	if exportOnly {
 		return "", "", "", "", false
+	}
+	return sub, client, jti, org, valid
+}
+
+// ReadingAccessToken is KeyringAccessToken for a route that also serves an export-only
+// token: the caller must answer one with reads only.
+func (e *Engine) ReadingAccessToken(raw string) (sub, client, jti, org string, exportOnly, valid bool) {
+	claims, err := e.keyManager.VerifyJWT(raw, e.issuerURL, "access_token")
+	if err != nil {
+		return "", "", "", "", false, false
 	}
 	sub, _ = claims["sub"].(string)
 	client, _ = claims["aud"].(string)
 	jti, _ = claims["jti"].(string)
 	org, _ = claims["org_id"].(string)
-	return sub, client, jti, org, sub != "" && client != "" && jti != "" && (!e.multiTenant || org != "")
+	return sub, client, jti, org, claims["export_only"] == true, sub != "" && client != "" && jti != "" && (!e.multiTenant || org != "")
 }
 
 // ExpiredAccessTokenClient is the audience of a validly signed access token of this issuer whose

@@ -141,7 +141,10 @@ var keyringAccountFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
  AND o.kind IN ('default','customer') AND ` + sessionAuthoritySQL("s")
 
 const keyringBinding = ` AND u.org_id=? AND u.id=? AND s.expires_at>?`
-const activeKeyringSession = ` AND o.status='active' AND NOT s.export_only`
+
+// A session that began as export-only counts as an ordinary one while its org is active
+// (exportOnlyNowSQL).
+const activeKeyringSession = ` AND o.status='active'`
 
 // Bearer and account-holder tokens remain restricted to ordinary users.
 var keyringPrincipalSQL = keyringAccountFrom + ` AND u.role='user'` + keyringBinding + activeKeyringSession
@@ -161,7 +164,11 @@ var browserKeyringReader = browserKeyringFrom + keyringBinding + readingKeyringS
 
 // readingKeyringSession also admits a member's export-only session: it reads keys that
 // exist and writes nothing. A dedicated Calendar admin never has one (calendarAdminSQL).
-var readingKeyringSession = ` AND (o.status='active' AND NOT s.export_only OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
+var readingKeyringSession = ` AND (o.status='active' OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
+
+// exportPrincipalSQL is keyringPrincipalSQL that also admits an export-only session, for a
+// bearer route that only reads.
+var exportPrincipalSQL = keyringAccountFrom + ` AND u.role='user'` + keyringBinding + readingKeyringSession
 
 // Only Calendar's key is open to its dedicated admins (browserKeyringFrom).
 func keyringAppScope(client string) string {

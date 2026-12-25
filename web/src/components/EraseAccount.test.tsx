@@ -1,8 +1,9 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ExportLinks, confirmsAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
+import { ExportLinks, ExportOnly, confirmsAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
 import { parseEnrollmentStatus } from '../parsers';
+import type { EnrollmentStatus } from '../types';
 
 describe('Delete everything', () => {
   it('parses the options answer and refuses anything else', () => {
@@ -35,6 +36,29 @@ describe('Delete everything', () => {
     expect(parseEnrollmentStatus(base)).toEqual(base);
     expect(parseEnrollmentStatus({ ...base, exportOnly: true })).toEqual({ ...base, exportOnly: true });
     expect(parseEnrollmentStatus({ ...base, exportOnly: 'yes' })).toEqual(base);
+    expect(parseEnrollmentStatus({ ...base, exportOnly: true, paymentPaused: true })).toEqual({ ...base, exportOnly: true, paymentPaused: true });
+    expect(parseEnrollmentStatus({ ...base, paymentPaused: 1, accountHolder: 1 })).toEqual(base);
+    expect(parseEnrollmentStatus({ ...base, accountHolder: true, exportUntil: 4102444800 })).toEqual({ ...base, accountHolder: true, exportUntil: 4102444800 });
+  });
+
+  it('says on the export page whether a payment is open or the organisation goes', () => {
+    const page = (more: Partial<EnrollmentStatus>) => renderToStaticMarkup(createElement(ExportOnly, { onLogout: () => {},
+      enrollment: { required: false, allowedMethods: ['totp'], deadline: 0, enrolled: false, restricted: false, exportOnly: true, ...more } }));
+    // Only the account holder can settle a payment.
+    const holder = page({ paymentPaused: true, accountHolder: true });
+    expect(holder).toContain('Your plan is paused because of an open payment. You can export your data or settle the payment.');
+    const member = page({ paymentPaused: true });
+    expect(member).toContain('Ask the person who manages your plan');
+    expect(member).not.toContain('settle');
+    const deleted = page({ exportUntil: 4102444800 });
+    expect(deleted).toContain(`You can export your data until ${new Date(4102444800_000).toLocaleString()}.`);
+    expect(deleted).toContain('Checking organisation export');
+    expect(deleted).not.toContain('payment');
+    for (const paused of [holder, member]) {
+      expect(paused).not.toContain('being deleted');
+      expect(paused).not.toContain('organisation export');
+    }
+    for (const text of [holder, member, deleted, page({})]) expect(text).toContain('This sign-in lasts one hour. After that, sign in again.');
   });
 
   it('never shows a failed or loading app list as nothing to export', () => {

@@ -3,7 +3,7 @@ import { Trash2 } from 'lucide-react';
 import { ApiError, apiJson, apiRequest, errorMessage, isRecord, isStepUpRequired } from '../api';
 import { cancelStepUp } from '../stepUp';
 import { parseLauncher } from '../parsers';
-import { Application } from '../types';
+import { Application, EnrollmentStatus } from '../types';
 import { Modal } from './Modal';
 import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
@@ -191,20 +191,34 @@ export const EraseAccount: React.FC = () => {
 };
 
 /**
- * The export-only session (an organisation being deleted): each app to export from, and
- * sign out. The server refuses everything else for this session.
+ * What an export-only sign-in is told: on the sign-in page before it goes on to an app,
+ * and on its own page. Only the account holder can settle a payment. A paused plan has no
+ * last day: the server learns one when the deletion is scheduled.
  */
-export const ExportOnly: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
+export function exportNotice({ paymentPaused, accountHolder, exportUntil }: Pick<EnrollmentStatus, 'paymentPaused' | 'accountHolder' | 'exportUntil'>): string {
+  const why = paymentPaused
+    ? `Your plan is paused because of an open payment. ${accountHolder ? 'You can export your data or settle the payment.' : 'You can export your data. Ask the person who manages your plan about the payment.'}`
+    : exportUntil
+      ? `Your organisation is being deleted. You can export your data until ${new Date(exportUntil * 1000).toLocaleString()}.`
+      : 'Your organisation is being deleted. Until then you can export your data.';
+  return `${why} This sign-in lasts one hour. After that, sign in again.`;
+}
+
+/**
+ * The export-only session (an organisation being deleted, or its plan paused for an open
+ * payment): each app to export from, and sign out. The server refuses everything else for this session.
+ */
+export const ExportOnly: React.FC<{ enrollment: EnrollmentStatus; onLogout: () => void }> = ({ enrollment, onLogout }) => {
   const [apps, retry] = useExportApps(true);
   return (
     <>
-      <PageHead title="Your organisation is being deleted" lede="Export your own data from each app below before your organisation and its data are deleted." />
+      <PageHead title={enrollment.paymentPaused ? 'Your plan is paused' : 'Your organisation is being deleted'} lede={exportNotice(enrollment)} />
       <div className="settings-page security-page"><div className="settings-section">
         <div className="section-header">
           <div className="section-title-wrap"><h2>Export your data</h2></div>
           <button className="secondary-btn sm" onClick={onLogout}><span>Sign out</span></button>
         </div>
-        <HolderOrgExport />
+        {!enrollment.paymentPaused && <HolderOrgExport />}
         <ExportLinks apps={apps} retry={retry} />
       </div></div>
     </>

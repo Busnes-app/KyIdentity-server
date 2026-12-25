@@ -14,7 +14,7 @@ type OrgExportStatus struct {
 
 func (o *OrgStore) OrgExportStatus(userID string) (OrgExportStatus, error) {
 	var s OrgExportStatus
-	err := o.s.db.QueryRow(`SELECT o.delete_after FROM orgs o WHERE o.id=? AND o.account_holder_user_id=? AND o.status='deletion_scheduled' AND o.delete_after>unixepoch() AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id)`, o.org, userID).Scan(&s.DeleteAfter)
+	err := o.s.db.QueryRow(`SELECT o.delete_after FROM orgs o WHERE o.id=? AND o.account_holder_user_id=? AND o.status='deletion_scheduled' AND `+orgExportSQL("o")+` AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id)`, o.org, userID).Scan(&s.DeleteAfter)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -65,7 +65,7 @@ func (o *OrgStore) exportOrg(ctx context.Context, userID string, staff bool, aud
 	}
 	defer tx.Rollback()
 	var allowed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM orgs o WHERE o.id=? AND o.kind='customer' AND o.status<>'deleted' AND (? OR (o.status='deletion_scheduled' AND o.delete_after>unixepoch() AND o.account_holder_user_id=? AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id))))`, o.org, staff, userID).Scan(&allowed); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM orgs o WHERE o.id=? AND o.kind='customer' AND o.status<>'deleted' AND (? OR (o.status='deletion_scheduled' AND `+orgExportSQL("o")+` AND o.account_holder_user_id=? AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id))))`, o.org, staff, userID).Scan(&allowed); err != nil {
 		return nil, err
 	}
 	if !allowed {

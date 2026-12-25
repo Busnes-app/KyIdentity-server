@@ -844,6 +844,9 @@ func (e *Engine) reconcileTick(ctx context.Context) {
 		if _, err := e.store.Platform().FinishDueErasures(); err != nil && ctx.Err() == nil {
 			log.Printf("erasure follow-up failed: %v", err)
 		}
+		if _, err := e.store.Platform().EndDueExports(); err != nil && ctx.Err() == nil {
+			log.Printf("export follow-up failed: %v", err)
+		}
 	}
 	if err := e.store.ScheduleReconcileJobs(time.Now().UTC()); err != nil && ctx.Err() == nil {
 		log.Printf("reconciliation scheduling failed: %v", err)

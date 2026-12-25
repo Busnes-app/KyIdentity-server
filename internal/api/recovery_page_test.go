@@ -105,17 +105,22 @@ func TestRecoveryStartMailsAnInvitedMember(t *testing.T) {
 	refused("a text", "member@example.test", "sms", "+1 202 555 0143")
 	refused("never activated", "waiting@example.test", "email", "waiting@example.test")
 	refused("nobody", "nobody@example.test", "email", "nobody@example.test")
-	exec(`UPDATE orgs SET status='suspended',status_reason='payment' WHERE id=?`, org)
-	refused("a suspended organisation", "member@example.test", "email", "member@example.test")
+	exec(`UPDATE orgs SET status='suspended',status_reason='abuse' WHERE id=?`, org)
+	refused("an organisation blocked for abuse", "member@example.test", "email", "member@example.test")
 	exec(`UPDATE orgs SET status='active',status_reason='' WHERE id=?`, org)
 	exec(`UPDATE users SET email_verified_at=NULL WHERE email='member@example.test'`)
 	refused("an unproved address", "member@example.test", "email", "member@example.test")
 	exec(`UPDATE users SET email_verified_at=? WHERE email='member@example.test'`, time.Now().UTC())
 
-	// Three messages a day, like every other contact.
+	// Three messages a day, like every other contact. A plan that ended for non-payment is one
+	// more reason to sign in, for the export.
 	for want := 2; want <= 4; want++ {
+		if want == 2 {
+			exec(`UPDATE orgs SET status='suspended',status_reason='payment' WHERE id=?`, org)
+		}
 		cooldown(t, ps)
 		member()
+		exec(`UPDATE orgs SET status='active',status_reason='' WHERE id=?`, org)
 		if got := min(want, 3); mails() != got {
 			t.Fatalf("request %d: %d messages, want %d", want, mails(), got)
 		}

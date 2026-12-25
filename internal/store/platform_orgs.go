@@ -684,6 +684,8 @@ func endOrgAccessTx(tx *sql.Tx, org string, now time.Time) error {
 }
 
 // SuspendOrg suspends an active or suspended org (payment or abuse) and ends every grant.
+// A payment suspension opens the export-only sign-in, so it never replaces another reason.
+// An org that waits for its deletion can still be closed for abuse: its status and date stay.
 func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, reason string, revision int64) (*PlatformOrg, error) {
 	if reason != "payment" && reason != "abuse" {
 		return nil, InputError("reason must be payment or abuse")
@@ -692,10 +694,16 @@ func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, 
 	if err != nil {
 		return nil, err
 	}
-	if o.Status != "active" && o.Status != "suspended" {
+	status, deleteAfter := "suspended", (*int64)(nil)
+	switch {
+	case o.Status == "deletion_scheduled" && reason == "abuse":
+		status, deleteAfter = o.Status, o.DeleteAfter
+	case o.Status != "active" && o.Status != "suspended":
 		return nil, ErrOrgState
+	case reason == "payment" && o.StatusReason != "":
+		reason = o.StatusReason
 	}
-	return p.setOrgStatusTx(tx, now, c, o, "suspended", reason, nil, "org.suspended", revision)
+	return p.setOrgStatusTx(tx, now, c, o, status, reason, deleteAfter, "org.suspended", revision)
 }
 
 // ResumeOrg makes a suspended org, or one scheduled for deletion before delete_after,
@@ -719,8 +727,8 @@ func (p *PlatformStore) ResumeOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 	return p.setOrgStatusTx(tx, now, c, o, "active", "", nil, "org.resumed", revision)
 }
 
-// ScheduleDeletion suspends the org and sets delete_after grace days on. The account
-// holder keeps an export-only sign-in until then.
+// ScheduleDeletion suspends the org and sets delete_after grace days on. Its members keep
+// an export-only sign-in until then, unless it was suspended for abuse (orgExportSQL).
 func (p *PlatformStore) ScheduleDeletion(tx *sql.Tx, now time.Time, c PlatformCaller, id string, graceDays int, revision int64) (*PlatformOrg, error) {
 	if graceDays < 7 || graceDays > 90 {
 		return nil, InputError("grace_days must be 7 to 90")
@@ -737,14 +745,17 @@ func (p *PlatformStore) ScheduleDeletion(tx *sql.Tx, now time.Time, c PlatformCa
 }
 
 func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCaller, o *PlatformOrg, status, reason string, deleteAfter *int64, event string, revision int64) (*PlatformOrg, error) {
-	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,hosted_expiry_at=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
-		status, reason, deleteAfter, now, o.ID); err != nil {
+	// Only opening it, which names the present restore (ResumeOrg), ends a restore's hold.
+	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,hosted_expiry_at=NULL,restore_hold=CASE WHEN ?='active' THEN '' ELSE restore_hold END,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
+		status, reason, deleteAfter, status, now, o.ID); err != nil {
 		return nil, erasureError(err)
 	}
 	if status != "active" {
 		if err := endOrgAccessTx(tx, o.ID, now); err != nil {
 			return nil, err
 		}
+	} else if err := endExportCodesTx(tx, o.ID); err != nil {
+		return nil, err
 	}
 	if err := queuePlatformEventTx(tx, o.ID, event, "", "", now); err != nil {
 		return nil, err
@@ -850,7 +861,7 @@ func (p *PlatformStore) ResumeOrgForStaff(org OrgID, expectedRevision int64, aud
 		return nil, &StaleRevisionError{Current: o.OrgRevision}
 	}
 	c := PlatformCaller{TokenID: audit.ActorID, IP: audit.IPAddress, UserAgent: audit.UserAgent, ActorUsername: audit.ActorUsername}
-	if _, err := tx.Exec(`UPDATE orgs SET status='active',status_reason='',delete_after=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, o.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE orgs SET status='active',status_reason='',restore_hold='',delete_after=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, o.ID); err != nil {
 		return nil, erasureError(err)
 	}
 	if err := queuePlatformEventTx(tx, o.ID, "org.resumed", "", "", now); err != nil {

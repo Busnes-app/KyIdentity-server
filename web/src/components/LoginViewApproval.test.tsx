@@ -1,7 +1,7 @@
 import { isValidElement } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
 
 const hooks = await vi.hoisted(async () => (await import('../hookHarness')).hookHarness());
@@ -40,6 +40,7 @@ function find(node: ReactNode, match: (el: Element) => boolean): Element | undef
 }
 
 let tree: ReactNode;
+let search = '';
 const onLoginSuccess = vi.fn();
 const html = () => renderToStaticMarkup(tree);
 const settle = () => vi.advanceTimersByTimeAsync(0);
@@ -69,7 +70,7 @@ describe('the sign-in page after a phone approval that could not finish', () => 
 
   beforeEach(async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('window', { location: { search: '', href: '/' } });
+    vi.stubGlobal('window', { location: { search, href: '/' } });
     hooks.reset();
     onLoginSuccess.mockReset();
     requests = [{ digits: '42', challengeId: 'c1', mfaToken: 't1' }, { digits: '77', challengeId: 'c2', mfaToken: 't2' }];
@@ -126,6 +127,32 @@ describe('the sign-in page after a phone approval that could not finish', () => 
     expect(html()).toContain('role="alert"');
     expect(html()).not.toContain('no longer counts');
     expect(html()).not.toContain('id="password"');
+  });
+
+  describe('on the way to an app', () => {
+    beforeAll(() => { search = '?return_to=' + encodeURIComponent('/oauth/authorize?client_id=kypost'); });
+    afterAll(() => { search = ''; });
+
+    it.each([
+      [{ paymentPaused: true, accountHolder: true }, 'You can export your data or settle the payment.'],
+      [{ paymentPaused: true }, 'Ask the person who manages your plan about the payment.'],
+      [{ exportUntil: 4102444800 }, `You can export your data until ${new Date(4102444800_000).toLocaleString()}.`],
+    ])('tells an export-only sign-in why before it goes on (%o)', async (why, text) => {
+      finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { exportOnly: true, ...why } } });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(html()).toContain(text);
+      expect(html()).toContain('This sign-in lasts one hour.');
+      expect(window.location.href).toBe('/');
+      (find(tree, el => el.type === 'button' && el.props.children === 'Continue')!.props.onClick as () => void)();
+      expect(window.location.href).toBe('/oauth/authorize?client_id=kypost');
+      expect(onLoginSuccess).not.toHaveBeenCalled();
+    });
+
+    it('goes straight on for an ordinary sign-in', async () => {
+      finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { restricted: false } } });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(window.location.href).toBe('/oauth/authorize?client_id=kypost');
+    });
   });
 });
 

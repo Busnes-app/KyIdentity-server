@@ -296,6 +296,7 @@ type AuthorizationCode struct {
 	AuthenticationAppID          string       `json:"-"`
 	AuthenticationPolicyRevision int          `json:"-"`
 	RoleRevision                 int          `json:"-"`
+	ExportOnly                   bool         `json:"-"` // Its scope was cut for an export: refused once the session is an ordinary one.
 	InteractionHash              string       `json:"-"`
 	Keyring                      KeyringClaim `json:"-"`
 	AuthenticationExpiresAt      *time.Time   `json:"-"`

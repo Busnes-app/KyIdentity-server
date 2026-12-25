@@ -30,6 +30,7 @@ function parseLegacyStep(value: unknown) {
   if (isRecord(value) && value.codeRequired === true && typeof value.upgrade === 'string') return { codeRequired: true as const, upgrade: value.upgrade };
   return { codeRequired: false as const, step: parseAuthStep(value) };
 }
+import { exportNotice as exportText } from './EraseAccount';
 import { PoWCheck, heldButton } from './PoWCheck';
 import { names, profile, suite } from '../brand';
 import { ForgotPassword } from './ForgotPassword';
@@ -77,6 +78,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [authorizationRestarted, setAuthorizationRestarted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // An export-only sign-in is told why before it goes on to the app.
+  const [exportNotice, setExportNotice] = useState<{ text: string; user: User } | null>(null);
   const [hosted, setHosted] = useState(false);
   // Some account on this server signs in with a passkey alone.
   const [hostedPasskey, setHostedPasskey] = useState(false);
@@ -240,6 +243,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       setAuthorizationRestarted(true);
       return;
     }
+    if (user.enrollment?.exportOnly && toApp) setExportNotice({ text: exportText(user.enrollment), user });
+    else goOn(user);
+  };
+
+  const toApp = Boolean(interaction || returnTo);
+  const goOn = (user: User) => {
     if (interaction) {
       window.location.href = '/oauth/authorize?interaction=' + encodeURIComponent(interaction);
     } else if (returnTo) {
@@ -426,6 +435,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     </AuthFrame>
   );
 
+  if (exportNotice) return (
+    <AuthFrame>
+      <h2>You can export your data</h2>
+      <p role="status" className="ky-auth-note">{exportNotice.text}</p>
+      <button type="button" className="ky-auth-submit" onClick={() => goOn(exportNotice.user)}>Continue</button>
+    </AuthFrame>
+  );
   // The recovery routes exist exactly where the hosted passkey routes do.
   if (forgot && hosted) return <ForgotPassword address={username} onBack={() => { setForgot(false); setError(null); }} />;
 
