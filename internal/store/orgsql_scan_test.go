@@ -169,6 +169,8 @@ var orgSQLAllowlist = map[string]string{
 	"retireFoldedRecipients":                  "migration: under the install-wide migration lease, expires old emailed links and removes mismatched allocation proof across every org; never grants proof",
 	"migrateEmailVerificationSourcePostgres":  "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 	"migrateSuiteEmailVerificationPostgres":   "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
+	"migrateDeletedAccounts":                  "migration: installs an AFTER DELETE trigger for every org; it records only the triggering OLD row, with its org",
+	"migrateDeletedAccountsPostgres":          "migration: installs an AFTER DELETE trigger for every org; it records only the triggering OLD row, with its org",
 
 	"appSessionLinksTableSQL":        "migration: the kept app session links of every org, keyed by their user",
 	"keepAppSessionLinkSQL":          "trigger: keeps only the deleted row's own link, in any org",
@@ -250,6 +252,7 @@ var orgSQLAllowlist = map[string]string{
 	"mailboxUsersSQL":                               "an address is unique across orgs (D5): another org's account can have its mailbox",
 	"PlatformStore.AddMember":                       "an email is unique across orgs (D5): the lookup finds it anywhere, so another org's is email_in_use",
 	"Store.DeleteExpiredAccountTokens":              "platform: retention over every org; the holder_invite_expired event names each org",
+	"PlatformStore.CheckPurge":                      "a listed person with an account in any org stops the erasure: the lookup is a question about every org",
 	"PlatformStore.CountAdmins":                     "platform: the first-start bootstrap counts every org's administrators; only the default or staff org has any (D8)",
 	"Store.ADGroupMembers":                          "platform: the AD connector (ad_connectors is platform) and its agent, over every org",
 	"Store.ADPasswordBehind":                        "platform: the AD connector (ad_connectors is platform) and its agent, over every org",
