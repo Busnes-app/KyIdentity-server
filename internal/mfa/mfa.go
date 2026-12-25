@@ -153,14 +153,14 @@ func (e *Engine) SaveUserTOTP(userID, secretBase32 string, audit *store.AuditEve
 	return e.store.SetMFAMethod(method, audit)
 }
 
-// EnrollUserTOTP saves the authenticator app the owner of keepSessionID set up. Replacing one
-// ends the owner's other sessions (OrgStore.EnrollTOTP).
-func (e *Engine) EnrollUserTOTP(org store.OrgID, userID, secretBase32, keepSessionID string, audit *store.AuditEvent) error {
+// EnrollUserTOTP saves the authenticator app the owner of keepSessionID set up with the spent
+// step-up grant of that hash, and ends what OrgStore.EnrollTOTP says.
+func (e *Engine) EnrollUserTOTP(org store.OrgID, userID, secretBase32, keepSessionID, grantHash string, audit *store.AuditEvent) error {
 	method, err := e.totpMethod(userID, secretBase32)
 	if err != nil {
 		return err
 	}
-	return e.store.Org(org).EnrollTOTP(method, keepSessionID, audit)
+	return e.store.Org(org).EnrollTOTP(method, keepSessionID, grantHash, audit)
 }
 
 func (e *Engine) totpMethod(userID, secretBase32 string) (*store.MFAMethod, error) {

@@ -354,6 +354,25 @@ describe('KeyringHandoff on hosted', () => {
     expect(server.completed).toEqual([{ delivered: true }]);
   });
 
+  it('a browser that is no longer trusted at the second try is confirmed', async () => {
+    const { kit } = await otherBrowsersKeyring();
+    await open();
+    await type('handoff-recovery', kit);
+    await submit('handoff-recovery');
+    mocks.requestGrant.mockClear();
+
+    server.fail = { '/complete': 503 };
+    await open();
+    expect(asked()).toEqual([]);
+    server.wrappers = server.wrappers.filter(w => w.kind !== 'device');
+    await press('Try again');
+    await trust(false);
+    await type('handoff-recovery', kit);
+    await submit('handoff-recovery');
+    expect(asked()).toEqual([complete]);
+    expect(server.completed.at(-1)).toEqual({ delivered: true });
+  });
+
   it('an approval from another browser is confirmed before it is used up', async () => {
     const { root } = await otherBrowsersKeyring();
     let used = 0;
