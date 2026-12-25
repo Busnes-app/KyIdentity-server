@@ -25,8 +25,8 @@ describe('Delete everything', () => {
       expect(erasedMessage(false, hosted)).toMatch(/^Your account is deleted and you have been signed out\. /);
       expect(erasedMessage(false, hosted)).not.toMatch(/everything/i);
     }
-    expect(erasedMessage(false, true)).toContain('removed from storage within about 35 days');
-    expect(erasedMessage(false, false)).not.toContain('35 days');
+    expect(erasedMessage(false, true)).toContain('removed from storage within about 32 days');
+    expect(erasedMessage(false, false)).not.toContain('32 days');
     expect(erasedMessage(true, true)).toBe('You have been signed out. The other members have 7 days to export their own data.');
   });
 
