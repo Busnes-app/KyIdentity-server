@@ -179,9 +179,6 @@ func (h *OnboardingHandler) invalidLink(w http.ResponseWriter, r *http.Request, 
 	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
 }
 
-// Forgot starts a reset: POST /api/auth/password/forgot. The answer is written before any
-// lookup, so neither it nor its timing says whether the account exists, has a verified
-// address or mail is configured (audit U1-3); per-IP and per-account limits bound abuse.
 // forgotTargetBurst and forgotTargetRate match the password_forgot address window.
 const forgotTargetBurst, forgotTargetRate = 5, 0.05
 
@@ -195,6 +192,29 @@ func (s *Server) forgotFriction(purpose, account string) bool {
 	return purpose == "forgot" && !s.middleware.peekRateLimit(forgotTargetKey(account), forgotTargetBurst, forgotTargetRate)
 }
 
+// forgotTargetOpen spends one request of the shared window on a reset name and reports
+// whether the request may go ahead; it has answered when not.
+//
+// The route's address window counts per replica (#477), so the fleet-wide bound is this
+// shared one on the target, the address window's numbers. Spent, it is friction, never a
+// refusal (owner: slow, never lock out): a 429 here let anyone with base proofs keep an
+// owner's resets away for good. forgotFriction prices the name's puzzle at the ceiling,
+// and a request carrying a proof that size goes ahead; the per-account reset:<id> cap
+// still bounds the mail. It is read before any lookup, so it answers alike for every name.
+// ponytail: with the check off there is no friction to apply, so a spent window admits
+// the request and the route's address window and the mail cap are the bound.
+func (h *OnboardingHandler) forgotTargetOpen(w http.ResponseWriter, r *http.Request, id string) bool {
+	if !h.middleware.allowRateLimit(forgotTargetKey(id), forgotTargetBurst, forgotTargetRate) &&
+		h.pow != nil && auth.PoWSolvedMax(r.Header.Get(PoWHeader)) < h.pow.Ceiling()/2 {
+		writeAPIError(w, http.StatusPreconditionRequired, "pow_required", "Fetch a new challenge from /api/auth/pow, solve it and send it in the KyIdentity-PoW header.")
+		return false
+	}
+	return true
+}
+
+// Forgot starts a reset: POST /api/auth/password/forgot. The answer is written before any
+// lookup, so neither it nor its timing says whether the account exists, has a verified
+// address or mail is configured (audit U1-3); per-IP and per-account limits bound abuse.
 func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Identifier string `json:"identifier"`
@@ -205,77 +225,71 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, ip, ua := strings.TrimSpace(req.Identifier), h.middleware.ClientIP(r), r.UserAgent()
-	// The route's address window counts per replica (#477), so the fleet-wide bound is this
-	// shared one on the target, the address window's numbers. Spent, it is friction, never a
-	// refusal (owner: slow, never lock out): a 429 here let anyone with base proofs keep an
-	// owner's resets away for good. forgotFriction prices the name's puzzle at the ceiling,
-	// and a request carrying a proof that size goes ahead; the per-account reset:<id> cap
-	// still bounds the mail. It is read before any lookup, so it answers alike for every name.
-	// ponytail: with the check off there is no friction to apply, so a spent window admits
-	// the request and the route's address window and the mail cap are the bound.
-	if !h.middleware.allowRateLimit(forgotTargetKey(id), forgotTargetBurst, forgotTargetRate) &&
-		h.pow != nil && auth.PoWSolvedMax(r.Header.Get(PoWHeader)) < h.pow.Ceiling()/2 {
-		writeAPIError(w, http.StatusPreconditionRequired, "pow_required", "Fetch a new challenge from /api/auth/pow, solve it and send it in the KyIdentity-PoW header.")
+	if !h.forgotTargetOpen(w, r, id) {
 		return
 	}
 	writeGroupJSON(w, map[string]any{"success": true})
 	h.background.Add(1)
 	goDB(r.Context(), func() {
 		defer h.background.Done()
-		h.forgot(id, "", ip, ua)
+		h.forgot(id, ip, ua)
 	})
 }
 
-// forgot mails a reset link to the account id names and reports whether it went out. A
-// contact, when given, must be the account's own email.
-func (h *OnboardingHandler) forgot(id, contact, ip, ua string) bool {
+// resetAccount is the activated account a reset name means, or nil.
+func (h *OnboardingHandler) resetAccount(id string) *store.User {
 	u, err := h.store.GetUserByUsername(id)
 	if err == nil && u == nil && strings.Contains(id, "@") {
 		u, err = h.store.GetUserByEmail(id)
 	}
 	if err != nil {
 		log.Printf("password reset lookup: %v", err)
-		return false
+		return nil
 	}
 	if u == nil || u.Status != "active" || u.Pending {
-		return false
+		return nil
 	}
-	if own, ok := canonicalRecoveryEmail(u.Email); contact != "" && (!ok || own != contact) {
-		return false
+	return u
+}
+
+// forgot mails a reset link to the account id names.
+func (h *OnboardingHandler) forgot(id, ip, ua string) {
+	u := h.resetAccount(id)
+	if u == nil {
+		return
 	}
 	if !h.middleware.allowRateLimit("reset:"+u.ID, 3, 1.0/3600) {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "rate_limited"})
-		return false
+		return
 	}
 	// Only a proven address may receive a reset: an unverified one may belong to whoever
 	// typed it in, or to an upstream that renamed the account.
 	if u.EmailVerifiedAt == nil {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "email_unverified"})
-		return false
+		return
 	}
 	// An address on a domain a customer org has bound is mail Krotri hosts or hosted: whoever
 	// holds that binding can read it, so it never receives a reset.
 	if hosted, err := h.store.EmailOnCustomDomain(u.Email); err != nil || hosted {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "custom_domain"})
-		return false
+		return
 	}
 	settings, err := h.mailSource()
 	if err != nil || settings == nil {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"reason": "mail_not_configured"})
-		return false
+		return
 	}
 	pending := h.audit.Prepare("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "success", map[string]any{"delivery": "email"})
 	raw, recipient, err := h.store.Org(u.Org()).IssueVerifiedResetTokenToEmail(u.ID, u.Email, ResetTTL, pending.Row)
 	if err != nil {
 		log.Printf("password reset for %s: %v", u.ID, err)
-		return false
+		return
 	}
 	pending.Committed()
 	if err := settings.Send(recipient, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
 		h.audit.Observe("auth.password_reset_delivery", u.ID, "", u.ID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
-		return false
+		return
 	}
-	return true
 }
 
 // ResendActivation is the self-service activation resend (tenancy design, "Self-service
