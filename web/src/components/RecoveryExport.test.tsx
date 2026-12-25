@@ -247,6 +247,20 @@ describe('the dialog', () => {
     expect(fetched.mock.calls.filter(c => c[0] !== '/api/auth/csrf').map(c => [c[0], (c[1] as RequestInit).body])).toEqual([['/api/admin/systems/s1/resync', json({ nonce })]]);
     expect(button('Start the resync of this run')).toBeUndefined();
   });
+  it('asks for the resync of another run, and only of that one', async () => {
+    const other = nonce.split('').reverse().join('');
+    expect(other).not.toBe(nonce);
+    await paste(json(part()));
+    fetched.mockImplementation(async () => new Response('{}', { status: 200 }));
+    await press('Start the resync of this run');
+    await press('Back');
+    await paste(json(part({ nonce: other })));
+    expect(words(tree)).not.toContain('The resync of this run has started');
+    expect(button('Start the resync of this run')).toBeDefined();
+    await press('Back');
+    await paste(json(part({ part: 2, subjects: ids(50) })));
+    expect(button('Start the resync of this run')).toBeUndefined();
+  });
   it('stays on the request when the confirmation is cancelled', async () => {
     await paste(json({ version: 2, nonce }));
     requestGrant.mockRejectedValue(new Error('cancelled'));

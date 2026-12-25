@@ -30,7 +30,9 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
-  const [resync, setResync] = useState<'' | 'sending' | 'queued'>('');
+  // By the number of the run: a resync counts only for the run it names.
+  const [resyncs, setResyncs] = useState<Record<string, 'sending' | 'queued' | undefined>>({});
+  const resync = request ? resyncs[request.nonce] : undefined;
   const { requestGrant, stepUpPrompt } = useStepUp();
   // The attempt that may still change what is shown; null while none runs.
   const attempt = useRef<AbortController | null>(null);
@@ -83,13 +85,15 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
   };
   const startResync = async () => {
     if (!request || resync) return;
-    setResync('sending');
+    const { nonce } = request;
+    const mark = (state?: 'sending' | 'queued') => setResyncs(all => ({ ...all, [nonce]: state }));
+    mark('sending');
     setError('');
     try {
-      await apiRequest(`${base}/resync`, { method: 'POST', body: JSON.stringify({ nonce: request.nonce }) });
-      setResync('queued');
+      await apiRequest(`${base}/resync`, { method: 'POST', body: JSON.stringify({ nonce }) });
+      mark('queued');
     } catch (err) {
-      setResync('');
+      mark();
       setError(errorMessage(err, 'Could not start the resync'));
     }
   };
