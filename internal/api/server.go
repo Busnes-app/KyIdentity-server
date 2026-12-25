@@ -324,9 +324,8 @@ func (s *Server) routes() *http.ServeMux {
 	if s.cfg.Tenancy == "multi" {
 		s.addGuidedRoutes(mux, webauthnH)
 		s.addRecoveryRoutes(mux, preAuth, webauthnH)
-		var passkeyOnly passkeyOnlyCache
 		mux.HandleFunc("GET /api/auth/hosted-passkey/enabled", func(w http.ResponseWriter, _ *http.Request) {
-			writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true, "inUse": passkeyOnly.inUse(s.middleware)})
+			writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true, "inUse": webauthnH.passkeyOnly.inUse(s.middleware)})
 		})
 		passkeyRoute := func(path string, fn http.HandlerFunc) {
 			mux.Handle("POST /api/auth/hosted-passkey/"+path, s.middleware.RateLimit("hosted_passkey", 15, 0.3)(preAuth(fn)))

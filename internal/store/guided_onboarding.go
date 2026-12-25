@@ -305,6 +305,14 @@ func (s *Store) ExtendGuidedSession(ctx context.Context, raw string) error {
 // proved the password resumes setup; afterwards it buys only the right to prove that factor.
 const guidedResumable = `guided_credential_at>0`
 
+// GuidedFactorProved reports whether userID proved a second factor in guided setup: the
+// password then only leads to proving it again. It never goes back to false.
+func (s *Store) GuidedFactorProved(ctx context.Context, userID string) (bool, error) {
+	var proved bool
+	err := s.rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND hosted_guided AND guided_factor_id IS NOT NULL)`, userID).Scan(&proved)
+	return proved, err
+}
+
 // GuidedResumable reports whether userID is a pending guided holder who finished the
 // credential step and is still inside the onboarding deadline.
 func (s *Store) GuidedResumable(ctx context.Context, userID string) (bool, error) {
@@ -410,32 +418,31 @@ type GuidedState struct {
 	// Confirm is the factor ("passkey" or "kyauth") the holder must prove again before any
 	// step. Set only by GuidedConfirmState.
 	Confirm string `json:"-"`
-	// FactorID is the proved factor's passkey or device row, or "".
-	FactorID string `json:"-"`
+	// FactorKind and FactorID are the proved factor ("passkey" or "kyauth") and its passkey or
+	// device row, or "".
+	FactorKind string `json:"-"`
+	FactorID   string `json:"-"`
 }
 
 // GuidedSetupState reads the live setup credential's holder, or nil.
 func (s *Store) GuidedSetupState(ctx context.Context, raw string) (*GuidedState, error) {
-	st, _, err := s.guidedState(ctx, raw, guidedSessionPurpose)
-	return st, err
+	return s.guidedState(ctx, raw, guidedSessionPurpose)
 }
 
 // GuidedConfirmState reads the holder of a live credential from ResumeGuided who must first
 // prove the factor already set up, or nil.
 func (s *Store) GuidedConfirmState(ctx context.Context, raw string) (*GuidedState, error) {
-	st, bit, err := s.guidedState(ctx, raw, guidedConfirmPurpose)
-	if st == nil || err != nil {
+	st, err := s.guidedState(ctx, raw, guidedConfirmPurpose)
+	if st == nil || err != nil || st.FactorKind == "" {
 		return nil, err
 	}
-	if st.Confirm = map[int]string{2: "kyauth", 4: "passkey"}[bit]; st.Confirm == "" {
-		return nil, nil
-	}
+	st.Confirm = st.FactorKind
 	return st, nil
 }
 
-func (s *Store) guidedState(ctx context.Context, raw, purpose string) (*GuidedState, int, error) {
+func (s *Store) guidedState(ctx context.Context, raw, purpose string) (*GuidedState, error) {
 	if !validPasskeyGrant(raw) {
-		return nil, 0, nil
+		return nil, nil
 	}
 	now := rowTime()
 	var st GuidedState
@@ -444,10 +451,14 @@ func (s *Store) guidedState(ctx context.Context, raw, purpose string) (*GuidedSt
  FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
 		crypto.HashSHA256(raw), purpose, now, now.Unix()).Scan(&st.UserID, &st.Org, &st.Address, &st.Recovery, &st.Factor, &st.FactorID, &bit, &st.Deadline)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, 0, nil
+		return nil, nil
 	}
-	return &st, bit, err
+	st.FactorKind = guidedFactorKinds[bit]
+	return &st, err
 }
+
+// guidedFactorKinds names a factor by its enrolled_factors bit.
+var guidedFactorKinds = map[int]string{2: "kyauth", 4: "passkey"}
 
 // guidedOpenTx is ErrGuidedOrder when the step's proof (a users column) is already set.
 func guidedOpenTx(tx *sql.Tx, org OrgID, user, column string) error {
@@ -491,16 +502,21 @@ func GuidedPasskeyProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, id string
 	return setGuidedFactorTx(tx, now, org, user, id, 4)
 }
 
-// GuidedKyAuthProvedTx spends a push challenge the holder's paired KyAuth approved with
-// number matching in the last five minutes, and makes the phone that approved the factor.
-func GuidedKyAuthProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, challengeID string) error {
+// GuidedKyAuthProvedTx uses up a push challenge of purpose that the holder's paired KyAuth
+// approved with number matching in the last five minutes, and makes the phone that approved
+// the factor. Setup asks as "step_up"; a sign-in that resumes setup asks as "login".
+func GuidedKyAuthProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, challengeID, purpose string) error {
 	var device string
-	err := tx.QueryRow(`UPDATE mfa_challenges SET status='expired' WHERE id=? AND user_id=? AND purpose='step_up' AND method_type='push' AND verified_at>? AND `+approvalStandsSQL+` RETURNING device_id`,
-		challengeID, user, now.Add(-5*time.Minute), now).Scan(&device)
+	err := tx.QueryRow(`SELECT device_id FROM mfa_challenges WHERE id=? AND user_id=? AND purpose=? AND method_type='push' AND verified_at>? AND `+approvalStandsSQL,
+		challengeID, user, purpose, now.Add(-5*time.Minute), now).Scan(&device)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrProofRejected
 	}
 	if err != nil {
+		return err
+	}
+	res, err := tx.Exec(useApprovalSQL, challengeID, user, now)
+	if err := keyringAffected(res, err, ErrProofRejected); err != nil {
 		return err
 	}
 	return setGuidedFactorTx(tx, now, org, user, device, 2)
@@ -508,14 +524,17 @@ func GuidedKyAuthProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, challengeI
 
 func setGuidedFactorTx(tx *sql.Tx, now time.Time, org OrgID, user, id string, bit int) error {
 	res, err := tx.Exec(`UPDATE users SET guided_factor_id=?,guided_factor_bit=?,updated_at=? WHERE org_id=? AND id=? AND (guided_factor_id IS NULL OR guided_factor_id=?)`, id, bit, now, org.id, user, id)
-	if err := keyringAffected(res, err, ErrGuidedOrder); err != nil {
+	if err := keyringAffected(res, err, ErrGuidedFactor); err != nil {
 		return err
 	}
-	return guidedStepAudit(tx, now, org, user, "onboarding.factor_proved", map[string]any{"factor": map[int]string{2: "kyauth", 4: "passkey"}[bit]})
+	return guidedStepAudit(tx, now, org, user, "onboarding.factor_proved", map[string]any{"factor": guidedFactorKinds[bit]})
 }
 
 // ErrGuidedOrder is a keyring step before the contact and factor steps.
 var ErrGuidedOrder = errors.New("guided step out of order")
+
+// ErrGuidedFactor is a proof of another passkey or phone than the factor already proved.
+var ErrGuidedFactor = errors.New("not the guided factor")
 
 // GuidedKeyringTx is the one keyring initialization the setup credential may make, after
 // the contact and factor are proved. A retry finds the keyring and fails: no regeneration.
@@ -569,6 +588,10 @@ func tryCompleteGuidedTx(tx *sql.Tx, now time.Time, org, userID, sessionHash str
 	if err := clearGuidedSession(tx, userID); err != nil {
 		return false, err
 	}
+	dropped, err := dropUnprovedFactorsTx(tx, now, org, userID)
+	if err != nil {
+		return false, err
+	}
 	if err := reconcileOrgProvisioningTx(tx, now, org); err != nil {
 		return false, err
 	}
@@ -576,7 +599,35 @@ func tryCompleteGuidedTx(tx *sql.Tx, now time.Time, org, userID, sessionHash str
 		return false, err
 	}
 	audit := &AuditEvent{ActorID: userID, TargetID: org, TargetType: "org", Action: guidedCompleted, Outcome: "success"}
-	return true, orgAuditTx(tx, org, audit, nil, now)
+	return true, orgAuditTx(tx, org, audit, dropped, now)
+}
+
+// dropUnprovedFactorsTx leaves a holder who just completed onboarding with the one factor
+// they proved. Every other passkey, phone and pairing code goes: whoever held the unfinished
+// sign-up for a moment may have added it. It returns the numbers for the audit row, if any.
+func dropUnprovedFactorsTx(tx *sql.Tx, now time.Time, org, userID string) (map[string]any, error) {
+	var dropped map[string]any
+	for _, d := range []struct{ name, query string }{
+		{"removed_passkeys", `DELETE FROM webauthn_credentials WHERE user_id=? AND id<>(SELECT guided_factor_id FROM users WHERE org_id=? AND id=?)`},
+		{"removed_phones", `DELETE FROM native_devices WHERE user_id=? AND id<>(SELECT guided_factor_id FROM users WHERE org_id=? AND id=?)`},
+	} {
+		res, err := tx.Exec(d.query, userID, org, userID)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, err
+		} else if n > 0 {
+			if dropped == nil {
+				dropped = map[string]any{}
+			}
+			dropped[d.name] = n
+		}
+	}
+	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at=? WHERE user_id=? AND used_at IS NULL AND expires_at>?`, now, userID, now); err != nil {
+		return nil, err
+	}
+	return dropped, syncPushMethodTx(tx, userID)
 }
 
 func checkGuidedExpiry(now time.Time, o *PlatformOrg, activatedAt, completedAt *int64, deleteAfter int64) error {

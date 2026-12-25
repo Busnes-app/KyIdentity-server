@@ -168,7 +168,7 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 			return GuidedPasskeyProvedTx(tx, now, org, user, id, 1, false)
 		}
 	}
-	if _, err := s.ConfirmGuidedFactor(ctx, confirm, prove("fixture-other")); !errors.Is(err, ErrGuidedOrder) {
+	if _, err := s.ConfirmGuidedFactor(ctx, confirm, prove("fixture-other")); !errors.Is(err, ErrGuidedFactor) {
 		t.Fatalf("another passkey than the factor: %v", err)
 	}
 	if _, err := s.ConfirmGuidedFactor(ctx, fresh, prove("fixture-factor")); !errors.Is(err, ErrNotFound) {
