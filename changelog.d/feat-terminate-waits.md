@@ -1,0 +1,3 @@
+Changed
+
+- **An immediate termination leaves the other members seven days to export (hosted; schema version 73; changed answer).** `POST /platform/v1/orgs/{id}/terminate` deleted everybody at once, without a word to the other members. Now, if another activated member could still export, the organisation closes at once, the account holder can't sign in again, and the others are mailed and have seven days, exactly as with "Delete everything". The answer then says `deletion_scheduled` with the date, and billing hears `org.deletion_scheduled` now and `org.deleted` after it. An account holder alone, and an organisation suspended for anything but an open payment, are deleted at once as before.
