@@ -407,7 +407,7 @@ question before it names the day and what each app does then.
 **What a self-hosted erasure removes in the apps.** They know no erasure yet and are told
 `user.deleted`: KyDrive deletes the person's files, KyCalendar their personal calendars. KyPost,
 KyNotes and KyMessages close the account for good and keep its data. People deleted before schema
-version 70 were announced that way at the time; nothing more is sent about them. On the hosted
+version 71 were announced that way at the time; nothing more is sent about them. On the hosted
 platform the apps kept their data. It stays until the operator starts the server with
 `KYIDENTITY_ERASE_EARLIER_DELETIONS=true` (default `false`), and at least 30 days after the
 update. That can't be undone. While it is off, the log says at each start how many people wait.

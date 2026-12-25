@@ -1,6 +1,6 @@
 Before you update
 
-- **A deleted account can be restored for 30 days (schema version 70; changed behaviour).** Deleting
+- **A deleted account can be restored for 30 days (schema version 71; changed behaviour).** Deleting
   an account ends its access at once, as before, but the account is erased only 30 days later.
   Users → status "Deleted" lists these accounts with their day, and offers Restore and "Erase now".
   Until then the username and email stay taken. On the hosted platform every app then deletes the
