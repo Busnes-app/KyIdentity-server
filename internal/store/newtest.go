@@ -224,7 +224,7 @@ func (s *Store) AuditDetailsNamingPeopleForTest() ([]string, error) {
 	return found, rows.Err()
 }
 
-// DeleteUserAtOnceForTest is a deletion as releases before schema version 70 made it: the
+// DeleteUserAtOnceForTest is a deletion as releases before schema version 71 made it: the
 // account row goes at once and the apps are told user.deleted. People deleted so still exist.
 // Every connector that holds the account gets a deletion through its desired state, so
 // completion stays visible afterwards; connectors with no recorded account get a bare
