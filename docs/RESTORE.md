@@ -342,6 +342,11 @@ cleared. Snapshot-era billing idempotency answers are removed and queued platfor
 are failed; fresh `org.restore_reconciliation_required` events and per-org audit rows name
 all customer organisations, including deleted ones.
 
+Nobody in a restored customer organisation can sign in before step 4, not even to export. That
+includes an organisation whose plan was paused or whose deletion was scheduled in the capsule:
+it keeps that state, but its members' export stays closed, and the apps read it without
+`export`.
+
 1. Reconcile the restored directory against **live billing and erasure records**, including
    changes after the capsule, in the order of [What you reapply by hand](#what-you-reapply-by-hand). Reapply cancellations, erasures, limits, entitlements and
    membership removals before admitting any restored customer. A restore cannot recover
@@ -368,6 +373,13 @@ all customer organisations, including deleted ones.
    restore stay cleared; users sign in again and pending members need fresh invitations.
    An erasure requested by the holder cannot be resumed. Keep cancelled or unconfirmed
    organisations suspended, and retain the audit and billing reconciliation evidence.
+   Where a payment is still open, or the deletion still stands, billing resumes the
+   organisation with the generation and then suspends it or schedules the deletion again.
+   Only then can its members export. An organisation that is never resumed stays closed for
+   exports until it is deleted, also one whose holder requested the erasure.
+   On a server restored by a version that didn't have this yet (before schema version 68), the
+   upgrade closes the exports of every organisation that is suspended or waits for its deletion
+   at that moment, also one confirmed since the restore: resume it in the same way.
 
 ## Step 5: decide what to trust
 

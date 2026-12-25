@@ -20,6 +20,15 @@ var (
 	}
 )
 
+// identityBrandName returns the user-facing display name for this identity service.
+// hosted follows the build tag: "Krotri Account" in hosted builds, "KyIdentity" in self-hosted.
+func identityBrandName(hosted bool) string {
+	if hosted {
+		return "Krotri Account"
+	}
+	return "KyIdentity"
+}
+
 // clientDisplayName is the name a client's card shows: the admin's launcher name, else its
 // client name. A suite client registered with its own ID as the name (or none) shows the
 // flavour's product name, so go-live needs no extra step. hosted follows the build tag.
