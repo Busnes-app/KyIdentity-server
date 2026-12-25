@@ -175,6 +175,10 @@ func recoveryPeopleTx(tx *sql.Tx, sys *PairedSystem, appID string, multiTenant b
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	names, err := appUsernamesTx(tx, ids)
+	if err != nil {
+		return nil, err
+	}
 	allowed := map[string]bool{}
 	if err := eachPair(tx, `SELECT DISTINCT user_id,'' FROM effective_app_access WHERE app_id=? AND user_id `+in, append([]any{appID}, list...), func(id, _ string) { allowed[id] = true }); err != nil {
 		return nil, err
@@ -210,7 +214,7 @@ func recoveryPeopleTx(tx *sql.Tx, sys *PairedSystem, appID string, multiTenant b
 		}
 		var profile any = inactive
 		if known && allowed[id] && u != nil && u.Status == "active" {
-			p := recoveryProfile{ID: id, ExternalID: id, UserName: u.Username, Active: true, Roles: roles[id], Emails: scimEmails(u), OrgID: org}
+			p := recoveryProfile{ID: id, ExternalID: id, UserName: names[id], Active: true, Roles: roles[id], Emails: scimEmails(u), OrgID: org}
 			if org == "" {
 				p.Emails = slices.DeleteFunc(p.Emails, func(m scim.MultiValue) bool { return m.Type == MailboxEmailType })
 			}

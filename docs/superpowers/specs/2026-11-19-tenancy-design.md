@@ -906,8 +906,8 @@ about the plan.
   domain, its mailbox no longer receives, and the mail goes to the member's verified recovery
   email. Without one, the notice is dropped and audited `account.erase_notice` with the reason
   `no_address`.
-- An export-only session's status names the date (`exportUntil`) and whether billing
-  scheduled it (`planEnded`), for the sign-in page and the export page.
+- An export-only session's status names the date (`exportUntil`) and the reason
+  (`endReason`), for the sign-in page and the export page.
 
 **Confirming.** `POST /api/user/erase` with `{"address"}`.
 
