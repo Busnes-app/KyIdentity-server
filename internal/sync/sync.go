@@ -411,6 +411,35 @@ func (e *Engine) DispatchPendingEvents(ctx context.Context) error {
 // dispatchConcurrency bounds connectors delivered at once in one pass.
 const dispatchConcurrency = 4
 
+// finishBusyWait is how long finish tries at most. finishLockLimit is how long one try may
+// wait for another writer (busy_timeout, lock_timeout), with some room: the last one still ends
+// within the attempt's deliveryLease, after which somebody else may take the event.
+const (
+	finishBusyWait  = 20 * time.Second
+	finishLockLimit = 10 * time.Second
+)
+
+// finish ends an attempt. While the database is unavailable, as behind another writer's lock,
+// it tries again: the receiver may have answered already, and a lost answer would hold the
+// person's next update at a receiver that does not count versions. A stopping server tries once.
+func (e *Engine) finish(ctx context.Context, began time.Time, ev store.AccountSyncEvent, status, message string, attempts int, next *time.Time, ans store.DeliveryAnswer) error {
+	until := time.Now().Add(finishBusyWait)
+	if last := began.Add(deliveryLease - finishLockLimit); last.Before(until) {
+		until = last
+	}
+	for {
+		err := e.store.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, ans)
+		if !store.IsUnavailable(err) || !time.Now().Before(until) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // dispatchSystem delivers one connector's claimed events in order. A store failure
 // stops this connector only; its unsent claims expire with their leases.
 func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncEvent) error {
@@ -421,6 +450,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		if ctx.Err() != nil {
 			return nil
 		}
+		began := time.Now()
 		begun, err := e.store.BeginSyncDelivery(ev, deliveryLease)
 		if err != nil {
 			return err
@@ -432,6 +462,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		if !loaded {
 			sys, err = e.store.GetPairedSystemByID(ev.SystemID)
 			if err != nil {
+				// Nothing was sent, and the database has just failed: one try.
 				_ = e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt)
 				return err
 			}
@@ -446,20 +477,21 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		// A system that has been deleted can never receive this event. Anything else stays
 		// queued: "nobody is listening yet" is not the same as "delivered".
 		if sys == nil {
-			if err := e.store.FinishSyncDelivery(ev, "failed", "paired system no longer exists", ev.Attempts, nil); err != nil {
+			if err := e.finish(ctx, began, ev, "failed", "paired system no longer exists", ev.Attempts, nil, store.DeliveryAnswer{}); err != nil {
 				return err
 			}
 			continue
 		}
-		if sys.Status == "disabled" || !supportedSystemType(sys.SystemType) {
-			if err := e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt); err != nil {
+		// The connector may have been put on hold since the claim.
+		if sys.Status == "disabled" || sys.ProvisioningHold || !supportedSystemType(sys.SystemType) {
+			if err := e.finish(ctx, began, ev, "pending", "", ev.Attempts, ev.NextAttempt, store.DeliveryAnswer{}); err != nil {
 				return err
 			}
 			continue
 		}
 		if !haveSecret {
 			next := time.Now().UTC().Add(retryDelay(ev.Attempts))
-			if err := e.store.FinishSyncDelivery(ev, "pending", "signing secret unavailable", ev.Attempts+1, &next); err != nil {
+			if err := e.finish(ctx, began, ev, "pending", "signing secret unavailable", ev.Attempts+1, &next, store.DeliveryAnswer{}); err != nil {
 				return err
 			}
 			continue
@@ -493,7 +525,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			payloadBytes = []byte(ev.PayloadJSON)
 		}
 		if merr != nil {
-			if serr := e.store.FinishSyncDelivery(ev, "failed", merr.Error(), ev.Attempts+1, nil); serr != nil {
+			if serr := e.finish(ctx, began, ev, "failed", merr.Error(), ev.Attempts+1, nil, store.DeliveryAnswer{}); serr != nil {
 				return serr
 			}
 			continue
@@ -522,7 +554,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			}
 			if ctx.Err() != nil {
 				// Shutdown before the request was written spends no attempt.
-				return e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt)
+				return e.finish(ctx, began, ev, "pending", "", ev.Attempts, ev.NextAttempt, store.DeliveryAnswer{})
 			}
 			attempts := ev.Attempts + 1
 			ans := store.DeliveryAnswer{
@@ -543,13 +575,24 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 					ans.ErrorCode = store.NormalizeKnownErrorCode(remoteErr.ScimType)
 				}
 			}
+			if ans.HTTPStatus == http.StatusConflict && attempts < store.SyncAttemptBudget && !ev.Removal() && store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
+				may, err := e.store.NameMayBeFreed(ev)
+				if err != nil {
+					// The answer is written all the same, or the attempt would stay held. The
+					// attempt budget still ends it.
+					log.Printf("sync: could not read whether a conflict may end by itself: system %s: %v", ev.SystemID, err)
+				}
+				if may || err != nil {
+					ans.ErrorCode = "retry_later"
+				}
+			}
 			refused := store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
 			if ev.Removal() && refused {
 				// The fleet's log alerting matches this event; IDs only, no remote text.
 				log.Printf(`{"level":"ERROR","component":"sync","event":"directory_removal_refused","system_id":%q,"event_id":%q,"event_type":%q,"http_status":%d,"attempts":%d}`, ev.SystemID, ev.ID, ev.EventType, ans.HTTPStatus, attempts)
 			}
 			if refused || (attempts >= store.SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset") {
-				if serr := e.store.FinishSyncDeliveryAnswer(ev, "failed", deliveryError(derr), attempts, nil, ans); serr != nil {
+				if serr := e.finish(ctx, began, ev, "failed", deliveryError(derr), attempts, nil, ans); serr != nil {
 					return serr
 				}
 			} else {
@@ -558,7 +601,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 					delay = min(max(delay, ra), 30*time.Minute)
 				}
 				next := time.Now().UTC().Add(delay)
-				if serr := e.store.FinishSyncDeliveryAnswer(ev, "pending", deliveryError(derr), attempts, &next, ans); serr != nil {
+				if serr := e.finish(ctx, began, ev, "pending", deliveryError(derr), attempts, &next, ans); serr != nil {
 					return serr
 				}
 			}
@@ -566,7 +609,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		}
 
 		// Persist acknowledgment and release the resource in one transaction.
-		if serr := e.store.FinishSyncDeliveryAnswer(ev, "delivered", "", ev.Attempts+1, nil, store.DeliveryAnswer{HTTPStatus: int(outcome.status.Load())}); serr != nil {
+		if serr := e.finish(ctx, began, ev, "delivered", "", ev.Attempts+1, nil, store.DeliveryAnswer{HTTPStatus: int(outcome.status.Load())}); serr != nil {
 			return serr
 		}
 	}
@@ -770,7 +813,7 @@ func answerRetryAfter(err error) time.Duration {
 }
 
 // ResyncAllAccounts re-sends every held account (removals included) and group to one paired system.
-func (e *Engine) ResyncAllAccounts(systemID string, audit *store.AuditEvent) error {
+func (e *Engine) ResyncAllAccounts(systemID string, audit *store.AuditEvent) (store.ResyncCounts, error) {
 	return e.store.ResyncSystem(systemID, audit)
 }
 

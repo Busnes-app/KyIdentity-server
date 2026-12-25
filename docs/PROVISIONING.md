@@ -205,17 +205,35 @@ the rest receive the identifier and `active=false`.
 **Resync** re-sends every in-scope account (and assigned group) and never provisions a
 user outside scope. It also replays every removal: each account the connector ever held
 or was meant to hold (a state row, delivered or not, or a remote ID mapping) that is now
-disabled, unassigned or deleted gets
-an inactive update again, so a target restored from an older backup cannot readmit it.
-Replays deactivate and never delete; repeating a resync queues nothing extra. A deletion or
+disabled, unassigned or deleted is sent as inactive again, so a target restored from an older
+backup cannot readmit it. A signed webhook hears of somebody whose account is gone as
+`user.deleted` (`user.erased` after "Delete everything"), as it did the first time, because an app
+gives a username back only then. **On a self-hosted install KyDrive then removes the account with
+its files, and KyCalendar the personal calendars**, if a restore of the app had brought them back.
+Everybody who still has an account here, also disabled, out of scope or not yet activated, gets an
+inactive update and nothing more; so does everybody on generic SCIM and Active Directory, where
+nothing is ever deleted. Retrying somebody follows the same rule. Repeating a resync queues
+nothing extra. Both ask for your password and second factor, because a deletion in an app can't be
+undone. The answer, the server's log and the command below say how many people go out as active,
+inactive, deleted and erased. **Retry** also sends a deletion at once that waits for its next attempt.
+Removals go out first. Everybody else waits until the app has answered each removal queued before
+theirs once, in the same organisation. No answer within the time of the request (5 seconds for a suite
+app, 20 for SCIM and Active Directory) counts too. So an app that still holds a deleted
+person's username gives it up before it hears of the person who has it now. The same order holds for
+every other update. It costs a new person one round of about three seconds at most: the queue goes
+oldest first anyway, at 50 updates per round and server. If the app answers a create or update with 409 while a removal of
+somebody else is still not delivered, the update is tried again within the five attempts instead of
+being given up at once.
+A deletion or
 MFA reset that is still undelivered, also one the app refused, goes out again ahead of them as
 a new event with a new version.
-One that is being sent at that moment is left alone, and its repeat waits behind it: the
-repeat goes out if the app refuses the first, and is dropped if the app accepts it.
+One that is being sent at that moment is left alone, and its repeat waits behind it. The repeat of
+a deletion always goes out, in case the app was restored meanwhile; the repeat of an MFA reset is
+dropped if the app accepts the first.
 A refusal stays in the connector's failing deliveries until a newer one is delivered.
 After upgrading from a release that numbered updates from 1, run one resync per suite
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
-is delivered at up to 50 accounts every three seconds per server, oldest first, and other
+is delivered at up to 50 accounts every three seconds per server, removals first, and other
 updates queue behind it: resync one connector at a time, at a quiet hour.
 While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
 every organisation of the install; sessions that exist go on working. On PostgreSQL each of them

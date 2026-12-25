@@ -129,6 +129,45 @@ func (s *Store) removalSQL() string {
  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.active') END IS 0))`
 }
 
+// firstOfItsPersonSQL is true of an event of account_sync_events, as alias, that waits behind nothing
+// of its own person: no attempt is under way and nothing older is undelivered.
+func firstOfItsPersonSQL(alias string) string {
+	return strings.ReplaceAll(`NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=@.system_id AND a.user_id=@.user_id)
+ AND NOT EXISTS(SELECT 1 FROM account_sync_events older WHERE older.system_id=@.system_id AND older.user_id=@.user_id
+  AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset' AND older.refused_at IS NULL)) AND older.rowid<@.rowid)`, "@", alias)
+}
+
+// waitingRemovalsSQL is a WITH clause: per connector and organisation, the oldest removal of a
+// person the receiver hasn't answered for the first time, or whose attempt is under way. An
+// attempt without an answer counts as one, so an app that is down doesn't hold
+// others back for long. A removal that itself waits for something else of its person holds nobody
+// back. Read once per claim: a check per event would compare every update with every removal. Arguments: now, now.
+func (s *Store) waitingRemovalsSQL() string {
+	return `WITH waiting_removals AS MATERIALIZED (SELECT r.org_id,r.system_id,MIN(r.rowid) AS first FROM account_sync_events r
+ WHERE r.status='pending' AND r.event_type IN ('user.deleted','user.erased','user.updated')
+ AND ` + s.removalSQL() + `
+ AND (r.lease_until>? OR EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=r.id)
+  OR (r.attempts=0 AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?)
+   AND ` + firstOfItsPersonSQL("r") + `))
+ GROUP BY r.org_id,r.system_id) `
+}
+
+// behindRemovalSQL is true of a create or update that waits for a removal in waitingRemovalsSQL
+// queued before it. The removal may free the username or address the update brings.
+func (s *Store) behindRemovalSQL() string {
+	return `(event_type IN ('user.created','user.updated','group.updated') AND NOT ` + s.removalSQL() + `
+ AND EXISTS(SELECT 1 FROM waiting_removals w WHERE w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id AND w.first<account_sync_events.rowid))`
+}
+
+// NameMayBeFreed reports whether a conflict the receiver answered to a create or update may end by
+// itself: it hasn't taken a removal in the organisation, of somebody who may hold the name there.
+func (s *Store) NameMayBeFreed(ev AccountSyncEvent) (bool, error) {
+	var may bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE org_id=? AND system_id=? AND status IN ('pending','failed')
+ AND event_type LIKE 'user.%' AND `+s.removalSQL()+`)`, ev.OrgID, ev.SystemID).Scan(&may)
+	return may, err
+}
+
 // BeginSyncDelivery turns a valid unsent claim into a durable resource fence.
 // Expiration is a diagnostic/recovery threshold, never permission to send again, except for a
 // removal and for a receiver that applies by version.
@@ -212,7 +251,7 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	if err = recordAnswerTx(tx, ev.ID, ans, status == "delivered", now); err != nil {
 		return err
 	}
-	if err = settleRepeatsTx(tx, ev.ID, status); err != nil {
+	if err = settleRepeatsTx(tx, ev.ID, ev.EventType, status); err != nil {
 		return err
 	}
 	if status == "pending" && ev.EventType == "user.mfa_reset" {
@@ -238,9 +277,9 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	return tx.Commit()
 }
 
-// forgetProfileTx takes the name and addresses out of an event whose attempt has ended, once the
-// person is deleted. An undelivered reset becomes a new event, as a receiver refuses a known ID with
-// other content; a create or update that something newer waits behind is dropped. A deletion keeps
+// forgetProfileTx takes the name and addresses out of an event whose attempt has ended, or that
+// repeats one, once the person is deleted. A reset that was sent before becomes a new event, as a
+// receiver refuses a known ID with other content; a create or update that something newer waits behind is dropped. A deletion keeps
 // its profile until it is delivered. unknown says that nobody knows whether the attempt arrived: then
 // a create stays as it is, for its answer names the account.
 func forgetProfileTx(tx *sql.Tx, eventID string, unknown bool) error {
@@ -255,7 +294,7 @@ func forgetProfileTx(tx *sql.Tx, eventID string, unknown bool) error {
 	ev, bare := events[0], string(scimInactivePayload(events[0].UserID))
 	switch {
 	case ev.PayloadJSON == bare:
-	case ev.Status == "delivered":
+	case ev.Status == "delivered", ev.EventType == "user.mfa_reset" && ev.DeliveryRevision == 0:
 		_, err = tx.Exec(`UPDATE account_sync_events SET payload_json=? WHERE id=?`, bare, ev.ID)
 	case ev.EventType == "user.mfa_reset":
 		_, err = renewEventTx(tx, ev.ID)
@@ -267,12 +306,18 @@ func forgetProfileTx(tx *sql.Tx, eventID string, unknown bool) error {
 }
 
 // settleRepeatsTx keeps a deletion, erasure or MFA reset from being applied twice, or not at
-// all, when another waits behind its attempt. Delivered, the repeat that ResyncSystem queued
-// is dropped: a second reset would remove factors set up since. Refused, it gives way to the
-// next of its kind, which takes the refusal over until it is delivered.
-func settleRepeatsTx(tx *sql.Tx, eventID, status string) error {
+// all, when another waits behind its attempt. Delivered, the repeat of a reset that ResyncSystem
+// queued is dropped: a second one would remove factors set up since. It stays if a higher version
+// was given out meanwhile, as the app may then have dropped the first one for old. The repeat of a
+// deletion or erasure always goes out: it changes nothing twice, and the app may have been
+// restored to a state before the first one. Refused, an event
+// gives way to the next of its kind, which takes the refusal over until it is delivered.
+func settleRepeatsTx(tx *sql.Tx, eventID, eventType, status string) error {
 	switch status {
 	case "delivered":
+		if overtaken, err := overtakenTx(tx, eventID); eventType != "user.mfa_reset" || err != nil || overtaken {
+			return err
+		}
 		return dropRepeatTx(tx, eventID)
 	case "failed":
 		var next string
@@ -720,6 +765,9 @@ func (s *Store) MarkSyncDeliveryUncertain(ev AccountSyncEvent) error {
 	}
 	return tx.Commit()
 }
+
+// signedWebhookTypes get signed suite webhooks: they hear of a deletion and an erasure.
+const signedWebhookTypes = `('suite_webhook','kypost','kypasswords','kybookmarks','kynotes')`
 
 // deliverableTypes are the connector types the worker sends to; others pause.
 const deliverableTypes = `('scim','suite_webhook','kypost','kypasswords','kybookmarks','kynotes','active_directory')`

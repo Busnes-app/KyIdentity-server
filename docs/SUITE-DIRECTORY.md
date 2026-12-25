@@ -233,7 +233,7 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
 - **Holder.** The active account holder of an active customer org, signed in to
   KyIdentity: `GET /api/user/org-domains`; `POST /api/user/org-domains` `{"domain"}`
   (step-up for that exact operation); `POST /api/user/org-domains/{id}/verify` (one live
-  check, at most one per 10 s per domain and 60 an hour per org);
+  check, at most one per 10 s per domain of the org and 60 an hour per org);
   `DELETE /api/user/org-domains/{id}` (step-up). Anyone else, and every call while the
   switch is off or on a single-tenant install, gets `404`. A domain that cannot be added
   gets one answer, `409 domain_unavailable`, whatever the rule; the plan cap and add limits

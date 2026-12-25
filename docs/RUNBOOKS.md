@@ -107,7 +107,8 @@ Access was removed here but the far end still has the account.
    only) for log alerting. Fix the cause at the far end; for example, KyPost answers 422
    to a removal of its only active administrator, so give it a second administrator that
    KyIdentity provisions. Then click Retry in Refused removals (or `POST
-   /api/admin/systems/{id}/provisioning/{userId}/retry`) to deliver and clear the task.
+   /api/admin/systems/{id}/provisioning/{userId}/retry`) to deliver and clear the task. It
+   asks for your password and second factor.
 4. An "uncertain write" hold: when a create or update wrote its request but got no
    definitive answer (lost response, timeout, 202, 408, a 5xx other than 503), the worker
    keeps its `sync_delivery_attempts` row and never resends it on its own, because the far
@@ -143,6 +144,18 @@ Access was removed here but the far end still has the account.
 Removing the user here is not enough on its own: the far end is only converged by a
 delivery or a reconciliation.
 
+### Before you resync a suite app
+
+**Resync directory** tells a suite app again of everyone who was removed here. People deleted here
+are deleted in the app too, and that can't be undone. On a self-hosted install that takes their files in KyDrive and their
+personal calendars, so after restoring an app's backup, copy out what you still need of a deleted
+person before you resync. People who are only disabled, unassigned or not yet activated keep
+everything. Generic SCIM and Active Directory targets only disable, as before. It asks for your
+password and second factor, and says afterwards how many people it named as deleted.
+
+A new person can't get the username of somebody deleted earlier? Older versions
+of the apps kept it. Update the app, then run **Resync directory** once on its connector.
+
 ## Reconciling after a restore
 
 `kyidentity restore` unpacks a capsule and marks the directory as restored. The next start
@@ -158,6 +171,13 @@ receiver, and keeps any logout it already owed. A login that an app may have kep
 organisation wasn't active (`org_not_active`) ends too, as `sign_in_again`. Expect those
 deliveries to go out shortly after the start; a client that is down raises the usual
 failed-delivery alert.
+
+After restoring KyIdentity itself, somebody deleted since the capsule was made is active here again,
+but a deletion is final in the apps: they never open that account again. Before you resume the
+connectors, delete these people again. Somebody who should have access after all needs a new account;
+deleting the old one first frees the username.
+
+A notice that waited for a settled email address when the capsule was made can go out a second time.
 
 **These logouts erase phones.** They carry `ky_reason: "sign_in_again"`, which tells an app to
 end the session as expired. An app that doesn't know that value yet ends it as revoked, and its

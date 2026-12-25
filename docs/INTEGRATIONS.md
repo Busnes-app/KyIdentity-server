@@ -46,6 +46,13 @@ disabling a user, resetting their MFA, changing their password, or revoking thei
 invalidates all of theirs. Services that validate tokens offline against JWKS cannot see a
 revocation until expiry — call `/oauth/userinfo` where revocation must take effect at once.
 
+**When KyIdentity's database doesn't answer**, the code exchange, `/oauth/userinfo` and
+`/oauth/revoke` answer `503` `temporarily_unavailable` with `Retry-After: 5`, as the refresh
+does. That is no refusal: keep the session and send the same request again after the wait.
+Device sign-on answers the same way; there the phone signs a new assertion, as the first may
+already count as used.
+Only `invalid_grant` or `invalid_token` says that the code or the token is no longer good.
+
 **Refresh tokens** are off until an administrator turns them on for an app under
 **Authentication** (confidential clients only; a public client has no secret to protect
 them). The app then receives a `refresh_token` at code exchange and calls

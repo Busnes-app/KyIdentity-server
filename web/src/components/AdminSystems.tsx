@@ -29,6 +29,7 @@ import {
   FileKey,
 } from 'lucide-react';
 import { names } from '../brand';
+import { deletesPeople, resyncApp, resyncDeletes } from '../resend';
 
 const PRESET_METADATA: Record<
   string,
@@ -137,7 +138,7 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
     setFormError(null);
   };
 
-  // Connection changes require operation-bound step-up; resync retains its existing gate.
+  // Connection changes and a resync require operation-bound step-up.
   const { requestGrant, stepUpPrompt } = useStepUp();
 
   const handleCreateSCIMTarget = async (e: React.FormEvent) => {
@@ -207,10 +208,11 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
 
   const handleTriggerResync = async (s: PairedSystem) => {
     try {
-      await apiRequest(`/api/admin/systems/${s.id}/resync`, { method: 'POST' });
-      alert(`Full account directory resync queued for '${s.name}'`);
+      const n = await resyncApp(s, requestGrant);
+      alert(`Resync queued for '${s.name}': ${n.active} active, ${n.inactive} inactive, ${n.deleted} deleted, ${n.erased} erased.`);
       fetchSystems();
     } catch (err) {
+      if (isCancelled(err)) return;
       alert(errorMessage(err, 'Failed to trigger resync'));
     }
   };
@@ -543,7 +545,7 @@ export const SystemRowActions: React.FC<{
         {(s.systemType === 'scim' || s.systemType === 'active_directory') && <button type="button" className="row-action" onClick={onTest}>
           <PlugZap size={15} aria-hidden="true" />Test connection
         </button>}
-        <button type="button" className="row-action" disabled={review} onClick={onResync} title="Re-replicate all accounts via SCIM">
+        <button type="button" className="row-action" disabled={review} onClick={onResync} title={deletesPeople(s) ? resyncDeletes : 'Send every account again'}>
           <Send size={15} aria-hidden="true" />Resync directory
         </button>
         {onRecovery && <button type="button" className="row-action" disabled={refusal !== ''} onClick={onRecovery}>

@@ -857,7 +857,7 @@ func TestAnOrgsStateTurnsNoAppOffForAPerson(t *testing.T) {
 			t.Errorf("%s: no update for a new name", c.name)
 		}
 		on(c.name+", new name", c.user)
-		if err := s.ResyncSystem("chat", nil); err != nil {
+		if _, err := s.ResyncSystem("chat", nil); err != nil {
 			t.Fatal(err)
 		}
 		on(c.name+", resync", c.user)

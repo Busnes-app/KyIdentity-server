@@ -28,6 +28,11 @@ func TestHousekeepingPurgesExpiredStepUpGrants(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for subject, days := range map[string]int{"dropped": 31, "kept": 29} {
+		if err := s.HoldNotice(u.ID, subject, "Body.", now.Add(-time.Duration(days)*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	if err := purgeExpired(s, now); err != nil {
 		t.Fatal(err)
@@ -53,5 +58,9 @@ func TestHousekeepingPurgesExpiredStepUpGrants(t *testing.T) {
 	}
 	if len(left) != 1 || left[0] != "live" {
 		t.Fatalf("step-up tokens after purge: %v", left)
+	}
+	var notices string
+	if err := raw.QueryRow(`SELECT MIN(subject)||' '||MAX(subject) FROM held_notices`).Scan(&notices); err != nil || notices != "kept kept" {
+		t.Fatalf("held notices after purge: %q %v", notices, err)
 	}
 }
