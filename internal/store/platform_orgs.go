@@ -700,16 +700,8 @@ func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, 
 }
 
 // ResumeOrg makes a suspended org, or one scheduled for deletion before delete_after,
-// active again. Sessions do not come back; pending members need a new invite. A caller may
-// name the restore it knows of, which must be the last one.
-func (p *PlatformStore) ResumeOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64, generation ...string) (*PlatformOrg, error) {
-	var current string
-	if err := tx.QueryRow(`SELECT COALESCE((SELECT value FROM system_settings WHERE key=?),'')`, RestoreGenerationSetting).Scan(&current); err != nil {
-		return nil, err
-	}
-	if len(generation) > 0 && generation[0] != "" && generation[0] != current {
-		return nil, ErrRestoreReconciliation
-	}
+// active again. Sessions do not come back; pending members need a new invite.
+func (p *PlatformStore) ResumeOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64) (*PlatformOrg, error) {
 	o, err := lifecycleOrgTx(tx, id, revision)
 	if err != nil {
 		return nil, err

@@ -404,21 +404,25 @@ all customer organisations, including deleted ones.
 3. Apps report current storage with sequences above the retained values. A stale sequence
    is still refused; an equal-sequence replay cannot recover cleared headroom. Allow up
    to the old grant TTL (15 minutes) to pass before reopening writes.
-4. Billing settles each organisation with
-   [`settle-restore`](SUITE-DIRECTORY.md#settling-an-organisation-after-a-restore): open it,
-   keep it closed, or let its scheduled deletion go on. Until then every other changing
-   platform call for it answers `409 restore_reconciliation_required` and changes nothing, so
-   a saved request from before the restore can't open, close or delete one. Dates that passed
-   since the capsule, such as a deletion date, the end of an account or of an app access, count
-   again from there: they fall at least 7 days after the hold ends.
-   The staff organisation page lists what is still held. While billing is down, staff can
-   select an organisation that only the restore closes, open **Organisation seats, storage and
-   restore hold** and choose **Open without asking billing** (step-up required, written to the
-   activity log). An organisation that was already suspended or scheduled for deletion waits
-   for billing. Sessions and invitations cleared by the
-   restore stay cleared; users sign in again and pending members need fresh invitations.
-   An erasure requested by the holder can't be taken back: only `deletion_scheduled` fits. Keep cancelled or unconfirmed
-   organisations suspended, and retain the audit and billing reconciliation evidence.
+4. Staff settle each organisation on the staff organisation page, which lists what is still
+   held. Take billing's own report beside it: KyIdentity shows the plan, the status in the
+   backup and the last sign-in in the activity log, and knows nothing newer. Select the
+   organisation, open **Organisation seats, storage and restore hold** and choose, each with a
+   step-up and an entry in the activity log:
+   - **Open**, for one that only the restore closes.
+   - **Keep closed** because of an open payment, abuse or your own decision. An organisation
+     that was suspended before the restore can only stay closed here; billing opens it with
+     an ordinary `resume` once the hold has ended. An open payment never replaces abuse.
+   - **End the hold, keep the deletion**, for one that was scheduled for deletion.
+
+   Until then every changing platform call for it answers
+   `409 restore_reconciliation_required` and changes nothing, so a saved request from before
+   the restore can't open, close or delete one. Dates that passed since the capsule, such as a
+   deletion date, the end of an account or of an app access, count again from there: they fall
+   at least 7 days after the hold ends. Then let billing bring plan and limits up to date.
+   Sessions and invitations cleared by the restore stay cleared; users sign in again and
+   pending members need fresh invitations. Keep cancelled or unconfirmed organisations closed,
+   and retain the audit and billing reconciliation evidence.
 
 ## Step 5: decide what to trust
 

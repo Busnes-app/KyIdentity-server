@@ -11,42 +11,93 @@ export interface OrgLimitsData {
   used_bytes: number;
   revision: number;
   org_revision: number;
+  plan: string;
+  status: string;
   status_reason: string;
+  /** Unix seconds, or 0. */
+  delete_after: number;
   /** The restore that still holds the organisation, or empty. */
   restore_hold: string;
+  /** Sent for a held organisation, if the activity log knows one. */
+  last_sign_in: string;
   storage_usage: Record<string, { used_bytes: number; reported_at: number }>;
 }
 export function parseOrgLimits(v: unknown): OrgLimitsData {
   if (!isRecord(v)) throw new Error('Organisation limits are malformed');
   const keys = ['max_seats', 'seats_used', 'storage_bytes', 'storage_per_seat_bytes', 'pool_bytes', 'used_bytes', 'revision', 'org_revision'];
   for (const k of keys) if (typeof v[k] !== 'number' || !Number.isSafeInteger(v[k]) || v[k] < 0) throw new Error('Organisation limits are malformed');
-  if (v.restore_hold !== undefined && typeof v.restore_hold !== 'string') throw new Error('Restore hold is malformed');
-  if (typeof v.status_reason !== 'string' || !isRecord(v.storage_usage)) throw new Error('Organisation limits are malformed');
+  if (v.restore_hold !== undefined && typeof v.restore_hold !== 'string' || v.last_sign_in !== undefined && typeof v.last_sign_in !== 'string' ||
+    v.delete_after !== undefined && v.delete_after !== null && !Number.isSafeInteger(v.delete_after)) throw new Error('Restore hold is malformed');
+  if (typeof v.plan !== 'string' || typeof v.status !== 'string' || typeof v.status_reason !== 'string' || !isRecord(v.storage_usage)) throw new Error('Organisation limits are malformed');
   const usage: OrgLimitsData['storage_usage'] = {};
   for (const [app, u] of Object.entries(v.storage_usage)) {
     if (!isRecord(u) || typeof u.used_bytes !== 'number' || !Number.isSafeInteger(u.used_bytes) || u.used_bytes < 0 || typeof u.reported_at !== 'number' || !Number.isSafeInteger(u.reported_at)) throw new Error('Storage report is malformed');
     usage[app] = { used_bytes: u.used_bytes, reported_at: u.reported_at };
   }
   // Each field was checked at the JSON boundary above.
-  return { max_seats: Number(v.max_seats), seats_used: Number(v.seats_used), storage_bytes: Number(v.storage_bytes), storage_per_seat_bytes: Number(v.storage_per_seat_bytes), pool_bytes: Number(v.pool_bytes), used_bytes: Number(v.used_bytes), revision: Number(v.revision), org_revision: Number(v.org_revision), status_reason: v.status_reason, restore_hold: typeof v.restore_hold === 'string' ? v.restore_hold : '', storage_usage: usage };
+  return { max_seats: Number(v.max_seats), seats_used: Number(v.seats_used), storage_bytes: Number(v.storage_bytes), storage_per_seat_bytes: Number(v.storage_per_seat_bytes), pool_bytes: Number(v.pool_bytes), used_bytes: Number(v.used_bytes), revision: Number(v.revision), org_revision: Number(v.org_revision), plan: v.plan, status: v.status, status_reason: v.status_reason, delete_after: Number(v.delete_after ?? 0), restore_hold: typeof v.restore_hold === 'string' ? v.restore_hold : '', last_sign_in: typeof v.last_sign_in === 'string' ? v.last_sign_in : '', storage_usage: usage };
+}
+
+/** What staff decide about a held organisation (POST /api/admin/org/restore-hold). */
+export interface RestoreDecision {
+  status: 'active' | 'suspended' | 'deletion_scheduled';
+  status_reason: string;
+}
+
+const closedReasons = { payment: 'open payment', abuse: 'abuse', operator: 'our own decision' };
+type ClosedReason = keyof typeof closedReasons;
+const isClosedReason = (v: string): v is ClosedReason => v in closedReasons;
+
+/** How the backup had the organisation, before the restore held it. */
+export function backupState(status: string, reason: string): string {
+  if (status === 'deletion_scheduled') return 'scheduled for deletion';
+  return isClosedReason(reason) ? `suspended: ${closedReasons[reason]}` : 'active';
 }
 
 /**
- * What staff may do about a restore hold. The button opens an organisation that only the
- * restore closes; any other reason belongs to billing, which settles the hold as well.
+ * The end of a restore hold, decided by staff. Only an organisation that nothing but the
+ * restore closes can be opened here; one that was closed in the backup goes on closed, and
+ * billing opens it as on any other day.
  */
-export function RestoreHoldBox({ data, busy, onResume }: { data: Pick<OrgLimitsData, 'restore_hold' | 'status_reason'>; busy: boolean; onResume: () => void }) {
+export function RestoreHoldBox({ data, busy, onDecide }: {
+  data: Pick<OrgLimitsData, 'restore_hold' | 'plan' | 'status' | 'status_reason' | 'delete_after' | 'last_sign_in'>;
+  busy: boolean;
+  onDecide: (decision: RestoreDecision) => void;
+}) {
+  const [reason, setReason] = useState<ClosedReason | ''>(isClosedReason(data.status_reason) ? data.status_reason : '');
   if (!data.restore_hold) return null;
-  if (data.status_reason !== 'restore_reconciliation') {
-    return <div className="alert-box" role="status"><p>A restore holds this organisation, which was already closed in the backup. Billing settles both.</p></div>;
-  }
-  return <div className="alert-box" role="status"><div>
-    <p>A restore holds this organisation. Billing normally settles it. <strong>Billing has not been asked:</strong> open it here only while billing is down, and only if you know that it is paid and was not cancelled after the backup.</p>
-    <button type="button" className="secondary-btn" disabled={busy} onClick={onResume}>Open without asking billing</button>
-  </div></div>;
+  const scheduled = data.status === 'deletion_scheduled';
+  const opens = data.status_reason === 'restore_reconciliation' && !scheduled;
+  return <section className="alert-box" aria-label="Restore hold"><div>
+    <p role="status"><strong>A restore holds this organisation.</strong> Compare it with billing’s own report before you decide: this page shows only what the backup says, and billing isn’t asked.</p>
+    <ul>
+      <li>Plan: {data.plan || 'none'}</li>
+      <li>In the backup: {backupState(data.status, data.status_reason)}{scheduled && data.delete_after > 0 && ` on ${new Date(data.delete_after * 1000).toLocaleDateString()}`}</li>
+      <li>Last sign-in: {data.last_sign_in ? new Date(data.last_sign_in).toLocaleString() : 'none in the activity log'}</li>
+    </ul>
+    {scheduled ? <>
+      <p>The deletion goes on, on a day at least 7 days from now. If the customer has taken it back since, billing opens the organisation before then.</p>
+      <button type="button" className="secondary-btn" disabled={busy} onClick={() => onDecide({ status: 'deletion_scheduled', status_reason: '' })}>End the hold, keep the deletion</button>
+    </> : <>
+      {opens && <p><button type="button" className="secondary-btn" disabled={busy} onClick={() => onDecide({ status: 'active', status_reason: '' })}>Open</button></p>}
+      {!opens && <p>It was closed before the restore, so it stays closed here. Billing can open it once the hold has ended.</p>}
+      <div className="form-group">
+        <label className="form-label" htmlFor="restore-reason">Keep closed because of</label>
+        <select className="form-input" id="restore-reason" value={reason} disabled={busy} onChange={e => setReason(isClosedReason(e.target.value) ? e.target.value : '')}>
+          <option value="">Choose a reason</option>
+          {Object.entries(closedReasons).filter(([key]) => key !== 'payment' || data.status_reason !== 'abuse').map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+        </select>
+      </div>
+      <button type="button" className="secondary-btn" disabled={busy || !reason} onClick={() => onDecide({ status: 'suspended', status_reason: reason })}>Keep closed</button>
+    </>}
+  </div></section>;
 }
 
-export function OrgLimits({ onResumed }: { onResumed: () => void }) {
+const decisionPrompt = (d: RestoreDecision) =>
+  (d.status === 'active' ? 'Open this organisation?' : d.status === 'suspended' ? 'End the restore’s hold and keep this organisation closed?' : 'End the restore’s hold and let the scheduled deletion go on?') +
+  ' Dates that passed since the backup count again from now, at least 7 days ahead.';
+
+export function OrgLimits({ onSettled }: { onSettled: (status: string) => void }) {
   const [data, setData] = useState<OrgLimitsData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -69,12 +120,13 @@ export function OrgLimits({ onResumed }: { onResumed: () => void }) {
       }
     } finally { setBusy(false); }
   };
-  const resume = async () => {
+  const decide = async (decision: RestoreDecision) => {
     if (!data) return; setBusy(true); setError(null);
     try {
-      const path = '/api/admin/org/resume';
-      const stepUpToken = await requestGrant('Open this organisation without asking billing? Dates that passed since the backup count again from now.', `POST ${path}`);
-      await apiRequest(path, { method: 'POST', stepUpToken, body: JSON.stringify({ org_revision: data.org_revision, restore_generation: data.restore_hold }) }); onResumed(); await load();
+      const path = '/api/admin/org/restore-hold';
+      const stepUpToken = await requestGrant(decisionPrompt(decision), `POST ${path}`);
+      await apiRequest(path, { method: 'POST', stepUpToken, body: JSON.stringify({ org_revision: data.org_revision, restore_generation: data.restore_hold, ...decision }) });
+      onSettled(decision.status); await load();
     } catch (e) { if (!isCancelled(e)) setError(errorMessage(e)); } finally { setBusy(false); }
   };
   return <div className="settings-section"><div className="modal-body">
@@ -92,7 +144,7 @@ export function OrgLimits({ onResumed }: { onResumed: () => void }) {
         {needsAck && <div className="alert-box" role="alert"><label><input type="checkbox" checked={ack} disabled={busy} onChange={e => setAck(e.target.checked)} /> The account holder acknowledges that usage exceeds the new pool. After 7 days, apps refuse additions; reads, exports and deletion remain available.</label></div>}
         <button className="primary-btn" disabled={busy || needsAck && !ack}>Save seats and storage</button>
       </form>
-      <RestoreHoldBox data={data} busy={busy} onResume={() => void resume()} />
+      <RestoreHoldBox data={data} busy={busy} onDecide={d => void decide(d)} />
     </>}
     {stepUpPrompt}
   </div></div>;
