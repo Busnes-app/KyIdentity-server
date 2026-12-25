@@ -4044,43 +4044,53 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 }
 
 func revokeUserAccessTx(tx *sql.Tx, userID string, event logoutEvent, now time.Time) error {
+	return revokeUsersAccessTx(tx, []string{userID}, event, now)
+}
+
+// revokeUsersAccessTx is the same for each of users, in as many statements as for one.
+func revokeUsersAccessTx(tx *sql.Tx, users []string, event logoutEvent, now time.Time) error {
+	if len(users) == 0 {
+		return nil
+	}
+	theirs, ids := inListSQL(`user_id`, users)
 	if event.reason() != LogoutOrgNotActive {
-		if err := settleLogoutReasonTx(tx, now, event, `user_id=?`, userID); err != nil {
+		if err := settleLogoutReasonTx(tx, now, event, theirs, ids); err != nil {
 			return err
 		}
 	}
-	if _, err := revokeSessionsTx(tx, now, event, keptLinksOf(userID), `user_id=?`, userID); err != nil {
+	if _, err := revokeSessionsTx(tx, now, event, keptLinksOf(users...), theirs, ids); err != nil {
 		return err
 	}
 	// Revoked access also ends every reset link, code and ticket.
-	if err := endRecoveryTx(tx, userID); err != nil {
+	if err := endRecoveryTx(tx, users); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(
-		`UPDATE device_pairing_tokens SET expires_at = ? WHERE user_id = ? AND used_at IS NULL`,
-		now, userID); err != nil {
+		`UPDATE device_pairing_tokens SET expires_at = ? WHERE `+theirs+` AND used_at IS NULL`,
+		now, ids); err != nil {
 		return err
 	}
-	if err := revokeSessionGrantsTx(tx, `user_id=?`, now, userID); err != nil {
+	if err := revokeSessionGrantsTx(tx, theirs, now, ids); err != nil {
 		return err
 	}
-	if err := spendMFATokensTx(tx, now, userID); err != nil {
+	if err := spendMFATokensTx(tx, now, users); err != nil {
 		return err
 	}
-	if err := denyApprovedDeviceCodesTx(tx, userID, ""); err != nil {
+	if err := denyApprovedDeviceCodesTx(tx, users, ""); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE webauthn_challenges SET used_at=? WHERE user_id=? AND used_at IS NULL`, now, userID); err != nil {
+	if _, err := tx.Exec(`UPDATE webauthn_challenges SET used_at=? WHERE `+theirs+` AND used_at IS NULL`, now, ids); err != nil {
 		return err
 	}
 	// An outstanding activation or reset link is a credential too.
-	return expireAccountTokensTx(tx, now, `user_id=?`, userID)
+	return expireAccountTokensTx(tx, now, theirs, ids)
 }
 
 // spendMFATokensTx ends sign-ins that proved the password but not yet the second factor,
 // so a password proof taken before a revocation or password change cannot finish after it.
-func spendMFATokensTx(tx *sql.Tx, now time.Time, userID string) error {
-	_, err := tx.Exec(`UPDATE mfa_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL`, now, userID)
+func spendMFATokensTx(tx *sql.Tx, now time.Time, users []string) error {
+	theirs, ids := inListSQL(`user_id`, users)
+	_, err := tx.Exec(`UPDATE mfa_tokens SET used_at=? WHERE `+theirs+` AND used_at IS NULL`, now, ids)
 	return err
 }
 

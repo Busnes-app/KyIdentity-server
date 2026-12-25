@@ -238,7 +238,7 @@ updates queue behind it: resync one connector at a time, at a quiet hour.
 While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
 every organisation of the install; sessions that exist go on working. On PostgreSQL each of them
 waits at most 5 seconds and then fails: people have to try again, and an app gets a 503 for a
-refresh and keeps its token. Queueing 10,000 people took about 9 seconds on a busy laptop.
+refresh and keeps its token. Queueing 10,000 people took 1.3 seconds on a laptop; slower hosts take several times as long.
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).

@@ -807,14 +807,14 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 		}
 	}
 	queueState := desired || (held && requeuedRemovals == 0)
-	gone, _, _, err := accountGoneTx(tx, systemID, userID)
+	gone, _, err := accountsGoneTx(tx, systemID, []string{userID})
 	if err != nil {
 		return err
 	}
-	if queueState && !desired && requeuedResets > 0 && !gone {
+	if queueState && !desired && requeuedResets > 0 && len(gone) == 0 {
 		// Only queue an inactive update alongside a retried MFA reset when a desired-state
 		// update is itself failed; otherwise retrying the reset alone avoids fabricating a
-		// duplicate removal ahead of it. A deletion (accountGoneTx) goes out all the same.
+		// duplicate removal ahead of it. A deletion (accountsGoneTx) goes out all the same.
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE system_id=? AND user_id=? AND status='failed' AND event_type IN ('user.created','user.updated'))`, systemID, userID).Scan(&queueState); err != nil {
 			return err
 		}

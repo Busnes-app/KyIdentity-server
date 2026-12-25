@@ -558,7 +558,8 @@ func (s *Store) DeleteExpiredDeviceCodes() error {
 // denyApprovedDeviceCodesTx withdraws approvals not yet redeemed, for revocations that keep
 // the approving browser session alive (a password change keeps the proving one). An empty
 // clientID means every app.
-func denyApprovedDeviceCodesTx(tx *sql.Tx, userID, clientID string) error {
-	_, err := tx.Exec(`UPDATE device_codes SET status='denied' WHERE user_id=? AND (?='' OR client_id=?) AND status='approved' AND redeemed_at IS NULL`, userID, clientID, clientID)
+func denyApprovedDeviceCodesTx(tx *sql.Tx, users []string, clientID string) error {
+	theirs, ids := inListSQL(`user_id`, users)
+	_, err := tx.Exec(`UPDATE device_codes SET status='denied' WHERE `+theirs+` AND (?='' OR client_id=?) AND status='approved' AND redeemed_at IS NULL`, ids, clientID, clientID)
 	return err
 }
