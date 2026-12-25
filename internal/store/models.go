@@ -380,6 +380,8 @@ type Application struct {
 	SortOrder   int       `json:"sortOrder"`
 	Enabled     bool      `json:"enabled"`
 	CreatedAt   time.Time `json:"createdAt"`
+	// Portal: the billing portal, which holds nothing to export. Derived, not stored.
+	Portal bool `json:"portal,omitempty"`
 }
 
 // LauncherIcon is an admin-uploaded image a launcher card names as "icon:<id>".

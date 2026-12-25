@@ -3,7 +3,7 @@ import { Trash2 } from 'lucide-react';
 import { ApiError, apiJson, apiRequest, errorMessage, isRecord, isStepUpRequired } from '../api';
 import { cancelStepUp } from '../stepUp';
 import { parseLauncher } from '../parsers';
-import { Application, EnrollmentStatus } from '../types';
+import { Application, EndReason, EnrollmentStatus } from '../types';
 import { Modal } from './Modal';
 import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
@@ -74,8 +74,9 @@ export const ExportLinks: React.FC<{ apps: AppList; retry: () => void }> = ({ ap
       <button type="button" className="secondary-btn sm" onClick={retry}>Try again</button>
     </div>
   );
-  if (apps.length === 0) return <p className="text-muted text-sm">You have no apps to export from.</p>;
-  return <ul className="erase-apps">{apps.map(a => <li key={a.key}><a href={a.url} target="_blank" rel="noopener noreferrer">Export from {a.name}</a></li>)}</ul>;
+  const sources = apps.filter(a => !a.portal);
+  if (sources.length === 0) return <p className="text-muted text-sm">You have no apps to export from.</p>;
+  return <ul className="erase-apps">{sources.map(a => <li key={a.key}><a href={a.url} target="_blank" rel="noopener noreferrer">Export from {a.name}</a></li>)}</ul>;
 };
 
 /**
@@ -190,17 +191,33 @@ export const EraseAccount: React.FC = () => {
   );
 };
 
+const END_REASONS: Record<EndReason, string> = {
+  trial: 'Your free trial ended without a plan, so your organisation is being deleted.',
+  payment: 'Your plan ended because a payment stayed open, so your organisation is being deleted.',
+  plan: 'Your plan has ended, so your organisation is being deleted.',
+  holder: 'The account holder chose to delete everything, so your organisation is being deleted.',
+};
+
+/** The account holder's way to keep the organisation. Delete everything can't be taken back. */
+export const KeepPlan: React.FC<{ enrollment: EnrollmentStatus; apps: AppList }> = ({ enrollment, apps }) => {
+  const portal = Array.isArray(apps) ? apps.find(a => a.portal) : undefined;
+  if (!portal || !enrollment.accountHolder || enrollment.endReason === 'holder') return null;
+  return <p className="keep-plan"><a className="primary-btn" href={portal.url} target="_blank" rel="noopener noreferrer">
+    {enrollment.paymentPaused ? 'Settle the payment' : 'Choose a plan to keep your organisation'}
+  </a></p>;
+};
+
 /**
  * What an export-only sign-in is told: on the sign-in page before it goes on to an app,
  * and on its own page. Only the account holder can settle a payment. A paused plan has no
  * last day: the server learns one when the deletion is scheduled.
  */
-export function exportNotice({ paymentPaused, accountHolder, exportUntil }: Pick<EnrollmentStatus, 'paymentPaused' | 'accountHolder' | 'exportUntil'>): string {
+export function exportNotice({ paymentPaused, accountHolder, exportUntil, endReason }: Pick<EnrollmentStatus, 'paymentPaused' | 'accountHolder' | 'exportUntil' | 'endReason'>): string {
   const why = paymentPaused
     ? `Your plan is paused because of an open payment. ${accountHolder ? 'You can export your data or settle the payment.' : 'You can export your data. Ask the person who manages your plan about the payment.'}`
-    : exportUntil
-      ? `Your organisation is being deleted. You can export your data until ${new Date(exportUntil * 1000).toLocaleString()}.`
-      : 'Your organisation is being deleted. Until then you can export your data.';
+    : `${endReason ? END_REASONS[endReason] : 'Your organisation is being deleted.'} ${exportUntil
+      ? `You can export your data until ${new Date(exportUntil * 1000).toLocaleString()}.`
+      : 'Until then you can export your data.'}`;
   return `${why} This sign-in lasts one hour. After that, sign in again.`;
 }
 
@@ -213,6 +230,7 @@ export const ExportOnly: React.FC<{ enrollment: EnrollmentStatus; onLogout: () =
   return (
     <>
       <PageHead title={enrollment.paymentPaused ? 'Your plan is paused' : 'Your organisation is being deleted'} lede={exportNotice(enrollment)} />
+      <KeepPlan enrollment={enrollment} apps={apps} />
       <div className="settings-page security-page"><div className="settings-section">
         <div className="section-header">
           <div className="section-title-wrap"><h2>Export your data</h2></div>
