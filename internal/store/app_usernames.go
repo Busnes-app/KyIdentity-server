@@ -2,9 +2,6 @@ package store
 
 import "database/sql"
 
-// hostedVault keeps the sign-in address as the username: an account's keys there belong to it.
-const hostedVault = "kyvault"
-
 // appUsernameSQL is the username that apps know the user u of the org o by. A customer
 // organisation's member signs in with an address that can be private, and it is their username
 // too (addPendingMember). Colleagues see usernames in the apps, so an app is told the mailbox
@@ -17,14 +14,10 @@ const appUsernameSQL = `CASE WHEN o.kind<>'` + customerKind + `' THEN CAST(u.use
  WHEN EXISTS(SELECT 1 FROM users v WHERE v.id>=substr(u.id,1,8) AND v.id<substr(u.id,1,8)||'~' AND (v.created_at<u.created_at OR v.created_at=u.created_at AND v.id<u.id)) THEN 'member-'||u.id
  ELSE 'member-'||substr(u.id,1,8) END`
 
-// appUsernamesTx returns the username each of users has for the client clientID, by ID.
-func appUsernamesTx(tx *sql.Tx, clientID string, users []string) (map[string]string, error) {
-	name := appUsernameSQL
-	if clientID == hostedVault {
-		name = `CAST(u.username AS TEXT)`
-	}
+// appUsernamesTx returns the username that apps know each of users by, by ID.
+func appUsernamesTx(tx *sql.Tx, users []string) (map[string]string, error) {
 	match, ids := inListSQL(`u.id`, users)
-	found, err := scanPairs(tx.Query(`SELECT u.id,`+name+` FROM users u JOIN orgs o ON o.id=u.org_id WHERE `+match, ids))
+	found, err := scanPairs(tx.Query(`SELECT u.id,`+appUsernameSQL+` FROM users u JOIN orgs o ON o.id=u.org_id WHERE `+match, ids))
 	if err != nil {
 		return nil, err
 	}

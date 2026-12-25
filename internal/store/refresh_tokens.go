@@ -282,7 +282,7 @@ func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *Is
 	if f.Claims, err = appClaimsTx(tx, f.UserID, f.Policy.AppID); err != nil {
 		return nil, err
 	}
-	names, err := appUsernamesTx(tx, f.ClientID, []string{f.UserID})
+	names, err := appUsernamesTx(tx, []string{f.UserID})
 	if err != nil {
 		return nil, err
 	}

@@ -175,7 +175,7 @@ func recoveryPeopleTx(tx *sql.Tx, sys *PairedSystem, appID string, multiTenant b
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	names, err := appUsernamesTx(tx, "kypost", ids)
+	names, err := appUsernamesTx(tx, ids)
 	if err != nil {
 		return nil, err
 	}

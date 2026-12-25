@@ -403,11 +403,7 @@ func (s *Store) ReconcileDrift(systemID string, listing RemoteListing, repair bo
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	var clientID string
-	if err = tx.QueryRow(`SELECT COALESCE(client_id,'') FROM app_registry WHERE system_id=?`, systemID).Scan(&clientID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	names, err := appUsernamesTx(tx, clientID, slices.Collect(maps.Keys(desired)))
+	names, err := appUsernamesTx(tx, slices.Collect(maps.Keys(desired)))
 	if err != nil {
 		return nil, err
 	}

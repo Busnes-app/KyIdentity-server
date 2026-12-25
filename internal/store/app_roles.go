@@ -419,7 +419,7 @@ func (s *Store) SetAppClaimSettings(appID string, legacyRole, groupsClaim bool, 
 // AppClaims is what one app's token may say about a user beyond identity: the app's
 // roles the user holds, and, when the app asks for it, the assigned groups they are in.
 type AppClaims struct {
-	// Username is what this app knows the user by (appUsernameSQL).
+	// Username is what apps know the user by (appUsernameSQL).
 	Username    string
 	Roles       []string
 	Groups      []string
@@ -485,7 +485,7 @@ func (s *Store) UserAppClaims(userID, clientID string) (AppClaims, error) {
 		return AppClaims{}, err
 	}
 	defer tx.Rollback()
-	names, err := appUsernamesTx(tx, clientID, []string{userID})
+	names, err := appUsernamesTx(tx, []string{userID})
 	if err != nil {
 		return AppClaims{}, err
 	}
@@ -519,8 +519,8 @@ func scimUserPayloadsTx(tx *sql.Tx, users []*User, active bool, systemID string)
 	if len(users) == 0 {
 		return profiles, nil
 	}
-	var appID, clientID string
-	err := tx.QueryRow(`SELECT id,COALESCE(client_id,'') FROM app_registry WHERE system_id=?`, systemID).Scan(&appID, &clientID)
+	var appID string
+	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, systemID).Scan(&appID)
 	unmapped := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !unmapped {
 		return nil, err
@@ -529,7 +529,7 @@ func scimUserPayloadsTx(tx *sql.Tx, users []*User, active bool, systemID string)
 	for i, u := range users {
 		ids[i] = u.ID
 	}
-	names, err := appUsernamesTx(tx, clientID, ids)
+	names, err := appUsernamesTx(tx, ids)
 	if err != nil {
 		return nil, err
 	}

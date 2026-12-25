@@ -213,7 +213,7 @@ var mailboxClaim = regexp.MustCompile(`"mailbox_address":"([^"]*)",`)
 // address beside the unchanged sign-in email. Nothing else carries it: no access token,
 // UserInfo or logout token, no other app, no sign-in without the email scope, no
 // single-tenant token, and nothing for a member who has none. The username is the mailbox
-// address in every app but the vault, whose keys belong to the sign-in address.
+// address in every multi-tenant app.
 func TestCalendarIDTokensNameTheMailbox(t *testing.T) {
 	const address, all = "golden@mail.example", "openid profile email"
 	for name, c := range map[string]struct {
@@ -224,7 +224,6 @@ func TestCalendarIDTokensNameTheMailbox(t *testing.T) {
 		"Calendar":                 {client: "kycalendar", mailbox: address, scope: all, want: true, username: address},
 		"no mailbox yet":           {client: "kycalendar", scope: all, username: "member-golden-u"},
 		"another app":              {client: "kydrive", mailbox: address, scope: all, username: address},
-		"the vault":                {client: "kyvault", mailbox: address, scope: all, username: "golden"},
 		"without the email scope":  {client: "kycalendar", mailbox: address, scope: "openid profile", username: address},
 		"not a multi-tenant token": {client: "kycalendar", mailbox: address, scope: all, single: true, username: "golden"},
 	} {

@@ -442,8 +442,7 @@ second `emails` entry:
   one is `member-` and the first 8 characters of their `sub`, or the whole `sub` if an older
   account's begins the same, so no two members ever have the same username. It changes when the
   mailbox address is set or moved, so find people by `sub`, never by username. The staff
-  organisation and single-tenant installs keep the username. KyVault (client `kyvault`) is still told
-  the sign-in email, because an account's keys there belong to it.
+  organisation and single-tenant installs keep the username.
 - `email` and the primary `emails` entry are for the member and for matching an invitation. Don't
   show them to colleagues.
 - Absent means the member has none yet. A change arrives as `user.updated` with the new value.
