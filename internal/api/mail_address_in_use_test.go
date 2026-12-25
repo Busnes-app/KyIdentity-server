@@ -39,6 +39,10 @@ func TestMailboxAddressRouteKeepsMailsAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	stays, moved := newOrgUser(t, db, org, "user"), newOrgUser(t, db, org, "user")
+	signsIn := newOrgUser(t, db, org, "user")
+	if _, err := db.Org(org).EditUser(signsIn.ID, nil, func(u *store.User) (bool, error) { u.Email = "signs.in@example.com"; return false, nil }); err != nil {
+		t.Fatal(err)
+	}
 	put := func(u *store.User, body string) (int, string) {
 		t.Helper()
 		res := staffCall(t, srv, "PUT", "/api/admin/users/"+u.ID+"/mailbox-address", cookie, org.String(), body)
@@ -47,10 +51,13 @@ func TestMailboxAddressRouteKeepsMailsAddress(t *testing.T) {
 	for _, step := range []struct {
 		u       *store.User
 		address string
-	}{{stays, "stays"}, {moved, "first"}, {moved, "second"}} {
+	}{{stays, "stays"}, {moved, "first"}, {moved, "second"}, {signsIn, "signs.in"}} {
 		if code, body := put(step.u, `{"mailboxAddress":"`+step.address+`@example.com"}`); code != http.StatusOK {
 			t.Fatalf("%s: %d %s", step.address, code, body)
 		}
+	}
+	if code, body := put(signsIn, `{"mailboxAddress":"new@example.com"}`); code != http.StatusConflict || !strings.Contains(body, `"mailbox_signs_in"`) {
+		t.Errorf("the address somebody signs in with: %d %s", code, body)
 	}
 	execRaw(t, srv, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','Mail','kypost','https://mail.test/cb','x','active')`)
 	for _, u := range []*store.User{stays, moved} {
