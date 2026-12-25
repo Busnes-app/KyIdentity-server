@@ -481,7 +481,12 @@ shared app policy. An older replica also takes the install-wide lock, so a rolli
 preserves ordering but cannot remove all global contention until every replica is upgraded.
 Reads are unaffected. SQLite still allows one writer at a time.
 
-Connect directly or through session-mode PgBouncer, never a transaction pooler: schema
+Connect directly or through session-mode PgBouncer (`server_reset_query = DISCARD ALL`, its
+default), never a transaction pooler. KyIdentity sets `lock_timeout` (5 s),
+`idle_in_transaction_session_timeout` (30 s), `statement_timeout` and `search_path` if the URL
+names them, and read-only mode for its read pool with a statement on every new connection, so
+PgBouncer needs no entry for them. Any other setting in the URL goes out as a startup parameter,
+which PgBouncer refuses or drops. A transaction pooler can't work: schema
 migrations and the indexes built after them with `CREATE INDEX CONCURRENTLY` (schema
 versions 52 and 58) hold a session advisory lock and session settings on one connection.
 A release refuses to start on a schema newer than it knows ("database schema is version N

@@ -276,6 +276,7 @@ Verification commands and coverage requirements are in [docs/agents/verification
 - Run a DOX pass for every meaningful change.
 - Update nearest owning AGENTS.md when behavior, responsibilities, or verification changes.
 - Keep Child DOX Index entries current and delete stale rules.
+- A pull request writes its changelog entry to `changelog.d/<branch>.md` (first line the section) and never edits `CHANGELOG.md`; see `changelog.d/README.md`.
 
 - Keep this root file under 16 KB; put new detail in the child doc that owns it.
 ## User Preferences
