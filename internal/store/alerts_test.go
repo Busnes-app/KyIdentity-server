@@ -333,6 +333,39 @@ func TestLoginFailureReopenIsNotRemailed(t *testing.T) {
 	}
 }
 
+// An app names the org of a refused erasure order: requests about orgs that nothing confirms
+// share an alert, and the rule mails once in a cooldown.
+func TestRefusedPurgeOrdersShareAlertAndMail(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	staff, err := s.EnsureStaffOrg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Org(staff).CreateUser(&User{ID: uuid.New().String(), Username: "root", Email: "root@test.invalid", PasswordHash: "x", Role: "admin", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-3 * loginAlertCooldown)
+	refuse := func(org, reason string, live, mails int) {
+		t.Helper()
+		auditedAt(t, s, at, "203.0.113.1", "suite.purge_order", "", org, "org", "denied", `{"reason":"`+reason+`"}`)
+		if err := s.EvaluateAlerts(at); err != nil {
+			t.Fatal(err)
+		}
+		if a, m := countRows(t, s, `SELECT COUNT(*) FROM alerts WHERE rule='purge_refused'`), countRows(t, s, `SELECT COUNT(*) FROM alert_deliveries`); a != live || m != mails {
+			t.Errorf("%s %s: %d alerts and %d mails, want %d and %d", org, reason, a, m, live, mails)
+		}
+	}
+	refuse("made-up-1", "unknown_org", 1, 1)
+	for i, reason := range []string{"unknown_org", "other_issuer", "invalid_request", "not_found"} {
+		refuse(fmt.Sprintf("made-up-%d", i+2), reason, 1, 1)
+	}
+	refuse("org-a", "unknown_member", 2, 1)
+	refuse("org-b", "current_account", 3, 1)
+	at = at.Add(loginAlertCooldown + time.Minute)
+	refuse("org-c", "unknown_member", 4, 2)
+}
+
 func TestDeliverAlertsStopsAfterCancellation(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()

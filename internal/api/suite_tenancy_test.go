@@ -90,9 +90,9 @@ func golden(t *testing.T, name, got string) {
 
 // multiSuite is a multi-tenant server with kycalendar and kypost, both open to all active
 // users, and two households: A has kycalendar, B has both.
-func multiSuite(t *testing.T) (srv *Server, db *store.Store, orgA, orgB store.OrgID, cleanup func()) {
+func multiSuite(t *testing.T, opts ...func(*config.Config)) (srv *Server, db *store.Store, orgA, orgB store.OrgID, cleanup func()) {
 	t.Helper()
-	srv, db, _, _, _, cleanup = setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
+	srv, db, _, _, _, cleanup = setupTestServerWith(t, append(opts, func(c *config.Config) { c.Tenancy = "multi" })...)
 	createClient(t, db, "kycalendar", "confidential", crypto.HashSHA256("cal-secret"), "", "https://cal.example.test/cb")
 	createClient(t, db, "kypost", "confidential", crypto.HashSHA256("post-secret"), "", "https://mail.example.test/cb")
 	var err error
