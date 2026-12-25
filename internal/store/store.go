@@ -2470,10 +2470,15 @@ func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {
 	return tx.Commit()
 }
 
-// EnrollTOTP stores the authenticator app a signed-in owner set up. A first one ends nothing.
-// Replacing one ends every other sign-in in the same transaction, since whoever held the old
-// app may have opened them; the owner's apps are told that signing in again is enough.
-func (o *OrgStore) EnrollTOTP(m *MFAMethod, keepSessionID string, audit *AuditEvent) error {
+// EnrollTOTP stores the authenticator app a signed-in owner set up with the spent step-up grant
+// of that hash. Replacing one ends every other sign-in in the same transaction, since whoever
+// held the old app may have opened them; so does one set up with a recovery code, since something
+// was lost. The owner's apps are told that signing in again is enough.
+//
+// A first one leaves ordinary sign-ins alone. What the password alone opened before it ends:
+// unspent grants, pairing codes and other sessions that may only enrol a factor. A grant without
+// a factor sets up nothing once there is one (ErrStepUpNeedsFactor).
+func (o *OrgStore) EnrollTOTP(m *MFAMethod, keepSessionID, grantHash string, audit *AuditEvent) error {
 	o.s.prepareAuditForWrite(audit)
 	tx, err := o.s.beginNarrowWrite(o.org, "user:"+m.UserID)
 	if err != nil {
@@ -2483,14 +2488,31 @@ func (o *OrgStore) EnrollTOTP(m *MFAMethod, keepSessionID string, audit *AuditEv
 		if err := requireOrgUserTx(tx, o.org, m.UserID); err != nil {
 			return err
 		}
-		var replaced bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mfa_methods WHERE user_id=? AND method_type='totp')`, m.UserID).Scan(&replaced); err != nil {
+		var replaced, recovered, proved bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mfa_methods WHERE user_id=? AND method_type='totp'),
+ factor_method='recovery' OR EXISTS(SELECT 1 FROM sessions s WHERE s.id=step_up_tokens.session_id AND s.factor_method='recovery'),
+ `+grantHasFactorSQL+`
+ FROM step_up_tokens WHERE token_hash=? AND user_id=? AND session_id=?`, m.UserID, grantHash, m.UserID, keepSessionID).Scan(&replaced, &recovered, &proved); err != nil {
 			return err
 		}
-		if err := setMFAMethodTx(tx, m); err != nil || !replaced {
+		if !proved {
+			return ErrStepUpNeedsFactor
+		}
+		if err := setMFAMethodTx(tx, m); err != nil {
 			return err
 		}
-		return endOtherSessionsTx(tx, o.s.postgres, time.Now().UTC(), logoutTOTPReplaced, m.UserID, keepSessionID)
+		now := time.Now().UTC()
+		if replaced || recovered {
+			return endOtherSessionsTx(tx, o.s.postgres, now, logoutTOTPReplaced, m.UserID, keepSessionID)
+		}
+		if _, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL AND factor_method=''`, now, m.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at=? WHERE user_id=? AND used_at IS NULL`, now, m.UserID); err != nil {
+			return err
+		}
+		_, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, logoutTOTPReplaced, noKeptLinks, `user_id=? AND id<>? AND enrollment_only`, m.UserID, keepSessionID)
+		return err
 	})
 }
 

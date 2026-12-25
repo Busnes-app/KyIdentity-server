@@ -34,6 +34,10 @@ func validFirstPayment(at *int64, now time.Time) error {
 	return nil
 }
 
+// firstPayment is the time to keep of a payment billing reported: never later than this server's
+// own clock, however far billing's runs ahead.
+func firstPayment(at int64, now time.Time) int64 { return min(at, now.Unix()) }
+
 // Billing owns this fact. Repeated payments must never restart or shorten the ramp.
 func recordFirstPaymentTx(tx *sql.Tx, org string, at *int64, now time.Time) error {
 	if at == nil {
@@ -43,7 +47,7 @@ func recordFirstPaymentTx(tx *sql.Tx, org string, at *int64, now time.Time) erro
 		return err
 	}
 	_, err := tx.Exec(`UPDATE orgs SET first_payment_completed_at=?,revision=`+nextOrgRevisionSQL+`,updated_at=?
- WHERE id=? AND kind='customer' AND first_payment_completed_at IS NULL`, *at, now, org)
+ WHERE id=? AND kind='customer' AND first_payment_completed_at IS NULL`, firstPayment(*at, now), now, org)
 	return err
 }
 

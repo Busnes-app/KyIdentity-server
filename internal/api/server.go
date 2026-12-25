@@ -185,7 +185,7 @@ func NewServer(
 	srv.mux = mux
 
 	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(srv.holdAnswers(limitRequestBody(refusePasswordFields(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, mm.CSRFValidate(mux)))))), mux, requestDeadline)
+	handler := withDeadline(srv.holdAnswers(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux)))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
@@ -210,10 +210,14 @@ const maxRequestBody = 256 << 10 // 256 KiB
 
 // requestBodyLimit is larger for exactly one request: a sealed KyDrive record entry.
 func requestBodyLimit(r *http.Request) int64 {
-	if r.Method == http.MethodPut && r.URL.Path == seenHeadsPath {
+	if largeRequest(r) {
 		return seenHeadsMaxBody
 	}
 	return maxRequestBody
+}
+
+func largeRequest(r *http.Request) bool {
+	return r.Method == http.MethodPut && r.URL.Path == seenHeadsPath
 }
 
 func limitRequestBody(next http.Handler) http.Handler {

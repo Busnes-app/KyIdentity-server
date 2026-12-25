@@ -294,3 +294,129 @@ func TestFactorStepUpGrant(t *testing.T) {
 		}
 	}
 }
+
+// A grant for the password alone counts only while its owner has no second factor. This is apart
+// from what EnrollTOTP ends: the grant here is given after the factor, as by a step-up that began
+// before it, and a passkey or a phone ends no grant.
+func TestPasswordGrantEndsWithTheFirstFactor(t *testing.T) {
+	t.Parallel()
+	for name, enroll := range map[string]func(*Store, string) error{
+		"none": func(*Store, string) error { return nil },
+		"totp": func(s *Store, u string) error { return s.SetMFAMethod(newTOTPFor(u), nil) },
+		"phone": func(s *Store, u string) error {
+			return s.UpsertNativeDevice(&NativeDevice{ID: "d", UserID: u, DeviceName: "d", DeviceIdentifier: "d", PublicKey: "k", IsMFAApprover: true})
+		},
+		"passkey": func(s *Store, u string) error {
+			return s.CreateWebAuthnCredential(&WebAuthnCredential{ID: "p", UserID: u, CredentialID: "p", PublicKeySPKI: "k", Name: "p"}, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, user := newStoreWithUser(t, "user")
+			now := time.Now().UTC()
+			session := seedSession(t, s, user.ID, now.Add(time.Hour), now)
+			if err := enroll(s, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, factor := range []string{"", "recovery", "totp"} {
+				want := name == "none" || factor != ""
+				grant := stepUpFor(t, s, user.ID, session, factor)
+				for what, use := range map[string]func(string, string, string, string) (bool, error){"check": s.HasValidStepUpToken, "check factor": s.HasValidFactorStepUpToken} {
+					if ok, err := use(grant, user.ID, session, "op"); err != nil || ok != want {
+						t.Errorf("%q, %s: %v %v, want %v", factor, what, ok, err, want)
+					}
+				}
+				if ok, err := s.ConsumeStepUpToken(grant, user.ID, session, "op"); err != nil || ok != want {
+					t.Errorf("%q, spend: %v %v, want %v", factor, ok, err, want)
+				}
+			}
+		})
+	}
+}
+
+// A first authenticator app leaves ordinary sign-ins alone and ends what the password alone had
+// opened: unspent grants, pairing codes and sessions that may only enrol. A grant without a
+// factor, spent a moment before, replaces nothing.
+func TestFirstAuthenticatorAppEndsWhatThePasswordOpened(t *testing.T) {
+	t.Parallel()
+	s, user := newStoreWithUser(t, "user")
+	other := &User{ID: "other", Username: "other", Email: "other@example.test", Role: "user", Status: "active", PasswordHash: "hash"}
+	if err := s.DefaultOrg().CreateUser(other); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	session := func(u string) string { return seedSession(t, s, u, now.Add(time.Hour), now) }
+	mine, ordinary, enrolling, theirs := session(user.ID), session(user.ID), session(user.ID), session(other.ID)
+	for _, id := range []string{mine, enrolling} {
+		tenancyExec(t, s, `UPDATE sessions SET enrollment_only=TRUE WHERE id='`+id+`'`)
+	}
+	grant, late := stepUpFor(t, s, user.ID, mine, ""), stepUpFor(t, s, user.ID, ordinary, "")
+	open := []string{stepUpFor(t, s, user.ID, mine, ""), stepUpFor(t, s, user.ID, ordinary, "")}
+	kept := stepUpFor(t, s, other.ID, theirs, "")
+	for _, g := range []string{grant, late} {
+		tenancyExec(t, s, `UPDATE step_up_tokens SET used_at=created_at WHERE token_hash='`+g+`'`)
+	}
+	for _, u := range []string{user.ID, other.ID} {
+		if err := s.CreateDevicePairingToken(&DevicePairingToken{ID: uuid.NewString(), UserID: u, TokenHash: uuid.NewString(), PINHash: uuid.NewString(), ProofKey: "k", ExpiresAt: now.Add(time.Minute)}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first := newTOTPFor(user.ID)
+	if err := s.DefaultOrg().EnrollTOTP(first, mine, grant, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{mine, ordinary, theirs} {
+		if count(t, s, `SELECT COUNT(*) FROM sessions WHERE id=?`, id) != 1 {
+			t.Errorf("session %s ended", id)
+		}
+	}
+	if count(t, s, `SELECT COUNT(*) FROM sessions WHERE id=?`, enrolling) != 0 {
+		t.Error("another session that may only enrol goes on")
+	}
+	for _, g := range open {
+		if count(t, s, `SELECT COUNT(*) FROM step_up_tokens WHERE token_hash=? AND used_at IS NULL`, g) != 0 {
+			t.Error("a grant for the password alone is still open")
+		}
+	}
+	if count(t, s, `SELECT COUNT(*) FROM step_up_tokens WHERE token_hash=? AND used_at IS NULL`, kept) != 1 {
+		t.Error("somebody else's grant was spent")
+	}
+	for u, want := range map[string]int{user.ID: 0, other.ID: 1} {
+		if codes, err := s.ListValidDevicePairingTokens(u); err != nil || len(codes) != want {
+			t.Errorf("%s: %d pairing codes %v, want %d", u, len(codes), err, want)
+		}
+	}
+	if err := s.DefaultOrg().EnrollTOTP(newTOTPFor(user.ID), ordinary, late, nil); !errors.Is(err, ErrStepUpNeedsFactor) {
+		t.Errorf("a replacement for the password alone: %v", err)
+	}
+	if m, err := s.GetMFAMethod(user.ID, "totp"); err != nil || m.EncryptedSecret != first.EncryptedSecret {
+		t.Errorf("the authenticator app was replaced: %v", err)
+	}
+}
+
+// A recovery code means something was lost: a first authenticator app set up with one, or from a
+// sign-in with one, ends every other session.
+func TestAuthenticatorAppAfterRecoveryEndsOtherSessions(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		signIn, grant string
+		left          int
+	}{"passkey": {"webauthn", "webauthn", 2}, "recovered sign-in": {"recovery", "webauthn", 1}, "recovery grant": {"webauthn", "recovery", 1}} {
+		t.Run(name, func(t *testing.T) {
+			s, user := newStoreWithUser(t, "user")
+			if err := s.CreateWebAuthnCredential(&WebAuthnCredential{ID: "p", UserID: user.ID, CredentialID: "p", PublicKeySPKI: "k", Name: "p"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			mine := seedSession(t, s, user.ID, now.Add(time.Hour), now)
+			seedSession(t, s, user.ID, now.Add(time.Hour), now)
+			tenancyExec(t, s, `UPDATE sessions SET factor_method='`+c.signIn+`' WHERE id='`+mine+`'`)
+			if err := s.DefaultOrg().EnrollTOTP(newTOTPFor(user.ID), mine, stepUpFor(t, s, user.ID, mine, c.grant), nil); err != nil {
+				t.Fatal(err)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM sessions WHERE user_id=?`, user.ID); n != c.left || count(t, s, `SELECT COUNT(*) FROM sessions WHERE id=?`, mine) != 1 {
+				t.Fatalf("%d sessions left, want %d", n, c.left)
+			}
+		})
+	}
+}

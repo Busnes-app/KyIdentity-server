@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -157,6 +159,49 @@ func TestExternalSendIsOnEveryEntry(t *testing.T) {
 			}
 			if !bytes.Contains(raw, []byte(`"external_send":"none"`)) || bytes.Contains(raw, []byte("external_send_since")) {
 				t.Errorf("%s, %s: %s", client, want[o.ID], raw)
+			}
+		}
+	}
+}
+
+// The time kept of a payment, also in the audit entry, is never later than this server's own.
+func TestFirstPaymentAheadIsKeptAsNow(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "payment.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
+	t.Cleanup(func() { s.Close() })
+	platformTestTokenRow(t, s)
+	for i, ahead := range []time.Duration{-time.Hour, 0, billingClockSkew} {
+		unpaid, _ := platformOrg(t, s, fmt.Sprint("later", i))
+		for action, pay := range map[string]func(*sql.Tx, time.Time, *int64) (*PlatformOrg, error){
+			"platform.org_created": func(tx *sql.Tx, now time.Time, at *int64) (*PlatformOrg, error) {
+				ref := fmt.Sprint("first", i)
+				_, o, _, err := s.Platform().CreateOrg(tx, now, testCaller, NewOrg{Name: ref, HomeRegion: "us-east-2", Plan: "family", MaxSeats: 5,
+					StorageBytes: 10 << 30, HolderEmail: ref + "@example.test", HolderName: "H", BillingRef: ref, Revision: 1, FirstPaymentCompletedAt: at}, ref)
+				return o, err
+			},
+			"platform.org_updated": func(tx *sql.Tx, now time.Time, at *int64) (*PlatformOrg, error) {
+				o, _, err := s.Platform().PatchOrg(tx, now, testCaller, unpaid.ID, OrgPatch{Revision: 2, FirstPaymentCompletedAt: at})
+				return o, err
+			},
+		} {
+			var want int64
+			o, err := lifecycle(s, fmt.Sprint(action, i), func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+				at := now.Add(ahead).Unix()
+				want = min(at, now.Unix())
+				return pay(tx, now, &at)
+			})
+			if err != nil {
+				t.Fatal(action, err)
+			}
+			var details string
+			if err := s.db.QueryRow(`SELECT details_json FROM audit_events WHERE target_id=? AND action=?`, o.ID, action).Scan(&details); err != nil {
+				t.Fatal(action, err)
+			}
+			if o.FirstPaymentCompletedAt == nil || *o.FirstPaymentCompletedAt != want || !strings.Contains(details, fmt.Sprintf(`"first_payment_completed_at":%d`, want)) {
+				t.Errorf("%s, %s ahead: %v, %s, want %d", action, ahead, o.FirstPaymentCompletedAt, details, want)
 			}
 		}
 	}
