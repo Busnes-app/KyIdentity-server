@@ -82,26 +82,49 @@ func (h *WebAuthnHandler) activateHostedPasskey(w http.ResponseWriter, r *http.R
 		return
 	}
 	enrolled.Committed()
+	h.passkeyOnly.set(true, h.middleware.now())
 	writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
 // passkeyOnlyCache holds whether the sign-in page offers a sign-in by passkey alone. The
-// page asks on every load, so the database is read at most once a minute.
+// page asks on every load, so a yes is kept for a minute. A no is kept only for seconds: the
+// first such account may just have been made on another replica.
 type passkeyOnlyCache struct {
 	mu   sync.Mutex
 	used bool
 	at   time.Time
 }
 
-func (c *passkeyOnlyCache) inUse(m *MiddlewareManager) bool {
+func (c *passkeyOnlyCache) set(used bool, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if now := m.now(); c.at.IsZero() || now.Sub(c.at) > time.Minute || now.Before(c.at) {
-		if used, err := m.store.HostedPasskeyInUse(); err != nil {
-			log.Printf("passkey sign-in: %v", err) // keep the last answer
-		} else {
-			c.used, c.at = used, now
-		}
+	c.used, c.at = used, at
+}
+
+// inUse reads the database without holding the lock. When it can't, the page offers the
+// button: one too many leads nowhere, a missing one locks its account out.
+func (c *passkeyOnlyCache) inUse(m *MiddlewareManager) bool {
+	now := m.now()
+	c.mu.Lock()
+	used, at := c.used, c.at
+	c.mu.Unlock()
+	keep := 5 * time.Second
+	if used {
+		keep = time.Minute
+	}
+	if !at.IsZero() && !now.Before(at) && now.Sub(at) <= keep {
+		return used
+	}
+	used, err := m.store.HostedPasskeyInUse()
+	if err != nil {
+		log.Printf("passkey sign-in: %v", err)
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// An answer read before somebody else's newer one doesn't replace it.
+	if used || c.at.Equal(at) {
+		c.used, c.at = used, now
 	}
 	return c.used
 }
@@ -120,10 +143,7 @@ func (h *WebAuthnHandler) beginHostedPasskeyLogin(w http.ResponseWriter, r *http
 	if u != nil {
 		challenge, err = h.issueSignInChallenge(u.ID, hostedAuthentication, store.AuthorityStamp(u.AuthorityVersion))
 	} else {
-		// An unknown address receives the same options, with no usable challenge.
-		var raw []byte
-		raw, err = crypto.GenerateRandomBytes(32)
-		challenge = passkeyB64.EncodeToString(raw)
+		challenge, err = h.decoyChallenge()
 	}
 	if err != nil {
 		stepUpInternalError(w)

@@ -269,6 +269,9 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Address = strings.TrimSpace(powAccount(r, req.Address))
+	if !s.onboarding.forgotTargetOpen(w, r, req.Address) {
+		return
+	}
 	writeGroupJSON(w, map[string]any{"success": true, "message": recoveryStartMessage})
 	// The source cap keys on the rotating address token (IPv6 by /64, #477), never the address.
 	ip, ua, source := s.middleware.ClientIP(r), r.UserAgent(), s.middleware.rateLimitIP(r)
@@ -285,7 +288,7 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 
 // startRecovery queues a message for a completed holder with that verified contact and
 // reports whether it did. Anybody else whose verified sign-in email is the contact gets the
-// ordinary reset link: an invited member has no separate recovery contact.
+// ordinary reset link (startMemberReset): an invited member has no separate recovery contact.
 func (s *Server) startRecovery(req recoveryStartRequest, ip, ua, source string) bool {
 	address := strings.ToLower(req.Address)
 	var to string
@@ -313,9 +316,7 @@ func (s *Server) startRecovery(req recoveryStartRequest, ip, ua, source string) 
 			return false
 		}
 		p.Proof, p.Expires = crypto.HashSHA256(link), now.Add(recoveryLinkTTL)
-		subject = "Reset your password"
-		body = "A password reset was requested for " + address + ". Open this link within 15 minutes to choose a new password:\r\n\r\n" +
-			s.cfg.IssuerURL + "/recover#token=" + link + "\r\n\r\n" + recoveryDataCopy + "\r\n\r\nIf you did not ask for this, ignore this message; your password is unchanged.\r\n"
+		subject, body = resetMail(address, s.cfg.IssuerURL+"/recover#token="+link)
 	} else {
 		var err error
 		code, err = crypto.GenerateRandomPIN(6)
@@ -338,12 +339,53 @@ func (s *Server) startRecovery(req recoveryStartRequest, ip, ua, source string) 
 	if err != nil {
 		log.Print("recovery start: store error")
 	}
-	sent := issued
 	if !issued && err == nil && req.Kind == "email" {
-		sent = s.onboarding.forgot(req.Address, to, ip, ua)
+		issued = s.startMemberReset(req.Address, to, ip, ua, source)
 	}
-	s.audit.Observe("auth.recovery_requested", "", "", "", "user", ip, ua, map[bool]string{true: "success", false: "denied"}[sent], map[string]any{"kind": req.Kind})
+	s.audit.Observe("auth.recovery_requested", "", "", "", "user", ip, ua, map[bool]string{true: "success", false: "denied"}[issued], map[string]any{"kind": req.Kind})
 	return issued
+}
+
+// resetMail is the message with a reset link, which lives recoveryLinkTTL.
+func resetMail(address, link string) (subject, body string) {
+	return "Reset your password", "A password reset was requested for " + address + ". Open this link within 15 minutes to choose a new password:\r\n\r\n" +
+		link + "\r\n\r\n" + recoveryDataCopy + "\r\n\r\nIf you did not ask for this, ignore this message; your password is unchanged.\r\n"
+}
+
+// startMemberReset queues the ordinary reset link for the account id names when contact is its
+// own verified email, under the budgets and the delivery of every other recovery message.
+func (s *Server) startMemberReset(id, contact, ip, ua, source string) bool {
+	u := s.onboarding.resetAccount(id)
+	if u == nil {
+		return false
+	}
+	if own, ok := canonicalRecoveryEmail(u.Email); !ok || own != contact {
+		return false
+	}
+	raw, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		return false
+	}
+	pending := s.audit.Prepare("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "success", map[string]any{"delivery": "email"})
+	err = s.store.StartMemberReset(u.Org(), u.ID, u.Email, raw, recoveryLinkTTL, store.RecoverySend{Channel: "email", Dest: s.recoveryDigest("email", contact), Source: source},
+		func(recipient string) (store.RecoveryMessage, error) {
+			subject, body := resetMail(u.Username, s.onboarding.link("reset", raw))
+			return s.recoveryMessage("email", recipient, subject, body, time.Now().UTC().Add(recoveryLinkTTL))
+		}, pending.Row)
+	if err == nil {
+		pending.Committed()
+		return true
+	}
+	reason := "not_eligible"
+	switch {
+	case errors.Is(err, store.ErrRecoveryBudget):
+		reason = "rate_limited"
+	case !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrAddressChanged) && !errors.Is(err, store.ErrEmailUnsettled):
+		log.Printf("password reset for %s: %v", u.ID, err)
+		reason = "error"
+	}
+	s.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": reason})
+	return false
 }
 
 // recoveryRedeem trades an emailed link, or an SMS code with its address, for a reset
@@ -401,9 +443,7 @@ func (h *WebAuthnHandler) beginRecoveryPasskey(w http.ResponseWriter, r *http.Re
 	if u != nil {
 		challenge, err = h.issueChallenge(u.ID, recoveryAssertion)
 	} else {
-		var b []byte
-		b, err = crypto.GenerateRandomBytes(32)
-		challenge = passkeyB64.EncodeToString(b)
+		challenge, err = h.decoyChallenge()
 	}
 	if err != nil {
 		stepUpInternalError(w)
