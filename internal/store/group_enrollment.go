@@ -111,6 +111,9 @@ func (s *Store) GroupEnrollmentPolicy(groupID string) (EnrollmentPolicy, error) 
 // Policy membership changes invalidate old grants even on relaxation. Otherwise a
 // remove/re-add could revive an old code or online token before it expires.
 func invalidateUserEnrollmentTx(tx *sql.Tx, users ...string) error {
+	if len(users) == 0 {
+		return nil
+	}
 	theirs, ids := inListSQL(`user_id`, users)
 	for _, query := range []string{`DELETE FROM authorization_codes WHERE `, `DELETE FROM authorization_interactions WHERE `,
 		`DELETE FROM forward_codes WHERE `, `DELETE FROM forward_sessions WHERE `} {
