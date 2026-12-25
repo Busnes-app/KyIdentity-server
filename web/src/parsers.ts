@@ -359,6 +359,7 @@ export function parseApplications(value: unknown): Application[] {
       description: optStr(a, 'description'),
       sortOrder: typeof a.sortOrder === 'number' ? a.sortOrder : undefined,
       enabled: a.enabled !== false,
+      ...(a.portal === true ? { portal: true } : {}),
     };
   });
 }
@@ -807,7 +808,7 @@ function enrollmentMethods(value: unknown): string[] {
  return methods;
 }
 export function parseEnrollmentStatus(value: unknown): EnrollmentStatus {
- const o=obj(value,'enrollment status');return {required:requiredBool(o,'required'),allowedMethods:enrollmentMethods(o.allowedMethods),deadline:directoryCount(o,'deadline'),enrolled:requiredBool(o,'enrolled'),restricted:requiredBool(o,'restricted'),...(o.exportOnly===true?{exportOnly:true}:{}),...(o.paymentPaused===true?{paymentPaused:true}:{}),...(o.accountHolder===true?{accountHolder:true}:{}),...(o.exportUntil!==undefined?{exportUntil:directoryCount(o,'exportUntil')}:{})};
+ const o=obj(value,'enrollment status');return {required:requiredBool(o,'required'),allowedMethods:enrollmentMethods(o.allowedMethods),deadline:directoryCount(o,'deadline'),enrolled:requiredBool(o,'enrolled'),restricted:requiredBool(o,'restricted'),...(o.exportOnly===true?{exportOnly:true}:{}),...(o.paymentPaused===true?{paymentPaused:true}:{}),...(o.accountHolder===true?{accountHolder:true}:{}),...(o.exportUntil!==undefined?{exportUntil:directoryCount(o,'exportUntil')}:{}),...(o.endReason==='holder'||o.endReason==='trial'||o.endReason==='payment'||o.endReason==='plan'?{endReason:o.endReason}:{})};
 }
 function enrollmentScope(o: Record<string, unknown>): EnrollmentPolicy['scope'] {
  const scope = str(o, 'scope');

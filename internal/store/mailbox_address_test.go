@@ -282,12 +282,12 @@ func TestRemovingAUsedSuiteDomainIsRefused(t *testing.T) {
 func TestMailboxAddressPayloadEntry(t *testing.T) {
 	t.Parallel()
 	u := &User{ID: "u1", Username: "a@gmail.example", Email: "a@gmail.example", Role: "user", Status: "active"}
-	plain, err := scimUserPayload(u, true)
+	plain, err := scimUserPayload(u, u.Username, true)
 	if err != nil || strings.Contains(string(plain), MailboxEmailType) {
 		t.Fatalf("no mailbox address: %s %v", plain, err)
 	}
 	u.MailboxAddress = "a@example.com"
-	b, err := scimUserPayload(u, true)
+	b, err := scimUserPayload(u, u.Username, true)
 	if err != nil {
 		t.Fatal(err)
 	}
