@@ -18,11 +18,11 @@ export const resyncQuestion = (s: PairedSystem) =>
 export const retryQuestion = (app: string) =>
   `Send this account to '${app}' again? If the person is deleted here, a suite app deletes them too, and that can’t be undone.`;
 
-/** Queues every account for the app and returns how many it names as what. */
-export async function resyncApp(system: PairedSystem, requestGrant: RequestGrant) {
+/** Queues every account for the app and returns how many it names as what. A recovery run names itself by its nonce. */
+export async function resyncApp(system: PairedSystem, requestGrant: RequestGrant, nonce?: string) {
   const path = `/api/admin/systems/${encodeURIComponent(system.id)}/resync`;
   const stepUpToken = await requestGrant(resyncQuestion(system), `POST ${path}`);
-  return apiJson(path, parseResyncCounts, { method: 'POST', stepUpToken });
+  return apiJson(path, parseResyncCounts, { method: 'POST', stepUpToken, ...(nonce && { body: JSON.stringify({ nonce }) }) });
 }
 
 export async function retryDelivery(app: { id: string; name: string }, userId: string, requestGrant: RequestGrant) {

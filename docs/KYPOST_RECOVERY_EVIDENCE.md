@@ -23,7 +23,7 @@ for global administrators. Its first page shows the connection's ID, which KyPos
 needs. Paste one request from KyPost. The dialog shows the connection, the
 server, the run, the part and the number of people. For a request of a run in parts it also
 has **Start the resync of this run** ([why](#a-run-starts-with-a-resync)). It asks for one
-confirmation for each answer, and offers the answer to copy or to save as a file, in the form KyPost takes: `bodyBase64`, `signature`,
+confirmation for the resync and one for each answer, and offers the answer to copy or to save as a file, in the form KyPost takes: `bodyBase64`, `signature`,
 `timestamp`, `eventType` and `eventId`. It signs evidence of both versions and the
 [statement for the release](#statement-for-the-release). It keeps nothing: closing it forgets
 the request and the answer. A request doesn't name its connection, so compare the server shown
