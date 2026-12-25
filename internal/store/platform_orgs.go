@@ -316,7 +316,11 @@ type NewGuidedOrg struct {
 }
 
 // Invite is an activation link to mail after the transaction commits. Raw is never stored.
-type Invite struct{ UserID, Email, Name, Raw string }
+// Member is false for the org's account holder.
+type Invite struct {
+	UserID, Email, Name, Raw string
+	Member                   bool
+}
 
 func validOrgText(name, plan string) bool {
 	return strings.TrimSpace(name) != "" && len(name) <= 200 && len(plan) <= 64
