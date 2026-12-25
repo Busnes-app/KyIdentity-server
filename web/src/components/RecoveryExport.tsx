@@ -86,10 +86,10 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
               placeholder={'{"version":2,"nonce":"…"}'} value={text} onChange={e => setText(e.target.value)} />
           </div>
           {alert}
-        </div>
         <div className="modal-footer">
           <button type="button" className="secondary-btn" onClick={onClose}>Cancel</button>
           <button type="submit" className="primary-btn" disabled={!text.trim()}>Review</button>
+        </div>
         </div>
       </form> : <>
         <div className="modal-body">
@@ -100,20 +100,20 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
             {request.people !== undefined && <><dt>People</dt><dd>{people(request.people)}{request.parts && request.parts > 1 ? ` in this part, ${people(request.setCount ?? 0)} in all parts` : ''}</dd></>}
             <dt>Recovery run</dt><dd><code>{request.nonce}</code></dd>
           </dl>
-          {!signed && <p className="modal-desc">Sign only if you started this recovery. {names.mail} uses the answer to decide who can sign in there again.</p>}
-          {signed && !expired && <div className="alert-box success" role="status"><div>
+          {!signed && <p className="modal-desc mt-3">Sign only if you started this recovery. {names.mail} uses the answer to decide who can sign in there again.</p>}
+          {signed && !expired && <div className="alert-box success mt-3" role="status"><div>
             <p>Signed. {names.mail} accepts it until {signed.until.toLocaleTimeString()}.</p>
             {request.kind === 'evidence' && <p>It contains names and email addresses. Delete the file after the recovery.</p>}
           </div></div>}
-          {signed && expired && <div className="alert-box" role="status">This answer has run out. Sign it again.</div>}
+          {signed && expired && <div className="alert-box mt-3" role="status">This answer has run out. Sign it again.</div>}
           {alert}
-        </div>
         <div className="modal-footer">
           <button type="button" className="secondary-btn" disabled={busy} onClick={startOver}>{signed ? 'Next request' : 'Back'}</button>
           {signed && !expired ? <>
             <button type="button" className="secondary-btn" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
             <button type="button" className="primary-btn" onClick={save}>Save as file</button>
           </> : <button type="button" className="primary-btn" disabled={busy} onClick={() => void sign()}>{busy ? 'Signing…' : signed ? 'Sign again' : 'Sign'}</button>}
+        </div>
         </div>
       </>}
     </Modal>
