@@ -740,8 +740,9 @@ func (p *PlatformStore) ScheduleDeletion(tx *sql.Tx, now time.Time, c PlatformCa
 }
 
 func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCaller, o *PlatformOrg, status, reason string, deleteAfter *int64, event string, revision int64) (*PlatformOrg, error) {
-	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,hosted_expiry_at=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
-		status, reason, deleteAfter, now, o.ID); err != nil {
+	// Only opening it, which names the present restore (ResumeOrg), ends a restore's hold.
+	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,hosted_expiry_at=NULL,restore_hold=CASE WHEN ?='active' THEN '' ELSE restore_hold END,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
+		status, reason, deleteAfter, status, now, o.ID); err != nil {
 		return nil, erasureError(err)
 	}
 	if status != "active" {
@@ -855,7 +856,7 @@ func (p *PlatformStore) ResumeOrgForStaff(org OrgID, expectedRevision int64, aud
 		return nil, &StaleRevisionError{Current: o.OrgRevision}
 	}
 	c := PlatformCaller{TokenID: audit.ActorID, IP: audit.IPAddress, UserAgent: audit.UserAgent, ActorUsername: audit.ActorUsername}
-	if _, err := tx.Exec(`UPDATE orgs SET status='active',status_reason='',delete_after=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, o.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE orgs SET status='active',status_reason='',restore_hold='',delete_after=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, o.ID); err != nil {
 		return nil, erasureError(err)
 	}
 	if err := queuePlatformEventTx(tx, o.ID, "org.resumed", "", "", now); err != nil {

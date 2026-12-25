@@ -202,7 +202,7 @@ export const App: React.FC = () => {
             {activeTab === 'admin-groups' && <AdminGroups key={groupUser?.id ?? 'all'} user={groupUser} onClearUser={() => setGroupUser(null)} />}
             {activeTab === 'admin-app-registry' && <AdminAppRegistry onManageLaunchers={() => setActiveTab('admin-launchers')} />}
             {activeTab === 'admin-launchers' && <UserDashboard key="manage-launchers" manage user={currentUser} onNavigateToDevices={() => setActiveTab('settings/account')} />}
-            {activeTab === 'admin-systems' && <AdminSystems />}
+            {activeTab === 'admin-systems' && <AdminSystems canSign={currentUser.access?.admin} />}
             {activeTab === 'admin-clients' && <AdminClients />}
             {activeTab === 'admin-audit' && <AdminAudit />}
             {activeTab === 'admin-backup' && (currentUser.keyringEligible === undefined ? <AdminBackup /> : <p className="text-muted">This server is backed up by its operator.</p>)}

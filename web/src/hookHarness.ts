@@ -32,6 +32,13 @@ export function hookHarness() {
       rerender = null;
       scheduled = false;
     },
+    /** What the component keeps now, for a test that something is gone. */
+    state: () => [...states],
+    /** Runs the effects' clean-ups as React does when the component goes. */
+    unmount() {
+      for (const e of effects) e?.cleanup?.();
+      effects = [];
+    },
     setRerender(fn: () => void) {
       rerender = fn;
     },
