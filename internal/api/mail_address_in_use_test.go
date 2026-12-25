@@ -926,7 +926,7 @@ func TestUnsettledEmailGetsNoAccessRequestNotice(t *testing.T) {
 	if n := notify(); n != 1 {
 		t.Fatalf("%d connections to the relay with an unsettled email", n)
 	}
-	wantHeld(t, srv, db, u.Email, "KySignOn access request approved", "Your request for access to Drive was approved.")
+	wantHeld(t, srv, db, u.Email, "KyIdentity access request approved", "Your request for access to Drive was approved.")
 }
 
 // wantHeld settles every email and wants exactly this one notice sent then.
