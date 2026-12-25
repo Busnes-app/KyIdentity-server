@@ -2861,6 +2861,14 @@ func (s *Store) CreateWebAuthnChallenge(ch *WebAuthnChallenge) error {
 	return err
 }
 
+// RecordDecoyChallenge is the write a passkey ceremony begun for an unknown address makes in
+// place of CreateWebAuthnChallenge, so the two take the same work. Nothing reads the row and
+// the sweep of login_decoys drops it.
+func (s *Store) RecordDecoyChallenge(id string) error {
+	_, err := s.atomicDB().Exec(`INSERT INTO login_decoys (decoy_id, source, failures, last_failure_at) VALUES (?, 'passkey', 0, ?)`, id, time.Now().UTC())
+	return err
+}
+
 // ConsumeSignInChallenge is ConsumeWebAuthnChallenge for a sign-in: it also returns the
 // AuthorityStamp the challenge was issued with ("" when spent is false or none was kept).
 func (s *Store) ConsumeSignInChallenge(challenge, purpose, userID string) (spent bool, authority string, err error) {
