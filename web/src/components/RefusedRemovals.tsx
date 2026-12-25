@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiJson, errorMessage } from '../api';
-import { parseRefusedRemovals, parseSuccess } from '../parsers';
+import { parseRefusedRemovals } from '../parsers';
+import { isCancelled, useStepUp } from './StepUpPrompt';
+import { retryDelivery } from '../resend';
 
 export type RefusedRemovalTask = ReturnType<typeof parseRefusedRemovals>[number];
 
@@ -8,7 +10,7 @@ export function RefusedRemovalsTable({ tasks, message, busyKey, onRetry }: {
   tasks: RefusedRemovalTask[];
   message: string;
   busyKey: string;
-  onRetry: (systemId: string, userId: string) => void;
+  onRetry: (task: RefusedRemovalTask) => void;
 }) {
   return <section className="table-card" aria-label="Refused removals" style={{ padding: '1rem', marginBottom: '1rem' }}>
     <h3>Refused removals</h3>
@@ -20,7 +22,7 @@ export function RefusedRemovalsTable({ tasks, message, busyKey, onRetry }: {
         return <tr key={key}><td>{t.systemName}</td><td>{t.username || <span className="cell-id">{t.userId}</span>}</td>
           <td>HTTP {t.httpStatus}{t.errorBody && <><br /><span className="cell-id">{t.errorBody}</span></>}</td>
           <td>{new Date(t.firstSeenAt).toLocaleString()}</td><td>{t.attempts}</td>
-          <td><button type="button" className="secondary-btn sm" disabled={busyKey !== ''} onClick={() => onRetry(t.systemId, t.userId)}>Retry</button></td></tr>;
+          <td><button type="button" className="secondary-btn sm" disabled={busyKey !== ''} onClick={() => onRetry(t)}>Retry</button></td></tr>;
       })}</tbody></table>
   </section>;
 }
@@ -31,6 +33,7 @@ export function RefusedRemovals() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busyKey, setBusyKey] = useState('');
+  const { requestGrant, stepUpPrompt } = useStepUp();
   const load = useCallback(() => {
     apiJson('/api/admin/directory-tasks', parseRefusedRemovals).then(
       rows => { setError(''); setTasks(rows); },
@@ -38,21 +41,20 @@ export function RefusedRemovals() {
     );
   }, []);
   useEffect(() => { load(); }, [load]);
-  async function retry(systemId: string, userId: string) {
-    const key = `${systemId}/${userId}`;
-    setBusyKey(key);
+  async function retry(t: RefusedRemovalTask) {
+    setBusyKey(`${t.systemId}/${t.userId}`);
     setMessage('');
     try {
-      await apiJson(`/api/admin/systems/${encodeURIComponent(systemId)}/provisioning/${encodeURIComponent(userId)}/retry`, parseSuccess, { method: 'POST' });
+      await retryDelivery({ id: t.systemId, name: t.systemName }, t.userId, requestGrant);
       setMessage('Removal re-queued for delivery.');
       load();
     } catch (err) {
-      setMessage(errorMessage(err, 'Could not retry removal'));
+      if (!isCancelled(err)) setMessage(errorMessage(err, 'Could not retry removal'));
     } finally {
       setBusyKey('');
     }
   }
   if (error) return <div className="alert-box error" role="alert">{error}</div>;
   if (tasks.length === 0) return null;
-  return <RefusedRemovalsTable tasks={tasks} message={message} busyKey={busyKey} onRetry={(s, u) => void retry(s, u)} />;
+  return <>{stepUpPrompt}<RefusedRemovalsTable tasks={tasks} message={message} busyKey={busyKey} onRetry={(t) => void retry(t)} /></>;
 }
