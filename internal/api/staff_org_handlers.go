@@ -112,18 +112,17 @@ func (h *AdminHandler) OrgLimits(w http.ResponseWriter, r *http.Request) {
 			staffPlatformError(w, err)
 			return
 		}
-		// What staff need to settle a hold, and KyIdentity knows.
-		var last *time.Time
+		facts := &store.HeldFacts{}
 		if org.RestoreHold != "" {
-			if last, err = h.store.Platform().LastSignIn(orgStore(r).ID()); err != nil {
+			if facts, err = h.store.Platform().HeldFacts(orgStore(r).ID()); err != nil {
 				staffPlatformError(w, err)
 				return
 			}
 		}
 		writeGroupJSON(w, struct {
 			*store.PlatformOrg
-			LastSignIn *time.Time `json:"last_sign_in,omitempty"`
-		}{org, last})
+			*store.HeldFacts
+		}{org, facts})
 		return
 	}
 	var req struct {

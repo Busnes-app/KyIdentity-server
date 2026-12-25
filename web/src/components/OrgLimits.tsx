@@ -20,6 +20,8 @@ export interface OrgLimitsData {
   restore_hold: string;
   /** Sent for a held organisation, if the activity log knows one. */
   last_sign_in: string;
+  /** Staff may open it although the backup had it closed, or nothing but the restore closes it. */
+  can_open: boolean;
   storage_usage: Record<string, { used_bytes: number; reported_at: number }>;
 }
 export function parseOrgLimits(v: unknown): OrgLimitsData {
@@ -27,7 +29,7 @@ export function parseOrgLimits(v: unknown): OrgLimitsData {
   const keys = ['max_seats', 'seats_used', 'storage_bytes', 'storage_per_seat_bytes', 'pool_bytes', 'used_bytes', 'revision', 'org_revision'];
   for (const k of keys) if (typeof v[k] !== 'number' || !Number.isSafeInteger(v[k]) || v[k] < 0) throw new Error('Organisation limits are malformed');
   if (v.restore_hold !== undefined && typeof v.restore_hold !== 'string' || v.last_sign_in !== undefined && typeof v.last_sign_in !== 'string' ||
-    v.delete_after !== undefined && v.delete_after !== null && !Number.isSafeInteger(v.delete_after)) throw new Error('Restore hold is malformed');
+    v.can_open !== undefined && typeof v.can_open !== 'boolean' || v.delete_after !== undefined && v.delete_after !== null && !Number.isSafeInteger(v.delete_after)) throw new Error('Restore hold is malformed');
   if (typeof v.plan !== 'string' || typeof v.status !== 'string' || typeof v.status_reason !== 'string' || !isRecord(v.storage_usage)) throw new Error('Organisation limits are malformed');
   const usage: OrgLimitsData['storage_usage'] = {};
   for (const [app, u] of Object.entries(v.storage_usage)) {
@@ -35,7 +37,7 @@ export function parseOrgLimits(v: unknown): OrgLimitsData {
     usage[app] = { used_bytes: u.used_bytes, reported_at: u.reported_at };
   }
   // Each field was checked at the JSON boundary above.
-  return { max_seats: Number(v.max_seats), seats_used: Number(v.seats_used), storage_bytes: Number(v.storage_bytes), storage_per_seat_bytes: Number(v.storage_per_seat_bytes), pool_bytes: Number(v.pool_bytes), used_bytes: Number(v.used_bytes), revision: Number(v.revision), org_revision: Number(v.org_revision), plan: v.plan, status: v.status, status_reason: v.status_reason, delete_after: Number(v.delete_after ?? 0), restore_hold: typeof v.restore_hold === 'string' ? v.restore_hold : '', last_sign_in: typeof v.last_sign_in === 'string' ? v.last_sign_in : '', storage_usage: usage };
+  return { max_seats: Number(v.max_seats), seats_used: Number(v.seats_used), storage_bytes: Number(v.storage_bytes), storage_per_seat_bytes: Number(v.storage_per_seat_bytes), pool_bytes: Number(v.pool_bytes), used_bytes: Number(v.used_bytes), revision: Number(v.revision), org_revision: Number(v.org_revision), plan: v.plan, status: v.status, status_reason: v.status_reason, delete_after: Number(v.delete_after ?? 0), restore_hold: typeof v.restore_hold === 'string' ? v.restore_hold : '', last_sign_in: typeof v.last_sign_in === 'string' ? v.last_sign_in : '', can_open: v.can_open === true, storage_usage: usage };
 }
 
 /** What staff decide about a held organisation (POST /api/admin/org/restore-hold). */
@@ -55,19 +57,18 @@ export function backupState(status: string, reason: string): string {
 }
 
 /**
- * The end of a restore hold, decided by staff. Only an organisation that nothing but the
- * restore closes can be opened here; one that was closed in the backup goes on closed, and
- * billing opens it as on any other day.
+ * The end of a restore hold, decided by staff. The server says what can be opened: not what was
+ * closed for abuse, by us, or by its account holder's own deletion.
  */
 export function RestoreHoldBox({ data, busy, onDecide }: {
-  data: Pick<OrgLimitsData, 'restore_hold' | 'plan' | 'status' | 'status_reason' | 'delete_after' | 'last_sign_in'>;
+  data: Pick<OrgLimitsData, 'restore_hold' | 'plan' | 'status' | 'status_reason' | 'delete_after' | 'last_sign_in' | 'can_open'>;
   busy: boolean;
   onDecide: (decision: RestoreDecision) => void;
 }) {
   const [reason, setReason] = useState<ClosedReason | ''>(isClosedReason(data.status_reason) ? data.status_reason : '');
   if (!data.restore_hold) return null;
   const scheduled = data.status === 'deletion_scheduled';
-  const opens = data.status_reason === 'restore_reconciliation' && !scheduled;
+  const wasOpen = data.status_reason === 'restore_reconciliation' && !scheduled;
   return <section className="alert-box" aria-label="Restore hold"><div>
     <p role="status"><strong>A restore holds this organisation.</strong> Compare it with billing’s own report before you decide: this page shows only what the backup says, and billing isn’t asked.</p>
     <ul>
@@ -75,12 +76,15 @@ export function RestoreHoldBox({ data, busy, onDecide }: {
       <li>In the backup: {backupState(data.status, data.status_reason)}{scheduled && data.delete_after > 0 && ` on ${new Date(data.delete_after * 1000).toLocaleDateString()}`}</li>
       <li>Last sign-in: {data.last_sign_in ? new Date(data.last_sign_in).toLocaleString() : 'none in the activity log'}</li>
     </ul>
+    {data.can_open && <>
+      {!wasOpen && <p>In the backup this organisation was {scheduled ? 'due for deletion' : 'unpaid'}. Open it only if billing shows it as paid now.{scheduled && ' That takes the deletion back.'}</p>}
+      <p><button type="button" className="secondary-btn" disabled={busy} onClick={() => onDecide({ status: 'active', status_reason: '' })}>Open</button></p>
+    </>}
     {scheduled ? <>
-      <p>The deletion goes on, on a day at least 7 days from now. If the customer has taken it back since, billing opens the organisation before then.</p>
+      <p>{data.can_open ? 'Otherwise the' : 'The'} deletion goes on, on a day at least 7 days from now.</p>
       <button type="button" className="secondary-btn" disabled={busy} onClick={() => onDecide({ status: 'deletion_scheduled', status_reason: '' })}>End the hold, keep the deletion</button>
     </> : <>
-      {opens && <p><button type="button" className="secondary-btn" disabled={busy} onClick={() => onDecide({ status: 'active', status_reason: '' })}>Open</button></p>}
-      {!opens && <p>It was closed before the restore, so it stays closed here. Billing can open it once the hold has ended.</p>}
+      {!data.can_open && <p>It was closed for this reason before the restore, so it stays closed here. After that it can be opened in the ordinary way.</p>}
       <div className="form-group">
         <label className="form-label" htmlFor="restore-reason">Keep closed because of</label>
         <select className="form-input" id="restore-reason" value={reason} disabled={busy} onChange={e => setReason(isClosedReason(e.target.value) ? e.target.value : '')}>
