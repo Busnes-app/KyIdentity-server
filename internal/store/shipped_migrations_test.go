@@ -192,18 +192,24 @@ func TestVersions61And62FollowVersion63(t *testing.T) {
 		return schemaText(t, s), count(t, s, `SELECT COUNT(*) FROM schema_migrations WHERE version IN (61,62)`)
 	}
 	dir := t.TempDir()
-	fresh, _ := open(filepath.Join(dir, "fresh.db"), saved)
+	latest, _ := open(filepath.Join(dir, "latest.db"), saved)
+	// The builds of that time end at 63; a later version may replace what 62 made.
+	then := slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version > 63 })
+	fresh, _ := open(filepath.Join(dir, "fresh.db"), then)
 	for from := 61; from <= 62; from++ {
-		between := slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= from && m.version <= 62 })
+		between := slices.DeleteFunc(slices.Clone(then), func(m migration) bool { return m.version >= from && m.version <= 62 })
 		path := filepath.Join(dir, strconv.Itoa(from)+".db")
 		if _, late := open(path, between); late != from-61 {
 			t.Fatalf("a build without versions %d to 62 has %d of them", from, late)
 		}
-		if upgraded, late := open(path, saved); late != 2 || upgraded != fresh {
+		if upgraded, late := open(path, then); late != 2 || upgraded != fresh {
 			t.Fatalf("versions %d to 62 after 63: %d present, same schema as a new database: %v", from, late, upgraded == fresh)
 		}
 		if after, _ := open(path, between); after != fresh {
 			t.Fatalf("the build without versions %d to 62 changed the schema", from)
+		}
+		if upgraded, _ := open(path, saved); upgraded != latest {
+			t.Fatalf("a database that got versions %d to 62 after 63 differs from a new one at the latest version", from)
 		}
 	}
 }
