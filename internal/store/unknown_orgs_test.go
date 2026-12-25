@@ -46,7 +46,7 @@ func TestUnknownOrgsAreListedForStaff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return holds.Counts.Unknown, holds.Unknown
+		return holds.Unknown, holds.UnknownOrgs
 	}
 	if n, got := list(); n != 0 || len(got) != 0 {
 		t.Fatal(n, got)

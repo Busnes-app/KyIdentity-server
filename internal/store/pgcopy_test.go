@@ -214,6 +214,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO retired_mailbox_addresses (hash,retired_at,user_id) VALUES('copy-address',1700000000,?)`, []any{userID}},
 		{`INSERT INTO mail_users (user_id) VALUES(?)`, []any{userID}},
 		{`INSERT INTO held_notices (id,user_id,subject,body,held_at,next_attempt_at) VALUES('copy-notice',?,'Subject','Body',1700000000,1700000000)`, []any{userID}},
+		{`INSERT INTO unknown_orgs (client_id,org_id,used_bytes,first_seen,last_seen) VALUES('client-1','copy-lost',5,1700000000,1700000100)`, nil},
 		{`INSERT INTO earlier_deletions (subject,org_id,erase_after) VALUES('copy-earlier',?,1700000000)`, []any{DefaultOrgID}},
 		{`INSERT INTO office_denylist (source,prefix) VALUES('aws','52.95.110.0/24')`, nil},
 		{`INSERT INTO office_denylist_sources (source,fetched_at,digest) VALUES('aws',?,'copy-digest')`, []any{time.Unix(1700000000, 0).UTC()}},
