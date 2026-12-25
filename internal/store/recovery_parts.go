@@ -327,7 +327,7 @@ const recoveryResyncSetting = "recovery_resync:"
 // was added after its backup, and their updates count as delivered here. The resync opens an
 // update for everybody again, so the statement names whoever it hasn't reached. The nonce is
 // recorded with the queued updates or not at all.
-func (s *Store) ResyncForRecovery(systemID, nonce string, audit *AuditEvent) error {
+func (s *Store) ResyncForRecovery(systemID, nonce string, audit *AuditEvent) (ResyncCounts, error) {
 	return s.resyncSystem(systemID, audit, func(tx *sql.Tx) error {
 		if _, _, err := recoverySystemTx(tx, systemID, true); err != nil {
 			return err

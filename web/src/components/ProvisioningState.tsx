@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ApiError, apiJson, errorMessage } from '../api';
-import { parseProvisioningPage, parseReconcileJob, parseReconcileJobs, parseSuccess } from '../parsers';
+import { parseProvisioningPage, parseReconcileJob, parseReconcileJobs } from '../parsers';
 import { pageSize, Pager, useDirectoryPage } from './DirectoryPage';
 import { isCancelled, useStepUp } from './StepUpPrompt';
+import { retryDelivery } from '../resend';
 import type { DriftEntry, DriftReport, PairedSystem, ProvisioningRow, ReconcileJob } from '../types';
 
 const observedLabel: Record<ProvisioningRow['observed'], string> = {
@@ -79,8 +80,11 @@ export function ProvisioningState({ system, onClose }: { system: PairedSystem; o
   }
   async function retry(userId: string) {
     setBusy(true);
-    try { await apiJson(`${base}/provisioning/${encodeURIComponent(userId)}/retry`, parseSuccess, { method: 'POST' }); setMessage('Delivery re-queued.'); refresh(); }
-    catch (err) { setMessage(errorMessage(err, 'Could not retry delivery')); }
+    try {
+      await retryDelivery(system, userId, requestGrant);
+      setMessage('Delivery re-queued.');
+      refresh();
+    } catch (err) { if (!isCancelled(err)) setMessage(errorMessage(err, 'Could not retry delivery')); }
     finally { setBusy(false); }
   }
 

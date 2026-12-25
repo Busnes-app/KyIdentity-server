@@ -338,6 +338,12 @@ export function parseSuccess(value: unknown): true {
   return bool(o, 'success') ? true : fail('field "success" to be true');
 }
 
+export function parseResyncCounts(value: unknown) {
+  parseSuccess(value);
+  const o = obj(value, 'the counts of a resync');
+  return { active: directoryCount(o, 'active'), inactive: directoryCount(o, 'inactive'), deleted: directoryCount(o, 'deleted'), erased: directoryCount(o, 'erased') };
+}
+
 export interface StepUpGrant {
   stepUpToken: string;
   expiresAt: string;
@@ -813,7 +819,7 @@ function enrollmentMethods(value: unknown): string[] {
  return methods;
 }
 export function parseEnrollmentStatus(value: unknown): EnrollmentStatus {
- const o=obj(value,'enrollment status');return {required:requiredBool(o,'required'),allowedMethods:enrollmentMethods(o.allowedMethods),deadline:directoryCount(o,'deadline'),enrolled:requiredBool(o,'enrolled'),restricted:requiredBool(o,'restricted'),...(o.exportOnly===true?{exportOnly:true}:{}),...(o.paymentPaused===true?{paymentPaused:true}:{})};
+ const o=obj(value,'enrollment status');return {required:requiredBool(o,'required'),allowedMethods:enrollmentMethods(o.allowedMethods),deadline:directoryCount(o,'deadline'),enrolled:requiredBool(o,'enrolled'),restricted:requiredBool(o,'restricted'),...(o.exportOnly===true?{exportOnly:true}:{}),...(o.paymentPaused===true?{paymentPaused:true}:{}),...(o.accountHolder===true?{accountHolder:true}:{}),...(o.exportUntil!==undefined?{exportUntil:directoryCount(o,'exportUntil')}:{})};
 }
 function enrollmentScope(o: Record<string, unknown>): EnrollmentPolicy['scope'] {
  const scope = str(o, 'scope');

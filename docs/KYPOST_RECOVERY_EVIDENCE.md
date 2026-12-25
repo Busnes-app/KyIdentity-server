@@ -157,7 +157,7 @@ The audit entry also has `part` and `parts`. Each part needs a step-up of its ow
 A restored KyPost can't ask about somebody who was added after its backup: it doesn't know
 them, and their update counts as delivered here. So a run starts with
 `POST /api/admin/systems/{id}/resync` and the body `{"nonce":"the nonce of the run"}`, by a
-global administrator. It opens an update for everybody with a record again, and in the same
+global administrator, with a step-up for this route. It opens an update for everybody with a record again, and in the same
 transaction KyIdentity records the nonce. If the resync fails, neither is there. Only the last
 nonce counts. A restore of KyIdentity ends it, and a held or disabled connection is refused
 with 409. Without a body the route is the ordinary resync.

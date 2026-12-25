@@ -31,6 +31,7 @@ var longRoutes = map[string]string{
 	"POST /api/admin/users/{id}/reset-link":        "SMTP when the link is mailed: 10 s dial plus a 30 s session deadline",
 	"POST /api/admin/access-requests/{id}/approve": "SMTP notice to the requester: 10 s dial plus a 30 s session deadline",
 	"POST /api/admin/access-requests/{id}/deny":    "SMTP notice to the requester: 10 s dial plus a 30 s session deadline",
+	"POST /api/admin/systems/{id}/resync":          "none, no outbound call: it queues every account of a connector in one transaction",
 }
 
 // withDeadline answers 503 JSON when next has not answered within d. Like

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"log"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -23,6 +24,8 @@ type resyncResult struct {
 	Pending int    `json:"pending"`
 	Failed  int    `json:"failed"`
 	Blocked string `json:"blocked,omitempty"`
+	// Accounts is how many people the resync names to the app.
+	Accounts store.ResyncCounts `json:"accounts"`
 }
 
 // runResyncSystem re-sends a connector's whole desired state, removals included, from
@@ -57,10 +60,12 @@ func runResyncSystem(args []string, out io.Writer) error {
 	details, _ := json.Marshal(map[string]string{"clientId": *client, "via": "cli"})
 	// A durable row only: an audit console copy on stdout would corrupt the JSON result.
 	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "admin.system_resynced", TargetID: systemID, TargetType: "system", Outcome: "success", DetailsJSON: string(details), CreatedAt: time.Now().UTC()}
-	if err := s.ResyncSystem(systemID, event); err != nil {
+	counts, err := s.ResyncSystem(systemID, event)
+	if err != nil {
 		return errors.New("resync-system failed; nothing was queued")
 	}
-	r := resyncResult{Schema: "kyidentity.resync-system/1", ClientID: *client, SystemID: systemID, Status: "queued"}
+	log.Printf("resync of system %s queued: active=%d inactive=%d deleted=%d erased=%d", systemID, counts.Active, counts.Inactive, counts.Deleted, counts.Erased)
+	r := resyncResult{Schema: "kyidentity.resync-system/1", ClientID: *client, SystemID: systemID, Status: "queued", Accounts: counts}
 	deadline := time.Now().Add(*wait)
 	for {
 		b, err := s.SyncBacklog(systemID)
