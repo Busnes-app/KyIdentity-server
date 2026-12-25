@@ -191,7 +191,10 @@ func TestPostgresOnePersonChangesBesideEverybody(t *testing.T) {
 			return err
 		}
 	}
-	beside(role(false), func(int) error { return f.s.ResyncSystem("sys-app", bulkAudit()) }, role(true))
+	beside(role(false), func(int) error {
+		_, err := f.s.ResyncSystem("sys-app", bulkAudit())
+		return err
+	}, role(true))
 	beside(edit("disabled"), edit("active"))
 	wg.Wait()
 	close(failed)

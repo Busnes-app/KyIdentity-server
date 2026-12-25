@@ -66,22 +66,28 @@ type EnrollmentStatus struct {
 	ExportOnly bool `json:"exportOnly,omitempty"`
 	// PaymentPaused: export-only because of an open payment, not because of a deletion.
 	PaymentPaused bool `json:"paymentPaused,omitempty"`
+	// ExportUntil (Unix seconds) is the deletion date an export-only session must be done by;
+	// 0 without one. AccountHolder: this export-only session can settle an open payment.
+	ExportUntil   int64 `json:"exportUntil,omitempty"`
+	AccountHolder bool  `json:"accountHolder,omitempty"`
 }
 
 func enrollmentStatus(row interface{ Scan(...any) error }) (EnrollmentStatus, error) {
 	var s EnrollmentStatus
 	var mask int
-	err := row.Scan(&s.Required, &mask, &s.Deadline, &s.Enrolled, &s.Restricted, &s.ExportOnly, &s.PaymentPaused)
+	err := row.Scan(&s.Required, &mask, &s.Deadline, &s.Enrolled, &s.Restricted, &s.ExportOnly, &s.PaymentPaused, &s.ExportUntil, &s.AccountHolder)
 	s.AllowedMethods = factorNames(mask)
 	return s, err
 }
 
 var enrollmentStatusSQL = `SELECT r.required,r.allowed_mask,r.due_at,EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=r.user_id AND (f.bit&r.allowed_mask)<>0),NOT COALESCE((SELECT allowed FROM mfa_session_access_v2 WHERE id=? AND user_id=r.user_id),FALSE),
  COALESCE((SELECT ` + exportOnlyNowSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE),
- COALESCE((SELECT xs.export_only AND ` + paymentPausedSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE) FROM enrollment_requirements r WHERE r.user_id=?`
+ COALESCE((SELECT xs.export_only AND ` + paymentPausedSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE),
+ COALESCE((SELECT ` + exportUntilSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id AND xs.export_only),0),
+ COALESCE((SELECT xs.export_only AND ` + orgHolderSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE) FROM enrollment_requirements r WHERE r.user_id=?`
 
 func (s *Store) SessionEnrollmentStatus(userID, sessionID string) (EnrollmentStatus, error) {
-	return enrollmentStatus(s.rdb.QueryRow(enrollmentStatusSQL, sessionID, sessionID, sessionID, userID))
+	return enrollmentStatus(s.rdb.QueryRow(enrollmentStatusSQL, sessionID, sessionID, sessionID, sessionID, sessionID, userID))
 }
 func (s *Store) ListEnrollmentPolicies() ([]EnrollmentPolicy, error) {
 	rows, err := s.db.Query(`SELECT scope,required,allowed_mask,grace_seconds,revision FROM enrollment_policies WHERE scope IN ('organization','administrators') ORDER BY scope`)
