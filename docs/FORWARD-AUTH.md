@@ -92,7 +92,7 @@ It answers as follows:
 | Answer | When | Headers |
 |---|---|---|
 | 200 | The request path is under a bypass prefix. | None. |
-| 200 | The forward session is live and bound to this host, the user is active and assigned, and the sign-in meets the app's policy. | `X-Ky-User`, the login header, `X-Ky-Email` and `X-Ky-Groups` (the user's groups that are assigned to this app, comma-separated) |
+| 200 | The forward session is live and bound to this host, the user is active and assigned, and the sign-in meets the app's policy. | `X-Ky-User` and the login header (the username; for a hosted customer's member [the mailbox address](SUITE-DIRECTORY.md#mailbox-address)), `X-Ky-Email` and `X-Ky-Groups` (the user's groups that are assigned to this app, comma-separated) |
 | 401 | No session or an invalid one, another host's cookie, a disabled user, a policy the sign-in no longer meets, or a wrong or missing edge secret. | None. |
 | 403 | A signed-in user who is not assigned. | None. |
 

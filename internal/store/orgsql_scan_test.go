@@ -160,6 +160,7 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
 	"Store.AccountTokenUser":                  "pre-org registration: the hashed token identifies its own user; compare only that user's current primary",
+	"appUsernameSQL":                          "the outer user is its caller's; it asks only whether an older account of any org has an ID that begins the same",
 	"issueActivationTx":                       "keyed by the user its caller admitted in the owning org",
 	"migrateAccountTokenRecipients":           "migration: installs row-local token expiry for every org, keyed by the triggering user's unique id",
 	"migrateAccountTokenRecipientsPostgres":   "migration: installs row-local token expiry for every org, keyed by the triggering user's unique id",
@@ -396,7 +397,7 @@ var orgSQLAllowlist = map[string]string{
 	"raiseAlertTx":                                  "platform: the alert worker over every org; each alert carries its org_id",
 	"reconcileGroupsTx":                             "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"recordIssuedTokenTx":                           "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",
-	"refreshSyncEventRolesTx":                       "platform: keyed by a queued event's user, in the provisioning worker",
+	"refreshSyncEventProfileTx":                     "platform: keyed by a queued event's user, in the provisioning worker",
 	"rejectCrossIdentityTx":                         "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"dropRepeatTx":                                  "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"resyncCountsTx":                                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
