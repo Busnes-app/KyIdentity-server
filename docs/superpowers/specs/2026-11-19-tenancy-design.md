@@ -838,7 +838,7 @@ holder alone, and the billing API only after a grace of at least 7 days.
   holder, sign-in address and org revision must still match at redemption. A restore clears
   it. Redemption requires a suspended customer org and consumes the grant in the same
   transaction that deletes the org. No sign-in, member operation, read, or resume accepts it.
-- **Other members wait (*amended 24 Dec 2026, owner*, schema version 74).** If another
+- **Other members wait (*amended 24 Dec 2026, owner*, schema version 75).** If another
   activated member could still export (the org is active or suspended for `payment`), the
   termination is Delete everything with members: `deletion_scheduled` 7 days on, notices to
   the members, the holder never signs in again, and nobody can take it back. The answer is
@@ -899,7 +899,7 @@ everything", called K here). Multi-tenant only: in a single-tenant install every
 Staff and `default` org accounts have no button. A pending account cannot sign in, so it
 cannot click.
 
-**Export notices** (*added 24 Dec 2026*, schema version 69). `erase_notices` also holds the
+**Export notices** (*added 24 Dec 2026*, schema version 74). `erase_notices` also holds the
 mails for a deletion that billing schedules (`schedule-deletion`, `expire-hosted`), queued in
 the same transaction. Billing knows only the account holder's address, and writes to it only
 about the plan.
