@@ -654,7 +654,7 @@ func TestRetryRefusedActiveUpdateDoesNotClearAlertOnCreateConflict(t *testing.T)
 	// A full resync after the refused demotion must also send user.updated (never a
 	// user.created the receiver answers 409), and the 409 must leave it undelivered.
 	elapse(t, s)
-	if err := s.ResyncSystem(sys.ID, nil); err != nil {
+	if _, err := s.ResyncSystem(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	dispatch(t, e)
@@ -867,7 +867,7 @@ func resyncAfter(t *testing.T, answers map[string]scriptedAnswer) (*store.Store,
 	assignMember(t, s, sys, u)
 	dispatch(t, e)
 	recv.set(answers)
-	if err := s.ResyncSystem(sys.ID, nil); err != nil {
+	if _, err := s.ResyncSystem(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	dispatch(t, e)

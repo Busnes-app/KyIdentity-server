@@ -21,9 +21,9 @@ installs, and turned on by an administrator in KyDrive's sign-in policy otherwis
 when two refreshes race). The token must be signed and unrevoked. An export-only sign-in may
 `GET` the record, which the export of encrypted folders needs, and is refused everywhere
 else (`401`). It gets no refresh token, so its KyDrive access token lasts as long as its
-session: one hour at most, for these reads and userinfo only. The ID token still lasts 15
-minutes. Signing out of KyIdentity, a block for abuse, a passed deletion date and a plan
-that is active again each stop these reads at once. Inside
+session: one hour at most and never past the deletion date, for these reads and userinfo
+only. The ID token still lasts 15 minutes. Signing out of KyIdentity, a block for abuse and
+a passed deletion date each stop these reads at once; a plan that is active again doesn't. Inside
 the store transaction KyIdentity checks again, as for `GET /api/keyring/app`:
 
 - the issued token;
