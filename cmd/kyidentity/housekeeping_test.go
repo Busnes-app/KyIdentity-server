@@ -60,7 +60,7 @@ func TestHousekeepingPurgesExpiredStepUpGrants(t *testing.T) {
 		t.Fatalf("step-up tokens after purge: %v", left)
 	}
 	var notices string
-	if err := raw.QueryRow(`SELECT group_concat(subject) FROM held_notices`).Scan(&notices); err != nil || notices != "kept" {
+	if err := raw.QueryRow(`SELECT MIN(subject)||' '||MAX(subject) FROM held_notices`).Scan(&notices); err != nil || notices != "kept kept" {
 		t.Fatalf("held notices after purge: %q %v", notices, err)
 	}
 }

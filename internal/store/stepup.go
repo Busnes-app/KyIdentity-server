@@ -174,10 +174,19 @@ func (s *Store) HasValidFactorStepUpToken(hash, userID, sessionID, operation str
 	now := time.Now().UTC()
 	var ok bool
 	err := s.rdb.QueryRow(`SELECT EXISTS (SELECT 1 FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
- AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`+factorGrantSQL+`)`,
+ AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`) AND `+grantHasFactorSQL+factorGrantSQL+`)`,
 		hash, userID, sessionID, operation, now, now).Scan(&ok)
 	return ok, err
 }
+
+// ErrStepUpNeedsFactor refuses a grant given for the password alone to somebody who has a second
+// factor by now.
+var ErrStepUpNeedsFactor = errors.New("step-up grant proves no second factor")
+
+// grantHasFactorSQL holds for a step_up_tokens row that proved a factor, or whose owner has none
+// (what stepUpMethods in internal/api asks before it gives a grant for the password alone).
+const grantHasFactorSQL = `(factor_method <> '' OR NOT EXISTS (SELECT 1 FROM mfa_methods fm WHERE fm.user_id = step_up_tokens.user_id AND fm.method_type IN ('totp','push'))
+ AND NOT EXISTS (SELECT 1 FROM webauthn_credentials fw WHERE fw.user_id = step_up_tokens.user_id))`
 
 // factorGrantSQL narrows step_up_tokens to grants that proved a real factor in a customer org.
 const factorGrantSQL = `
@@ -191,7 +200,7 @@ func (s *Store) consumeStepUpToken(hash, userID, sessionID, operation, factor st
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	res, err := tx.Exec(`UPDATE step_up_tokens SET used_at = ? WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
- AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`+factor, now, hash, userID, sessionID, operation, now, now)
+ AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`) AND `+grantHasFactorSQL+factor, now, hash, userID, sessionID, operation, now, now)
 	if err != nil {
 		return false, err
 	}
@@ -205,7 +214,7 @@ func (s *Store) consumeStepUpToken(hash, userID, sessionID, operation, factor st
 func (s *Store) HasValidStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
 	var count int
 	err := s.rdb.QueryRow(`SELECT COUNT(*) FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
- AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id = step_up_tokens.session_id AND `+sessionAuthoritySQL("sessions")+`)`, hash, userID, sessionID, operation, time.Now().UTC()).Scan(&count)
+ AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id = step_up_tokens.session_id AND `+sessionAuthoritySQL("sessions")+`) AND `+grantHasFactorSQL, hash, userID, sessionID, operation, time.Now().UTC()).Scan(&count)
 	return count > 0, err
 }
 

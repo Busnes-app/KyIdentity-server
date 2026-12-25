@@ -569,8 +569,11 @@ secret and recovery codes. Step-up requires your password plus an enrolled TOTP,
 or passkey factor whenever any factor is enrolled. Recovery codes authorize only
 enrolling a replacement TOTP or passkey; the recovery grant cannot directly authorize
 administrative actions, factor deletion, or the standalone recovery-code regeneration
-endpoint. TOTP enrollment itself reissues recovery codes. Replacing an authenticator app
-also signs out your other sessions; setting up a first one signs out nobody.
+endpoint. TOTP enrollment itself reissues recovery codes. Replacing an authenticator app,
+or setting one up with a recovery code, also signs out your other sessions. Setting up a
+first one ends only what the password alone had opened: unused grants and pairing codes, and
+other sessions that may only enroll a factor. From then on no grant for the password alone
+counts.
 A newly enrolled factor can authorize subsequent step-up operations.
 
 Grants last at most five minutes, are single-use, and bind to the current session and
