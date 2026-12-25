@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,23 +147,39 @@ func ValidateTOTP(secretBase32, code string) bool {
 
 // SaveUserTOTP encrypts and saves a user's TOTP secret.
 func (e *Engine) SaveUserTOTP(userID, secretBase32 string, audit *store.AuditEvent) error {
+	method, err := e.totpMethod(userID, secretBase32)
+	if err != nil {
+		return err
+	}
+	return e.store.SetMFAMethod(method, audit)
+}
+
+// EnrollUserTOTP saves the authenticator app the owner of keepSessionID set up with the spent
+// step-up grant of that hash, and ends what OrgStore.EnrollTOTP says.
+func (e *Engine) EnrollUserTOTP(org store.OrgID, userID, secretBase32, keepSessionID, grantHash string, audit *store.AuditEvent) error {
+	method, err := e.totpMethod(userID, secretBase32)
+	if err != nil {
+		return err
+	}
+	return e.store.Org(org).EnrollTOTP(method, keepSessionID, grantHash, audit)
+}
+
+func (e *Engine) totpMethod(userID, secretBase32 string) (*store.MFAMethod, error) {
 	if _, err := totp.Code(secretBase32, time.Unix(0, 0)); err != nil {
-		return fmt.Errorf("invalid TOTP secret: %w", err)
+		return nil, fmt.Errorf("invalid TOTP secret: %w", err)
 	}
 	encrypted, err := crypto.Seal(e.encryptionKey, store.SealTOTP, userID, []byte(secretBase32))
 	if err != nil {
-		return fmt.Errorf("failed to encrypt TOTP secret: %w", err)
+		return nil, fmt.Errorf("failed to encrypt TOTP secret: %w", err)
 	}
 
-	method := &store.MFAMethod{
+	return &store.MFAMethod{
 		ID:              uuid.New().String(),
 		UserID:          userID,
 		MethodType:      "totp",
 		EncryptedSecret: encrypted,
 		IsPrimary:       true,
-	}
-
-	return e.store.SetMFAMethod(method, audit)
+	}, nil
 }
 
 // VerifyUserTOTP verifies a TOTP code for an enrolled user.
@@ -490,6 +507,12 @@ var ErrPushPending = errors.New("a login push is already pending")
 // CreatePushChallenge creates a push challenge with a 2-digit match and 3 decoys. A user
 // has at most one pending login push (ErrPushPending).
 func (e *Engine) CreatePushChallenge(userID, purpose string) (*store.MFAChallenge, error) {
+	return e.CreatePushChallengeTo(userID, purpose, "")
+}
+
+// CreatePushChallengeTo is CreatePushChallenge that rings only the device deviceID, or every
+// device when it is "". Which device answered is for the caller to check.
+func (e *Engine) CreatePushChallengeTo(userID, purpose, deviceID string) (*store.MFAChallenge, error) {
 	if purpose != "login" && purpose != "step_up" {
 		return nil, errors.New("unknown push purpose")
 	}
@@ -547,16 +570,19 @@ func (e *Engine) CreatePushChallenge(userID, purpose string) (*store.MFAChalleng
 		return nil, err
 	}
 
-	e.dispatchPushChallenge(challenge, decoys)
+	e.dispatchPushChallenge(challenge, decoys, deviceID)
 
 	return challenge, nil
 }
 
-func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []string) {
+func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []string, deviceID string) {
 	devices, err := e.store.ListUserNativeDevices(challenge.UserID)
 	if err != nil {
 		log.Printf("mfa push relay: failed to list devices for challenge %s user %s: %v", challenge.ID, challenge.UserID, err)
 		return
+	}
+	if deviceID != "" {
+		devices = slices.DeleteFunc(devices, func(d store.NativeDevice) bool { return d.ID != deviceID })
 	}
 	push := MFAChallengePush{
 		ChallengeID: challenge.ID,

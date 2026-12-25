@@ -370,12 +370,74 @@ func (s *Store) ListUpstreamUsers(connectorID, attribute, value string, startInd
 // a stale If-Match. Only the profile fields and the active flag are the upstream's: role,
 // override, password and pending stay as the row has them, the external id never
 // changes, and status is re-derived.
+//
+// Switching an account off always applies. When its new email, username or display name is
+// refused, the update is made again with the stored one, and the audit entry says which was
+// kept: only what has to be, the email last, because one that is kept is unsettled. Any other
+// refused update changes nothing but this: when it names another email, for whatever reason it
+// is refused, the stored one is unsettled (unsettleRefusedEmailTx).
 func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
+	details := ""
+	if audit != nil {
+		details = audit.DetailsJSON
+	}
+	var stored *User
+	var err error
+	for kept := range 8 { // one bit for each field
+		if audit != nil {
+			audit.DetailsJSON = details
+		}
+		off := false
+		stored, err = s.updateUpstreamUser(connectorID, id, audit, func(u *User) error {
+			current := *u
+			if err := edit(u); err != nil {
+				return upstreamRefusal{err}
+			}
+			off = !u.SourceActive
+			for _, f := range []struct {
+				keep       bool
+				value      *string
+				was, audit string
+			}{{kept&4 != 0, &u.Email, current.Email, "emailKept"}, {kept&2 != 0, &u.Username, current.Username, "usernameKept"}, {kept&1 != 0, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
+				if f.keep && *f.value != f.was {
+					if f.audit == "emailKept" {
+						u.emailRefused = u.Email
+					}
+					*f.value = f.was
+					if err := addAuditDetail(audit, f.audit); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		if !off || !isUpstreamRefusal(err) {
+			break
+		}
+	}
+	return stored, err
+}
+
+// updateUpstreamUser makes one attempt. A refused email is recorded in the same
+// transaction (User.EmailUnsettled), and the refusal is returned after the commit.
+func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
 	org, err := connectorOrgTx(s.db, connectorID)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := s.Org(OrgID{org}).updateUser(s.db.Begin, id, audit, func(tx *sql.Tx, u *User) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	// A refusal may show only at the write, which fails a PostgreSQL transaction as a whole.
+	if _, err := tx.Exec(`SAVEPOINT upstream_update`); err != nil {
+		return nil, err
+	}
+	// The email the update names, and whether a refusal is the last word: an update that switches
+	// the account off is tried again without what was refused (UpdateUpstreamUser).
+	named, final := "", false
+	stored, err := s.updateUserTx(tx, org, id, audit, func(tx *sql.Tx, u *User) (bool, error) {
 		if err := requireSCIMSourceTx(tx, connectorID); err != nil {
 			return false, err
 		}
@@ -383,7 +445,12 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 		if current.SourceConnectorID == "" || current.SourceConnectorID != connectorID {
 			return false, ErrNotFound
 		}
-		if err := edit(u); err != nil {
+		err := edit(u)
+		named, final = u.Email, err != nil || u.SourceActive
+		if u.emailRefused != "" {
+			named = u.emailRefused
+		}
+		if err != nil {
 			return false, err
 		}
 		if u.ExternalID != current.ExternalID {
@@ -400,19 +467,50 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 				return false, ErrPrivilegedIdentity
 			}
 		}
-		if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
-			return false, err
+		// A clash from before this check never holds up a switch-off that keeps both names.
+		if u.SourceActive || u.Username != current.Username || u.Email != current.Email {
+			if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
+				return false, err
+			}
 		}
 		u.SourceConnectorID, u.Role, u.LocallyDisabled, u.PasswordHash, u.Pending, u.EndsAt = current.SourceConnectorID, current.Role, current.LocallyDisabled, current.PasswordHash, current.Pending, current.EndsAt
 		return false, nil
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case err == nil:
+		return stored, tx.Commit()
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrNotFound
+	case isUniqueViolation(err):
+		err = ErrUserConflict
 	}
-	if isUniqueViolation(err) {
-		return nil, ErrUserConflict
+	if final && isUpstreamRefusal(err) || errors.Is(err, ErrLastActiveAdmin) {
+		if _, err := tx.Exec(`ROLLBACK TO SAVEPOINT upstream_update`); err != nil {
+			return nil, err
+		}
+		if unsettled, failed := s.unsettleRefusedEmailTx(tx, org, id, named, audit); failed != nil {
+			return nil, failed
+		} else if unsettled {
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return stored, err
+	if edited := (upstreamRefusal{}); errors.As(err, &edited) {
+		err = edited.error
+	}
+	return nil, err
+}
+
+// upstreamRefusal is a refusal of the update by the caller's own rules.
+type upstreamRefusal struct{ error }
+
+// isUpstreamRefusal tells a refusal of what an update says from a fault.
+func isUpstreamRefusal(err error) bool {
+	var input InputError
+	var edited upstreamRefusal
+	return errors.Is(err, ErrUserConflict) || errors.Is(err, ErrPrivilegedIdentity) || errors.Is(err, ErrEmailInUse) || errors.Is(err, ErrReservedName) ||
+		errors.Is(err, ErrNamePolicy) || errors.Is(err, ErrMailAddressInUse) || errors.As(err, &input) || errors.As(err, &edited)
 }
 
 // DeleteSCIMConnector removes the connector and its tokens. Its accounts become local:

@@ -421,18 +421,18 @@ func (h *SCIMHandler) Replace(w http.ResponseWriter, r *http.Request) {
 		scimError(w, http.StatusBadRequest, "invalidValue", problem)
 		return
 	}
-	if in.UserName == "" {
-		scimError(w, http.StatusBadRequest, "invalidValue", "userName is required")
-		return
-	}
 	if stored := h.save(w, r, "scim.user_updated", func(u *store.User) error {
+		// Read first: a refused update still says which email the upstream has (UpdateUpstreamUser).
+		if email := primaryEmail(in); email != "" {
+			u.NameEmail(email)
+		}
+		if in.UserName == "" {
+			return &scimProblem{http.StatusBadRequest, "invalidValue", "userName is required"}
+		}
 		if in.ExternalID != "" && in.ExternalID != u.ExternalID {
 			return &scimProblem{http.StatusBadRequest, "mutability", "externalId is immutable"}
 		}
 		u.Username, u.DisplayName = in.UserName, displayName(in)
-		if email := primaryEmail(in); email != "" {
-			u.Email = email
-		}
 		if hasActive {
 			u.SourceActive = in.Active
 		}
@@ -475,9 +475,14 @@ func (h *SCIMHandler) save(w http.ResponseWriter, r *http.Request, action string
 	case errors.Is(err, store.ErrUserConflict), errors.Is(err, store.ErrEmailInUse):
 		scimError(w, http.StatusConflict, "uniqueness", "userName or email is already in use")
 	case writeSCIMNameRefusal(w, err):
+	case errors.Is(err, store.ErrMailAddressInUse):
+		scimError(w, http.StatusConflict, "mutability", "Mail already uses this account's email and may not be able to move the mailbox. An administrator must change the email in KyIdentity first")
 	case errors.Is(err, store.ErrPrivilegedIdentity):
 		h.audit.Observe(action, c.ID, "connector:"+c.Name, id, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "privileged_identity"})
 		scimError(w, http.StatusConflict, "mutability", "userName and email of an administrator or delegated account are managed locally")
+	case errors.Is(err, store.ErrLastActiveAdmin):
+		h.audit.Observe(action, c.ID, "connector:"+c.Name, id, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "last_active_admin"})
+		scimError(w, http.StatusConflict, "mutability", "This is the last active administrator in KyIdentity. Make somebody else an administrator there first")
 	case errors.Is(err, store.ErrNotFound):
 		scimError(w, http.StatusNotFound, "", "Resource not found")
 	case err != nil:
@@ -504,12 +509,15 @@ func (h *SCIMHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	// The operations apply to the current row, so a concurrent PATCH of another attribute
 	// (say active=false) is never overwritten from a stale copy.
 	if stored := h.save(w, r, "scim.user_updated", func(u *store.User) error {
+		// One bad operation refuses the request. The others are still read, so that the store
+		// sees every email the upstream names (UpdateUpstreamUser).
+		var refused error
 		for _, op := range body.Operations {
-			if problem := applyPatch(u, op); problem != "" {
-				return &scimProblem{http.StatusBadRequest, "invalidPath", problem}
+			if problem := applyPatch(u, op); problem != "" && refused == nil {
+				refused = &scimProblem{http.StatusBadRequest, "invalidPath", problem}
 			}
 		}
-		return nil
+		return refused
 	}); stored != nil {
 		h.writeResource(w, http.StatusOK, stored)
 	}
@@ -535,12 +543,13 @@ func applyPatch(u *store.User, op scim.PatchOperation) string {
 		if !ok {
 			return "a path-less operation needs an object value"
 		}
+		refused := ""
 		for k, v := range values {
 			if problem := setAttribute(u, k, v); problem != "" {
-				return problem
+				refused = problem
 			}
 		}
-		return ""
+		return refused
 	}
 	return setAttribute(u, path, op.Value)
 }
@@ -605,13 +614,13 @@ func setAttribute(u *store.User, path string, value any) string {
 		if chosen == "" {
 			return "emails needs at least one value"
 		}
-		u.Email = chosen
+		u.NameEmail(chosen)
 	case `emails[type eq "work"].value`, `emails[primary eq true].value`, "emails.value":
 		s, ok := str()
 		if !ok || s == "" {
 			return "email value must be a non-empty string"
 		}
-		u.Email = s
+		u.NameEmail(s)
 	case "externalId":
 		return "externalId is immutable"
 	default:

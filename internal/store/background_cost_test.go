@@ -25,6 +25,7 @@ var (
  UNION SELECT t.user_id FROM authorization_codes t WHERE ` + lost + `
  UNION SELECT COALESCE(t.user_id,'') FROM device_codes t WHERE ` + liveDeviceCodeSQL + ` AND ` + lost + `
  UNION SELECT t.user_id FROM oidc_client_sessions t WHERE ` + lost + `
+ UNION SELECT t.user_id FROM app_session_links t WHERE ` + lost + `
  UNION SELECT t.user_id FROM sessions t WHERE t.workstation_client_id IS NOT NULL AND ` + lostAppAccessSQL("t.user_id", "t.workstation_client_id") + ` ORDER BY 1`
 	}
 	referenceProvisioningDriftSQL = `SELECT u.id ` + provisioningGainsSQL + ` UNION SELECT st.resource_id ` + provisioningLossesSQL

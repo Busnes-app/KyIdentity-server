@@ -31,6 +31,7 @@ var longRoutes = map[string]string{
 	"POST /api/admin/users/{id}/reset-link":        "SMTP when the link is mailed: 10 s dial plus a 30 s session deadline",
 	"POST /api/admin/access-requests/{id}/approve": "SMTP notice to the requester: 10 s dial plus a 30 s session deadline",
 	"POST /api/admin/access-requests/{id}/deny":    "SMTP notice to the requester: 10 s dial plus a 30 s session deadline",
+	"POST /api/admin/systems/{id}/resync":          "none, no outbound call: it queues every account of a connector in one transaction",
 }
 
 // withDeadline answers 503 JSON when next has not answered within d. Like
@@ -153,9 +154,17 @@ func (s *Server) CancelBackups() { s.work.cancel() }
 
 // WaitBackups waits for every deposit and drill to return, or for done to end, and reports
 // whether they all returned. Call it after StartDraining.
-func (s *Server) WaitBackups(done context.Context) bool {
+func (s *Server) WaitBackups(done context.Context) bool { return waitGroup(done, &s.work.wg) }
+
+// WaitResets waits like WaitBackups for the password resets that were answered but are still
+// being looked up and queued. Call it after Shutdown.
+func (s *Server) WaitResets(done context.Context) bool {
+	return waitGroup(done, &s.onboarding.background)
+}
+
+func waitGroup(done context.Context, wg *sync.WaitGroup) bool {
 	finished := make(chan struct{})
-	go func() { s.work.wg.Wait(); close(finished) }()
+	go func() { wg.Wait(); close(finished) }()
 	select {
 	case <-finished:
 		return true

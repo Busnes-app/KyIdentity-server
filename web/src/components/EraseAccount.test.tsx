@@ -1,13 +1,15 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ExportLinks, confirmsAddress, eraseAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
+import { ExportLinks, ExportOnly, confirmsAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
 import { parseEnrollmentStatus } from '../parsers';
+import type { EnrollmentStatus } from '../types';
 
 describe('Delete everything', () => {
   it('parses the options answer and refuses anything else', () => {
-    expect(parseEraseScope({ holder: true, otherMembers: 2 })).toEqual({ holder: true, otherMembers: 2 });
-    for (const bad of [null, {}, { holder: 'yes', otherMembers: 0 }, { holder: false }]) {
+    const scope = { holder: true, otherMembers: 2, address: 'alex@mail.example' };
+    expect(parseEraseScope(scope)).toEqual(scope);
+    for (const bad of [null, {}, { ...scope, holder: 'yes' }, { holder: true, otherMembers: 2 }, { ...scope, address: '' }]) {
       expect(() => parseEraseScope(bad)).toThrow();
     }
   });
@@ -24,8 +26,8 @@ describe('Delete everything', () => {
       expect(erasedMessage(false, hosted)).toMatch(/^Your account is deleted and you have been signed out\. /);
       expect(erasedMessage(false, hosted)).not.toMatch(/everything/i);
     }
-    expect(erasedMessage(false, true)).toContain('removed from storage within about 35 days');
-    expect(erasedMessage(false, false)).not.toContain('35 days');
+    expect(erasedMessage(false, true)).toContain('removed from storage within about 32 days');
+    expect(erasedMessage(false, false)).not.toContain('32 days');
     expect(erasedMessage(true, true)).toBe('You have been signed out. The other members have 7 days to export their own data.');
   });
 
@@ -34,6 +36,29 @@ describe('Delete everything', () => {
     expect(parseEnrollmentStatus(base)).toEqual(base);
     expect(parseEnrollmentStatus({ ...base, exportOnly: true })).toEqual({ ...base, exportOnly: true });
     expect(parseEnrollmentStatus({ ...base, exportOnly: 'yes' })).toEqual(base);
+    expect(parseEnrollmentStatus({ ...base, exportOnly: true, paymentPaused: true })).toEqual({ ...base, exportOnly: true, paymentPaused: true });
+    expect(parseEnrollmentStatus({ ...base, paymentPaused: 1, accountHolder: 1 })).toEqual(base);
+    expect(parseEnrollmentStatus({ ...base, accountHolder: true, exportUntil: 4102444800 })).toEqual({ ...base, accountHolder: true, exportUntil: 4102444800 });
+  });
+
+  it('says on the export page whether a payment is open or the organisation goes', () => {
+    const page = (more: Partial<EnrollmentStatus>) => renderToStaticMarkup(createElement(ExportOnly, { onLogout: () => {},
+      enrollment: { required: false, allowedMethods: ['totp'], deadline: 0, enrolled: false, restricted: false, exportOnly: true, ...more } }));
+    // Only the account holder can settle a payment.
+    const holder = page({ paymentPaused: true, accountHolder: true });
+    expect(holder).toContain('Your plan is paused because of an open payment. You can export your data or settle the payment.');
+    const member = page({ paymentPaused: true });
+    expect(member).toContain('Ask the person who manages your plan');
+    expect(member).not.toContain('settle');
+    const deleted = page({ exportUntil: 4102444800 });
+    expect(deleted).toContain(`You can export your data until ${new Date(4102444800_000).toLocaleString()}.`);
+    expect(deleted).toContain('Checking organisation export');
+    expect(deleted).not.toContain('payment');
+    for (const paused of [holder, member]) {
+      expect(paused).not.toContain('being deleted');
+      expect(paused).not.toContain('organisation export');
+    }
+    for (const text of [holder, member, deleted, page({})]) expect(text).toContain('This sign-in lasts one hour. After that, sign in again.');
   });
 
   it('never shows a failed or loading app list as nothing to export', () => {
@@ -45,11 +70,6 @@ describe('Delete everything', () => {
     expect(render([])).toContain('You have no apps to export from.');
     expect(render([{ id: 'kypost', key: 'client:kypost', name: 'KyPost', url: 'https://mail.example.test/', iconName: '', enabled: true }]))
       .toContain('<a href="https://mail.example.test/" target="_blank" rel="noopener noreferrer">Export from KyPost</a>');
-  });
-
-  it('asks for the mailbox address when there is one, else the sign-in email', () => {
-    expect(eraseAddress({ email: 'alex@home.example', mailboxAddress: 'alex@mail.example' })).toBe('alex@mail.example');
-    expect(eraseAddress({ email: 'alex@home.example' })).toBe('alex@home.example');
   });
 
   it('confirms only the exact address, and never an empty one', () => {

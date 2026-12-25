@@ -46,6 +46,19 @@ func TestPurgeOrders(t *testing.T) {
 		}
 		return rr.Code, out.Error, out.Signed
 	}
+	// There is one place to sign: a caller that isn't known can't hold it with a slow body.
+	for _, secret := range []string{"", "wrong"} {
+		sent := strings.NewReader(strings.Repeat(" ", maxPurgeOrderBody))
+		r := httptest.NewRequest("POST", purgeOrderPath, sent)
+		if secret != "" {
+			r.SetBasicAuth("kypost", secret)
+		}
+		rr := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rr, r)
+		if rr.Code != http.StatusUnauthorized || sent.Len() != maxPurgeOrderBody {
+			t.Errorf("secret %q: %d, %d bytes of the body read", secret, rr.Code, maxPurgeOrderBody-sent.Len())
+		}
+	}
 	// list is the encoding of KyPost's database for these people, one mailbox and user each.
 	list := func(subjects ...string) []byte {
 		var lines []string

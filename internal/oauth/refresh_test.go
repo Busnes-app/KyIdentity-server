@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -232,6 +234,13 @@ func TestRefreshRevokedByEveryLifecyclePath(t *testing.T) {
 			p.RefreshIdle = 600
 			f.setPolicy(f.client.ID, p)
 		},
+		"own role given": func(f *refreshFixture, _ string) { f.role("editor", f.user.ID, true) },
+		"claim settings changed": func(f *refreshFixture, _ string) {
+			a := f.app(f.client.ID)
+			if err := f.db.SetAppClaimSettings(a.ID, a.LegacyRoleClaim, !a.GroupsClaim, a.Revision, nil); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"client secret rotated": func(f *refreshFixture, _ string) {
 			if err := f.db.UpdateOAuthClientWithAudit(f.client, true, nil); err != nil {
 				t.Fatal(err)
@@ -264,6 +273,139 @@ func TestRefreshRevokedByEveryLifecyclePath(t *testing.T) {
 				t.Fatal("refresh survived revocation")
 			}
 		})
+	}
+}
+
+// role defines the role if the app doesn't have it, and gives it to somebody or takes it from them.
+func (f *refreshFixture) role(name, userID string, assigned bool) {
+	f.t.Helper()
+	roles, err := f.db.DefaultOrg().ListAppRoles(f.appID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	id := ""
+	for _, r := range roles {
+		if r.Name == name {
+			id = r.ID
+		}
+	}
+	if id == "" {
+		r, err := f.db.CreateAppRole(f.appID, name, "", nil)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		id = r.ID
+	}
+	if err := f.db.DefaultOrg().SetAppRoleAssignment(f.appID, id, "users", userID, assigned, nil); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *refreshFixture) idRoles(resp *TokenResponse) string {
+	f.t.Helper()
+	claims, err := f.e.keyManager.VerifyJWT(resp.IDToken, f.e.issuerURL, "id_token")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return fmt.Sprint(claims["roles"], claims["groups"], claims["role"], claims["username"])
+}
+
+// Roles defined, given to and taken from other people leave a person's refresh alone, and each
+// refreshed token says what the person holds.
+func TestRefreshOutlivesOtherPeoplesRoles(t *testing.T) {
+	t.Parallel()
+	f := newRefreshFixture(t)
+	other := &store.User{ID: uuid.NewString(), Username: "other", DisplayName: "Other", Email: "other@example.com", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := f.db.DefaultOrg().CreateUser(other); err != nil {
+		t.Fatal(err)
+	}
+	f.role("editor", f.user.ID, true)
+	live := f.login("openid")
+	want := f.idRoles(live)
+	if !strings.HasPrefix(want, "[editor]") {
+		t.Fatalf("signed in with %s", want)
+	}
+	for step, change := range []func(){
+		func() { f.role("editor", other.ID, true) },
+		func() { f.role("editor", other.ID, false) },
+		func() { f.role("viewer", other.ID, true) },
+		func() {
+			roles, err := f.db.DefaultOrg().ListAppRoles(f.appID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range roles {
+				if r.Name == "viewer" {
+					if err := f.db.DeleteAppRole(f.appID, r.ID, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		},
+	} {
+		change()
+		next, err := f.refresh(live.RefreshToken)
+		if err != nil {
+			t.Fatalf("step %d: %v", step, err)
+		}
+		if got := f.idRoles(next); got != want {
+			t.Fatalf("step %d: roles %s, want %s", step, got, want)
+		}
+		live = next
+	}
+	f.role("editor", f.user.ID, false)
+	if _, err := f.refresh(live.RefreshToken); err == nil {
+		t.Fatal("refreshed after the person's own role went")
+	}
+}
+
+// Changing what the app's tokens say ends the refresh, so no refreshed token says the old thing.
+// The next sign-in says the new one.
+func TestClaimSettingsReachTheNextToken(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]func(legacy, groups bool) (bool, bool){
+		"groups":      func(l, g bool) (bool, bool) { return l, !g },
+		"legacy role": func(l, g bool) (bool, bool) { return !l, g },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRefreshFixture(t)
+			live := f.login("openid")
+			a := f.app(f.client.ID)
+			legacy, groups := set(a.LegacyRoleClaim, a.GroupsClaim)
+			if err := f.db.SetAppClaimSettings(a.ID, legacy, groups, a.Revision, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := f.refresh(live.RefreshToken); err == nil {
+				t.Fatalf("refreshed with %s", f.idRoles(got))
+			}
+			again := f.login("openid")
+			if f.idRoles(again) == f.idRoles(live) {
+				t.Fatalf("still %s", f.idRoles(again))
+			}
+			next, err := f.refresh(again.RefreshToken)
+			if err != nil || f.idRoles(next) != f.idRoles(again) {
+				t.Fatalf("refresh = %+v %v", next, err)
+			}
+		})
+	}
+}
+
+// The refreshed token says what its own transaction read: a role that goes with the last write of
+// that transaction, before anything else can be read, is still in it.
+func TestRefreshReadsRolesInItsOwnTransaction(t *testing.T) {
+	t.Parallel()
+	store.SkipOnPostgres(t, "uses a SQLite trigger")
+	f := newRefreshFixture(t)
+	f.role("editor", f.user.ID, true)
+	live := f.login("openid profile")
+	want := f.idRoles(live)
+	f.exec(`CREATE TRIGGER role_goes AFTER INSERT ON refresh_tokens BEGIN DELETE FROM app_role_user_assignments; UPDATE users SET username='renamed'; END`)
+	next, err := f.refresh(live.RefreshToken)
+	if err != nil || f.idRoles(next) != want {
+		t.Fatalf("refresh = %+v %v, want %s", next, err, want)
+	}
+	if claims, _ := f.db.UserAppClaims(f.user.ID, f.client.ID); len(claims.Roles) != 0 {
+		t.Fatal("the role never went")
 	}
 }
 
@@ -411,5 +553,43 @@ func TestRefreshStaysDeadAfterLimitsRelax(t *testing.T) {
 	}
 	if _, err := f.refresh(live.RefreshToken); err == nil {
 		t.Fatal("relaxing the limits revived a refresh family")
+	}
+}
+
+// A role that goes between the rotation and the signing leaves an ID token whose login a queued
+// logout names, so the app can end what it stores under it.
+func TestRefreshedIDTokenNamesALoginThatEndsWithTheRole(t *testing.T) {
+	f := newRefreshFixture(t)
+	f.exec(`UPDATE oauth_clients SET backchannel_logout_uri='https://app.example/bc' WHERE id=?`, f.client.ID)
+	role, err := f.db.CreateAppRole(f.appID, "editor", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(on bool) {
+		t.Helper()
+		if err := f.db.DefaultOrg().SetAppRoleAssignment(f.appID, role.ID, "users", f.user.ID, on, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(true)
+	first := f.login("openid profile")
+	now := time.Now().UTC()
+	access := &store.IssuedToken{JTI: uuid.NewString(), ExpiresAt: now.Add(AccessTokenTTL)}
+	family, err := f.db.RotateRefreshToken(crypto.HashSHA256(first.RefreshToken), f.client.ID, "next", access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set(false)
+	resp, err := f.e.tokenResponseWith(family, nil, family.User, f.client.ID, family.SessionID, "openid profile", family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := f.e.keyManager.VerifyJWT(resp.IDToken, "http://localhost:5867", "id_token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queued int
+	if err := f.raw.QueryRow(`SELECT COUNT(*) FROM logout_deliveries WHERE sid=? AND status='queued'`, claims["sid"]).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("%d logouts name sid %v: %v", queued, claims["sid"], err)
 	}
 }

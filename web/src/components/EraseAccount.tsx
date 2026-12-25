@@ -1,23 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { ApiError, apiJson, apiRequest, errorMessage, isRecord, isStepUpRequired } from '../api';
+import { cancelStepUp } from '../stepUp';
 import { parseLauncher } from '../parsers';
-import { Application, User } from '../types';
+import { Application, EnrollmentStatus } from '../types';
 import { Modal } from './Modal';
 import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
 
-export interface EraseScope { holder: boolean; otherMembers: number }
+/** What the button deletes, and the address the server asks to be typed. */
+export interface EraseScope { holder: boolean; otherMembers: number; address: string }
 
 export function parseEraseScope(value: unknown): EraseScope {
-  if (!isRecord(value) || typeof value.holder !== 'boolean' || typeof value.otherMembers !== 'number') throw new Error('Unexpected erase options');
-  return { holder: value.holder, otherMembers: value.otherMembers };
-}
-
-/** What the clicker types, as the server checks it: the mailbox address, else the sign-in email. */
-export function eraseAddress(user: Pick<User, 'email' | 'mailboxAddress'>): string {
-  return user.mailboxAddress || user.email;
+  if (!isRecord(value) || typeof value.holder !== 'boolean' || typeof value.otherMembers !== 'number' || typeof value.address !== 'string' || value.address === '') throw new Error('Unexpected erase options');
+  return { holder: value.holder, otherMembers: value.otherMembers, address: value.address };
 }
 
 /** The typed address confirms only a non-empty address, ignoring case and outer spaces. */
@@ -26,7 +23,7 @@ export function confirmsAddress(typed: string, address: string): boolean {
 }
 
 /** What the button deletes, in the clicker's words. */
-export function eraseSummary(scope: EraseScope): string {
+export function eraseSummary(scope: Pick<EraseScope, 'holder' | 'otherMembers'>): string {
   if (!scope.holder) return 'Deletes your account and everything you keep in every app. Everyone else in your organisation keeps their data.';
   if (scope.otherMembers === 0) return 'Deletes your account and everything in it, in every app.';
   const others = scope.otherMembers === 1 ? 'The other member has' : `The other ${scope.otherMembers} members have`;
@@ -35,12 +32,12 @@ export function eraseSummary(scope: EraseScope): string {
 
 /**
  * What happens to stored data once the click succeeds. Hosted apps hide stored files and
- * messages at once and the storage lifecycle removes them about 35 days later; a
+ * messages at once and the storage lifecycle removes them about 32 days later; a
  * self-hosted install's apps delete them when they next hear of the erasure.
  */
 export function storageNote(hosted: boolean): string {
   return hosted
-    ? 'Your files and messages are removed from storage within about 35 days.'
+    ? 'Your files and messages are removed from storage within about 32 days.'
     : 'Each app then deletes your files and messages.';
 }
 
@@ -85,8 +82,10 @@ export const ExportLinks: React.FC<{ apps: AppList; retry: () => void }> = ({ ap
  * Delete everything (multi-tenant only). The server answers 404 elsewhere, and then this
  * renders nothing. Exports come first, then the typed address and a step-up with a second factor.
  */
-export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
+export const EraseAccount: React.FC = () => {
   const [scope, setScope] = useState<EraseScope | null>(null);
+  const [fresh, setFresh] = useState(false); // scope was read for the dialog as it stands
+  const reads = useRef(0);
   const [open, setOpen] = useState(false);
   const [apps, retryApps] = useExportApps(open);
   const [typed, setTyped] = useState('');
@@ -95,33 +94,51 @@ export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
   const [done, setDone] = useState(false);
   const { requestGrant, stepUpPrompt } = useStepUp();
 
+  const readScope = async () => {
+    const read = ++reads.current;
+    setFresh(false);
+    try {
+      const next = await apiJson('/api/user/erase', parseEraseScope);
+      if (read !== reads.current) return;
+      setScope(next);
+      setFresh(true);
+    } catch (err) {
+      if (read !== reads.current) return;
+      if (err instanceof ApiError && err.status === 404) setScope(null);
+      else setError('Could not check what this deletes. Close this and try again.');
+    }
+  };
   useEffect(() => {
-    let live = true;
-    apiJson('/api/user/erase', parseEraseScope).then(s => { if (live) setScope(s); }).catch(() => {});
-    return () => { live = false; };
+    void readScope();
+    return () => { reads.current++; };
   }, []);
 
   if (!scope) return null;
-  const address = eraseAddress(user);
-  const matches = confirmsAddress(typed, address);
+  const { address } = scope;
+  const ready = fresh && confirmsAddress(typed, address);
   const scheduled = scope.holder && scope.otherMembers > 0;
 
+  // The address, the role or the other members can have changed since the page was opened.
+  const openDialog = () => { setTyped(''); setError(null); setOpen(true); void readScope(); };
   const close = () => { if (!busy) { setOpen(false); setTyped(''); setError(null); } };
   const erase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!matches || busy) return;
+    if (!ready || busy) return;
     setBusy(true);
     setError(null);
+    let grant = '';
     try {
-      const grant = await requestGrant('Enter your password and a second factor. This cannot be undone.', 'POST /api/user/erase');
-      await apiRequest('/api/user/erase', { method: 'POST', stepUpToken: grant, body: JSON.stringify({ address: typed }) });
+      grant = await requestGrant('Enter your password and a second factor. This cannot be undone.', 'POST /api/user/erase');
+      await apiRequest('/api/user/erase', { method: 'POST', stepUpToken: grant, body: JSON.stringify({ address: typed.trim() }) });
       setDone(true);
     } catch (err) {
+      if (grant) void cancelStepUp(grant).catch(() => {}); // a refusal can leave it unspent
       if (!isCancelled(err)) {
         setError(isStepUpRequired(err)
           ? `This needs a second factor. Add an authenticator app, a passkey or ${names.auth} above, then try again.`
           : errorMessage(err, 'Could not delete'));
       }
+      if (err instanceof ApiError && err.code === 'address_mismatch') { setTyped(''); void readScope(); }
     } finally {
       setBusy(false);
     }
@@ -133,7 +150,7 @@ export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
         <div className="section-title-wrap">
           <h2>Delete everything</h2>
         </div>
-        <button className="secondary-btn sm danger" onClick={() => setOpen(true)}>
+        <button className="secondary-btn sm danger" onClick={openDialog}>
           <Trash2 size={15} /><span>Delete everything…</span>
         </button>
       </div>
@@ -159,7 +176,7 @@ export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
                 </div>
                 {error && <div className="alert-box error" role="alert">{error}</div>}
                 <div className="modal-footer">
-                  <button type="submit" className="primary-btn danger" disabled={!matches || busy}>
+                  <button type="submit" className="primary-btn danger" disabled={!ready || busy}>
                     <Trash2 size={16} /><span>{busy ? 'Deleting…' : 'Delete everything'}</span>
                   </button>
                 </div>
@@ -174,20 +191,34 @@ export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
 };
 
 /**
- * The export-only session (an organisation being deleted): each app to export from, and
- * sign out. The server refuses everything else for this session.
+ * What an export-only sign-in is told: on the sign-in page before it goes on to an app,
+ * and on its own page. Only the account holder can settle a payment. A paused plan has no
+ * last day: the server learns one when the deletion is scheduled.
  */
-export const ExportOnly: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
+export function exportNotice({ paymentPaused, accountHolder, exportUntil }: Pick<EnrollmentStatus, 'paymentPaused' | 'accountHolder' | 'exportUntil'>): string {
+  const why = paymentPaused
+    ? `Your plan is paused because of an open payment. ${accountHolder ? 'You can export your data or settle the payment.' : 'You can export your data. Ask the person who manages your plan about the payment.'}`
+    : exportUntil
+      ? `Your organisation is being deleted. You can export your data until ${new Date(exportUntil * 1000).toLocaleString()}.`
+      : 'Your organisation is being deleted. Until then you can export your data.';
+  return `${why} This sign-in lasts one hour. After that, sign in again.`;
+}
+
+/**
+ * The export-only session (an organisation being deleted, or its plan paused for an open
+ * payment): each app to export from, and sign out. The server refuses everything else for this session.
+ */
+export const ExportOnly: React.FC<{ enrollment: EnrollmentStatus; onLogout: () => void }> = ({ enrollment, onLogout }) => {
   const [apps, retry] = useExportApps(true);
   return (
     <>
-      <PageHead title="Your organisation is being deleted" lede="Export your own data from each app below before your organisation and its data are deleted." />
+      <PageHead title={enrollment.paymentPaused ? 'Your plan is paused' : 'Your organisation is being deleted'} lede={exportNotice(enrollment)} />
       <div className="settings-page security-page"><div className="settings-section">
         <div className="section-header">
           <div className="section-title-wrap"><h2>Export your data</h2></div>
           <button className="secondary-btn sm" onClick={onLogout}><span>Sign out</span></button>
         </div>
-        <HolderOrgExport />
+        {!enrollment.paymentPaused && <HolderOrgExport />}
         <ExportLinks apps={apps} retry={retry} />
       </div></div>
     </>

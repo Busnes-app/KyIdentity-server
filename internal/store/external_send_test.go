@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,7 +20,7 @@ func TestExternalSendPayment(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	platformTestTokenRow(t, s)
 	o, _ := platformOrg(t, s, "external")
-	for _, id := range []string{"kypost", "kycalendar"} {
+	for _, id := range []string{"kypost", "kydrive", "kycalendar"} {
 		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -52,6 +54,14 @@ func TestExternalSendPayment(t *testing.T) {
 		if state == "none" && rows[0].ExternalSendSince != nil || state != "none" && (rows[0].ExternalSendSince == nil || *rows[0].ExternalSendSince != at) {
 			t.Fatalf("wrong first payment: %+v", rows[0])
 		}
+		// KyDrive gets the same state, and none of the mail limits.
+		drive := feed("kydrive", now, 0)
+		if len(drive) != 1 || drive[0].ExternalSend != state || (drive[0].ExternalSendSince == nil) != (state == "none") || state != "none" && *drive[0].ExternalSendSince != at {
+			t.Fatalf("at %s KyDrive reads %+v, want %s", now, drive, state)
+		}
+		if d := drive[0]; d.MemberSendPerHour != 0 || d.MemberRecipientsPerDay != 0 || d.ExternalSendPerHour != 0 || d.ExternalRecipientsPerDay != 0 {
+			t.Fatalf("mail limits on KyDrive: %+v", d)
+		}
 		return rows[0]
 	}
 	before := check(paid.Add(time.Hour), "none")
@@ -68,10 +78,14 @@ func TestExternalSendPayment(t *testing.T) {
 	check(paid, "ramp")
 	check(paid.Add(externalSendRamp-time.Nanosecond), "ramp")
 	check(paid.Add(externalSendRamp), "plan")
-	check(paid.Add(-time.Second), "none")
+	check(paid.Add(-billingClockSkew), "ramp") // billing's clock runs a little ahead
+	check(paid.Add(-billingClockSkew-time.Second), "none")
 	changes := feed("kypost", paid, before.Revision)
 	if len(changes) != 1 || changes[0].Revision <= before.Revision || changes[0].ExternalSend != "ramp" {
 		t.Fatalf("first payment not published incrementally: %+v", changes)
+	}
+	if drive := feed("kydrive", paid, before.Revision); len(drive) != 1 || drive[0].ExternalSend != "ramp" {
+		t.Fatalf("first payment not published to KyDrive incrementally: %+v", drive)
 	}
 	for i, value := range []int64{at + 1, at - 8*86400} {
 		if err := patch([]string{"renewal", "earlier"}[i], int64(3+i), &value); err != nil {
@@ -99,6 +113,111 @@ func TestExternalSendPayment(t *testing.T) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || fields["external_send"] != nil || fields["external_send_since"] != nil || fields["externalSendPerHour"] != nil || fields["externalRecipientsPerDay"] != nil {
 		t.Fatalf("payment fields on another app: %s", raw)
+	}
+}
+
+// Every entry names external_send, whatever the org is and wherever it stands: KyDrive
+// takes a missing one for an older server and reads the whole list again.
+func TestExternalSendIsOnEveryEntry(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	for _, id := range []string{"kypost", "kydrive"} {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{}
+	add := func(kind, set string) {
+		t.Helper()
+		org, err := CreateOrgForTest(s, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE orgs SET all_apps=TRUE`+set+` WHERE id=?`, org.String()); err != nil {
+			t.Fatal(kind, set, err)
+		}
+		want[org.String()] = kind + set
+	}
+	add("staff", "")
+	add(customerKind, "")
+	add(customerKind, `,status='suspended',status_reason='payment'`)
+	add(customerKind, `,status='deletion_scheduled'`)
+	add(customerKind, `,status='deletion_scheduled',delete_after=1`)
+	if _, err := s.db.Exec(`UPDATE orgs SET status='deleted' WHERE delete_after=1`); err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range []string{"kypost", "kydrive"} {
+		orgs, err := s.Platform().SuiteOrgs(client, 0, "", 100)
+		if err != nil || len(orgs) != len(want) {
+			t.Fatalf("%s: %d entries, want %d, %v", client, len(orgs), len(want), err)
+		}
+		for _, o := range orgs {
+			raw, err := json.Marshal(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(raw, []byte(`"external_send":"none"`)) || bytes.Contains(raw, []byte("external_send_since")) {
+				t.Errorf("%s, %s: %s", client, want[o.ID], raw)
+			}
+		}
+	}
+}
+
+// The time kept of a payment, also in the audit entry, is never later than this server's own.
+func TestFirstPaymentAheadIsKeptAsNow(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "payment.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
+	t.Cleanup(func() { s.Close() })
+	platformTestTokenRow(t, s)
+	for i, ahead := range []time.Duration{-time.Hour, 0, billingClockSkew} {
+		unpaid, _ := platformOrg(t, s, fmt.Sprint("later", i))
+		for action, pay := range map[string]func(*sql.Tx, time.Time, *int64) (*PlatformOrg, error){
+			"platform.org_created": func(tx *sql.Tx, now time.Time, at *int64) (*PlatformOrg, error) {
+				ref := fmt.Sprint("first", i)
+				_, o, _, err := s.Platform().CreateOrg(tx, now, testCaller, NewOrg{Name: ref, HomeRegion: "us-east-2", Plan: "family", MaxSeats: 5,
+					StorageBytes: 10 << 30, HolderEmail: ref + "@example.test", HolderName: "H", BillingRef: ref, Revision: 1, FirstPaymentCompletedAt: at}, ref)
+				return o, err
+			},
+			"platform.org_updated": func(tx *sql.Tx, now time.Time, at *int64) (*PlatformOrg, error) {
+				o, _, err := s.Platform().PatchOrg(tx, now, testCaller, unpaid.ID, OrgPatch{Revision: 2, FirstPaymentCompletedAt: at})
+				return o, err
+			},
+		} {
+			var want int64
+			o, err := lifecycle(s, fmt.Sprint(action, i), func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+				at := now.Add(ahead).Unix()
+				want = min(at, now.Unix())
+				return pay(tx, now, &at)
+			})
+			if err != nil {
+				t.Fatal(action, err)
+			}
+			var details string
+			if err := s.db.QueryRow(`SELECT details_json FROM audit_events WHERE target_id=? AND action=?`, o.ID, action).Scan(&details); err != nil {
+				t.Fatal(action, err)
+			}
+			if o.FirstPaymentCompletedAt == nil || *o.FirstPaymentCompletedAt != want || !strings.Contains(details, fmt.Sprintf(`"first_payment_completed_at":%d`, want)) {
+				t.Errorf("%s, %s ahead: %v, %s, want %d", action, ahead, o.FirstPaymentCompletedAt, details, want)
+			}
+		}
+	}
+}
+
+// Billing's clock may run a little ahead: a payment just completed counts at once.
+func TestFirstPaymentAllowsForAnotherClock(t *testing.T) {
+	now := time.Now()
+	for ahead, ok := range map[time.Duration]bool{0: true, billingClockSkew: true, billingClockSkew + time.Second: false} {
+		at := now.Add(ahead).Unix()
+		if err := validFirstPayment(&at, now); (err == nil) != ok {
+			t.Errorf("%s ahead: %v", ahead, err)
+		}
+		if state, _ := externalSendState(sql.NullInt64{Int64: at, Valid: true}, now); (state == "ramp") != ok {
+			t.Errorf("%s ahead: %s", ahead, state)
+		}
 	}
 }
 

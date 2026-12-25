@@ -204,6 +204,9 @@ type Config struct {
 	PurgeKeys *purgeorder.Signer
 	// SMSSender selects no sender, the .test-only sink, or deployment-configured Twilio Verify.
 	SMSSender string
+	// RecoveryTextsPerDay is how many recovery texts and calls this install sends a UTC day,
+	// all customers together (KYIDENTITY_RECOVERY_TEXTS_PER_DAY).
+	RecoveryTextsPerDay int
 	// ActivationSink returns activation links for .test recipients instead of mailing them
 	// (KYIDENTITY_ACTIVATION_SINK=test-recipients). Staging and e2e builds only.
 	ActivationSink bool
@@ -347,6 +350,10 @@ func Load() (*Config, error) {
 		return nil, errors.New("this is a hosted build: KYIDENTITY_ISSUER_URL must be https://" + strings.Join(hostedIssuerHosts, " or https://"))
 	}
 	smsSender, err := loadSMSSender(issuer)
+	if err != nil {
+		return nil, err
+	}
+	recoveryTexts, err := loadRecoveryTexts()
 	if err != nil {
 		return nil, err
 	}
@@ -650,6 +657,7 @@ func Load() (*Config, error) {
 		Email:                      email,
 		PurgeKeys:                  purgeKeys,
 		SMSSender:                  smsSender,
+		RecoveryTextsPerDay:        recoveryTexts,
 		ActivationSink:             activationSink,
 		Verify:                     verify,
 		DomainResolver:             domainResolver,
@@ -1082,6 +1090,30 @@ func loadSMSSender(issuer *url.URL) (string, error) {
 	default:
 		return "", errors.New(`KYIDENTITY_SMS_SENDER must be empty, "sink" or "twilio"`)
 	}
+}
+
+// RecoveryTextsEnv sets the daily limit of recovery texts and calls (owner decision,
+// 23 Dec 2026: 500). A start above MaxRecoveryTextsPerDay is refused, so that a slip in the
+// setting can't open the provider's bill.
+const (
+	RecoveryTextsEnv           = "KYIDENTITY_RECOVERY_TEXTS_PER_DAY"
+	DefaultRecoveryTextsPerDay = 500
+	// DefaultRecoveryCountryPerDay is the part of them one country but the US gets, unless
+	// the Verify file names another.
+	DefaultRecoveryCountryPerDay = sms.DefaultCountryPerDay
+	MaxRecoveryTextsPerDay       = 2000
+)
+
+func loadRecoveryTexts() (int, error) {
+	raw := strings.TrimSpace(os.Getenv(RecoveryTextsEnv))
+	if raw == "" {
+		return DefaultRecoveryTextsPerDay, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > MaxRecoveryTextsPerDay {
+		return 0, fmt.Errorf("%s must be a whole number from 1 to %d", RecoveryTextsEnv, MaxRecoveryTextsPerDay)
+	}
+	return n, nil
 }
 
 // ActivationSinkEnv switches the activation-link sink on, with ActivationSinkValue.

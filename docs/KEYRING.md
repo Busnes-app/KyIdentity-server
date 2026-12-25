@@ -234,8 +234,10 @@ The administrator sets up the root and Emergency Kit on first use. Settings
 shows **Suite keyring** while the session is eligible. Its only app slot is
 `kycalendar`. The same device evidence or single-use step-up required for
 members is required to attest delivery. KyIdentity rechecks eligibility when
-completing the handoff and issuing tokens. Export-only access to other apps
-continues under each app's existing handoff policy.
+completing the handoff and issuing tokens. An export-only member session gets
+Calendar's key as it gets any other app's: only a key that already exists, and
+read-only (below). A dedicated administrator has no export-only session here.
+Once the organisation is active again, such a session counts as an ordinary one.
 Registration alone does not enable the hosted Calendar web client.
 
 ## Cross-origin OIDC key handoff
@@ -261,8 +263,8 @@ to the app or plaintext keys to the server.
    is eligible for a suite keyring. Hosted Calendar uses the admission rules
    above for members and dedicated administrators. Staff and workstation
    sessions have no keyring access. Other apps omit the handoff for administrators.
-   An export-only member session can use another app's handoff only when the app
-   has a live key, and the page is read-only there: trusted-browser, passkey PRF
+   An export-only member session can use an app's handoff, Calendar's included,
+   only when the app has a live key, and the page is read-only there: trusted-browser, passkey PRF
    or `KYR1` unlock, no trust, transfer, setup, provisioning or step-up, and the
    code can attest delivery with the active device capability. Eligible member sessions are redirected (`302`,
    `Cache-Control: no-store`) to `/keyring-handoff?interaction=<raw>` bound to
@@ -274,6 +276,21 @@ to the app or plaintext keys to the server.
    approval from another browser, or `KYR1` Emergency Kit), first-time keyring
    setup, first-time app key provisioning, or continuing without an encryption
    key.
+
+   On hosted, KyIdentity tells the app that the key was delivered only on one of
+   two proofs. A browser that the account trusts sends its device capability: a
+   trusted browser at once, and one that has just been trusted, or has just set
+   up the keyring, straight afterwards. Whoever unlocks without trusting the
+   browser confirms it with a second factor instead: a step-up grant for exactly
+   `POST /api/user/keyring/handoff/{id}/complete`, asked for before the key is
+   sent. Cancelling that confirmation completes nothing. Continuing without a key
+   sends no proof.
+
+   Right after a first-time setup on hosted, the page makes the first key of this
+   sign-in's app through `.../provision-app` without another confirmation, in the
+   same page run as the setup and its step-up. An app whose key exists or was
+   revoked, a later visit, and every self-hosted install keep the ordinary way:
+   the page offers **Enable encryption**.
 4. Once the plaintext app subkey is ready, the KyIdentity page calls
    `POST /api/user/keyring/handoff/{id}/complete`, which rechecks app access
    and atomically deletes the interaction while inserting a fresh single-use

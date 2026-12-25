@@ -583,6 +583,8 @@ describe('parseSessionInventory logouts', () => {
     const inv = parseSessionInventory({ sessions: [], apps: [], logouts: [logout] });
     expect(inv.logouts[0]?.status).toBe('queued');
     expect(inv.logouts[0]?.attempts).toBe(2);
+    expect(inv.logouts[0]?.waiting).toBe(false);
+    expect(parseSessionInventory({ logouts: [{ ...logout, waiting: true }] }).logouts[0]?.waiting).toBe(true);
   });
 
   it('defaults to no deliveries for an older server', () => {
@@ -614,6 +616,9 @@ describe('parseOffboarding', () => {
     expect(off.logouts[0]?.status).toBe('queued');
     expect(off.targets[0]?.lastEvent?.type).toBe('user.deleted');
     expect(off.verified).toBe(false);
+    expect(off.logoutsGivenUp).toEqual([]);
+    const given = { app: 'KyNotes', count: 2, at: '2026-12-13T10:00:00Z' };
+    expect(parseOffboarding({ ...body, logoutsGivenUp: [given] }).logoutsGivenUp).toEqual([given]);
   });
 
   // A completion flag the server did not send must not read as complete.
@@ -657,6 +662,7 @@ describe('inbound SCIM parsers', () => {
 
   it('marks upstream-owned users', () => {
     expect(parseUser({ id: 'u', username: 'x', role: 'user', status: 'disabled', sourceConnectorId: 'c1', externalId: 'e1', locallyDisabled: true }).locallyDisabled).toBe(true);
+    expect(parseUser({ id: 'u', username: 'x', role: 'user', status: 'active', emailUnsettled: true }).emailUnsettled).toBe(true);
   });
 });
 

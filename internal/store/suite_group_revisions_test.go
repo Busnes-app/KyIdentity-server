@@ -350,7 +350,9 @@ func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
 	}
 	page := func(r *reader) error {
 		for {
-			got, err := s.Platform().SuiteGroupChanges("kycalendar", r.after, r.afterID, 3)
+			got, err := onceUnlocked(func() ([]SuiteGroupChange, error) {
+				return s.Platform().SuiteGroupChanges("kycalendar", r.after, r.afterID, 3)
+			})
 			if err != nil {
 				return err
 			}
@@ -385,7 +387,9 @@ func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 40; i++ {
 				g, u := groups[(w*7+i)%len(groups)], users[(w+i)%len(users)]
-				if err := o.SetGroupMembership(g, u.ID, (i+w)%3 != 0, nil); err != nil {
+				if _, err := onceUnlocked(func() (struct{}, error) {
+					return struct{}{}, o.SetGroupMembership(g, u.ID, (i+w)%3 != 0, nil)
+				}); err != nil {
 					errs <- fmt.Errorf("writer %d: %w", w, err)
 					return
 				}
@@ -432,6 +436,73 @@ func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
 			if fmt.Sprint(r.state[g.ID].SuiteGroup) != fmt.Sprint(g) {
 				t.Fatalf("reader %d holds %v for %s, want %v", i, r.state[g.ID].SuiteGroup, g.ID, g)
 			}
+		}
+	}
+}
+
+// Hosted KyDrive has no group folders: the form doesn't offer them, a request for them is
+// refused, and both feeds say archived, also for a switch stored earlier. Self-hosted keeps them.
+func TestHostedGroupsHaveNoDriveFolders(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	f := newSuiteRevFixture(t, s)
+	if err := s.CreateOAuthClient(&OAuthClient{ID: "kydrive", ClientName: "Drive", ClientType: "confidential", RedirectURIsJSON: `["https://drive.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var app string
+	if err := s.db.QueryRow(`SELECT id FROM app_registry WHERE client_id='kydrive'`).Scan(&app); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE app_registry SET access_mode='all_active_users',enabled=TRUE WHERE id=?`, app)
+	if err := EnableOrgAppForTest(s, f.org, app, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DefaultOrg().CreateGroup(&Group{ID: "own", Name: "Own"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(settings SuiteGroupSettings) (out []string) {
+		for _, a := range settings.Apps {
+			out = append(out, a.ID)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		org   OrgID
+		group string
+		want  string
+		apps  []string
+	}{
+		{f.org, f.group("g1"), "archived", []string{"kycalendar", "kymessage", "kypost"}},
+		{OrgID{s.DefaultOrg().org}, "own", "active", []string{"kycalendar", "kydrive", "kymessage", "kypost"}},
+	} {
+		o := s.Org(tc.org)
+		set, err := o.SetSuiteGroup(tc.group, true, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := o.GetSuiteGroup(tc.group)
+		if err != nil || !slices.Equal(ids(set), tc.apps) || !slices.Equal(ids(got), tc.apps) {
+			t.Errorf("%s: apps %v and %v, %v, want %v", tc.want, ids(set), ids(got), err, tc.apps)
+		}
+		if _, err = o.SetSuiteGroup(tc.group, true, map[string]bool{"kydrive": true}, nil); (err == nil) != (tc.want == "active") {
+			t.Errorf("%s: switching the folders on: %v", tc.want, err)
+		}
+		mustExec(t, s, `INSERT INTO suite_group_apps(group_id,client_id,enabled) VALUES(?,'kydrive',TRUE) ON CONFLICT(group_id,client_id) DO UPDATE SET enabled=TRUE`, tc.group)
+		for client, want := range map[string]string{"kydrive": tc.want, "kycalendar": "active"} {
+			groups, err := o.SuiteGroupsFor(client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(groups, func(g SuiteGroup) bool { return g.ID == tc.group })
+			if i < 0 || groups[i].State != want || want == "archived" && len(groups[i].Members) != 0 {
+				t.Errorf("%s in %s: %+v, want %s", tc.group, client, groups, want)
+			}
+		}
+	}
+	for client, want := range map[string]string{"kydrive": "archived", "kycalendar": "active"} {
+		if g := suiteChanges(t, s, client, 0)[f.group("g1")]; g.State != want || (len(g.Members) == 0) != (want == "archived") {
+			t.Errorf("bulk feed for %s: %+v, want %s", client, g, want)
 		}
 	}
 }

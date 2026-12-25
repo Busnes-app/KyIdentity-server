@@ -48,8 +48,29 @@ type User struct {
 	// MailboxAddress is a hosted member's mailbox (multi-tenant only), separate from the
 	// sign-in Email. Only SetMailboxAddress writes it.
 	MailboxAddress string `json:"mailboxAddress,omitempty"`
+	// EmailUnsettled: an upstream or an administrator named another email and Email was kept.
+	// Whoever has that address by now may be somebody else, so it is unverified and gets no
+	// link until the upstream names it again, or an administrator confirms it or another one.
+	EmailUnsettled bool `json:"emailUnsettled,omitempty"`
+	// EmailNamed is the other email EmailUnsettled was last set for. An upstream sends it with
+	// every full update, so once an administrator has decided, only another one unsettles Email.
+	EmailNamed string `json:"-"`
+	// emailRefused is the email an upstream's update named and lost to the stored one.
+	emailRefused string
+	// MailAddressConfirmed is set by an administrator's edit to change Email although Mail has
+	// the account (checkMailEmailTx), or to say that an unsettled Email is right. Never stored.
+	MailAddressConfirmed bool `json:"-"`
 	// orgID is set only by the store, so Org cannot name an org a caller chose.
 	orgID string
+}
+
+// MailTo is the address mail to the account goes to, "" when there is none it may go to.
+// Everything that mails an account asks here.
+func (u *User) MailTo() string {
+	if u.EmailUnsettled {
+		return ""
+	}
+	return u.Email
 }
 
 // AuthenticationEvidence records server-verified login facts. Nil timestamps mean
@@ -275,6 +296,7 @@ type AuthorizationCode struct {
 	AuthenticationAppID          string       `json:"-"`
 	AuthenticationPolicyRevision int          `json:"-"`
 	RoleRevision                 int          `json:"-"`
+	ExportOnly                   bool         `json:"-"` // Its scope was cut for an export: refused once the session is an ordinary one.
 	InteractionHash              string       `json:"-"`
 	Keyring                      KeyringClaim `json:"-"`
 	AuthenticationExpiresAt      *time.Time   `json:"-"`

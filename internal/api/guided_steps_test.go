@@ -14,13 +14,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -202,12 +205,85 @@ func atoi(s string) int {
 // user-verified assertion.
 func (b *guidedBrowser) enrolPasskey(a *testAuthenticator) {
 	b.t.Helper()
+	b.registerPasskey(a)
+	b.assert(a, 0x01|0x04, http.StatusOK)
+}
+
+func (b *guidedBrowser) registerPasskey(a *testAuthenticator) beginRegistrationResponse {
+	b.t.Helper()
 	var reg beginRegistrationResponse
 	raw, _ := json.Marshal(b.must("passkey/begin", map[string]any{}))
 	_ = json.Unmarshal(raw, &reg)
 	b.must("passkey/finish", map[string]string{"credentialId": a.credID, "attestationObject": a.attestationObject(b.t, reg.RPID, 0x41|0x04),
 		"clientDataJSON": b64(a.clientData(b.t, "webauthn.create", reg.Challenge, b.ps.srv.cfg.Origin))})
-	b.assert(a, 0x01|0x04, http.StatusOK)
+	return reg
+}
+
+// guidedPhone is a KyAuth paired through the guided routes.
+type guidedPhone struct {
+	id  string
+	key *ecdsa.PrivateKey
+}
+
+func (b *guidedBrowser) pairPhone(name string) guidedPhone {
+	b.t.Helper()
+	pair := b.must("kyauth/pair", map[string]any{})
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	w := anonPost(b.t, b.ps.srv, "/api/notifications/native/register", map[string]string{"pairingToken": pair["pairingToken"].(string),
+		"deviceName": name, "deviceIdentifier": name, "platform": "android", "publicKey": base64.StdEncoding.EncodeToString(der), "pushToken": "fcm-" + name})
+	var reg struct{ DeviceID string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &reg) != nil {
+		b.t.Fatalf("pair: %d %s", w.Code, w.Body)
+	}
+	return guidedPhone{reg.DeviceID, key}
+}
+
+// answer is phone's signed answer to a request, and the body that finishes it.
+func (b *guidedBrowser) answer(ch map[string]any, phone guidedPhone, approve bool) map[string]string {
+	b.t.Helper()
+	id, digits := ch["challengeId"].(string), ch["matchDigits"].(string)
+	pc, err := b.ps.db.GetMFAChallenge(id)
+	if err != nil || pc == nil {
+		b.t.Fatal(err)
+	}
+	if w := anonPost(b.t, b.ps.srv, "/api/mfa/push/respond", map[string]any{"challengeId": id, "deviceId": phone.id, "selectedDigits": digits, "approve": approve,
+		"signature": signPush(b.t, phone.key, phone.id, pc, b.ps.srv.cfg.Origin, approve, digits)}); w.Code != http.StatusOK {
+		b.t.Fatalf("answer: %d %s", w.Code, w.Body)
+	}
+	return map[string]string{"challengeId": id}
+}
+
+// refused checks that a step is refused with this status and error code.
+func (b *guidedBrowser) refused(path string, body any, status int, code string) {
+	b.t.Helper()
+	if w := b.post(path, body); w.Code != status || !strings.Contains(w.Body.String(), `"`+code+`"`) {
+		b.t.Fatalf("%s: %d %s, want %d %s", path, w.Code, w.Body, status, code)
+	}
+}
+
+// ringing records the devices a push went to.
+type ringing struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (r *ringing) SendPush(d store.NativeDevice, _ mfa.MFAChallengePush) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ids = append(r.ids, d.ID)
+	return nil
+}
+
+func (r *ringing) take() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ids := r.ids
+	r.ids = nil
+	return ids
 }
 
 func (b *guidedBrowser) assert(a *testAuthenticator, flags byte, want int) {
@@ -361,9 +437,10 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 	start := func(kind, contact string) {
 		t.Helper()
 		w := anonPostFrom(t, ps.srv, "192.0.2.60", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": kind, "contact": contact})
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "If those details match") {
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != recoveryStartAnswer {
 			t.Fatalf("recovery start: %d %s", w.Code, w.Body)
 		}
+		ps.srv.onboarding.background.Wait()
 	}
 	start("email", "someone@outside.example.org")
 	start("sms", "+1 202 555 0143")
@@ -552,9 +629,36 @@ func TestGuidedSMSAndKyAuth(t *testing.T) {
 	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=? AND purpose='ticket'`, u.ID); n != 0 {
 		t.Fatal("KyAuth holder holds a reset ticket")
 	}
-	// The SMS route resets with a code to the verified number.
+	// Once the day's texts are used up, no text goes out and the answer is the usual one.
 	cooldown(t, ps)
+	resets := func() int {
+		return count(t, ps, `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=? AND purpose='reset'`, u.ID)
+	}
+	before := resets()
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at)
+ WITH RECURSIVE f(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM f WHERE n<500) SELECT 'fill-'||n,'sms','fill','fill','fill','',FALSE,? FROM f`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	w = anonPostFrom(t, ps.srv, "192.0.2.72", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": "202-555-0143"})
+	ps.srv.onboarding.background.Wait()
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != recoveryStartAnswer || resets() != before {
+		t.Fatalf("no texts left: %d %s, %d new proofs", w.Code, w.Body, resets()-before)
+	}
+	if _, err := rawDB(t, ps).Exec(`DELETE FROM recovery_sends WHERE user_id='fill'`); err != nil {
+		t.Fatal(err)
+	}
+	// Nor does a call where none may be made.
+	w = anonPostFrom(t, ps.srv, "192.0.2.73", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": "202-555-0143", "delivery": "call"})
+	ps.srv.onboarding.background.Wait()
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != recoveryStartAnswer || resets() != before {
+		t.Fatalf("a call without calls: %d %s, %d new proofs", w.Code, w.Body, resets()-before)
+	}
+	// The SMS route resets with a code to the verified number.
 	anonPostFrom(t, ps.srv, "192.0.2.71", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": "202-555-0143"})
+	ps.srv.onboarding.background.Wait()
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_sends WHERE user_id=? AND country<>'US'`, u.ID); n != 0 {
+		t.Fatalf("%d texts don't name their country", n)
+	}
 	code = sixDigits.FindString(waitMessage(t, ps, sink, "+12025550143"))
 	w = anonPostFrom(t, ps.srv, "192.0.2.71", "/api/auth/recovery/redeem", map[string]string{"address": b.address, "code": code})
 	var out struct{ Ticket string }
@@ -602,6 +706,9 @@ func newSessionFor(t *testing.T, db *store.Store, u *store.User) string {
 	t.Helper()
 	return newSession(t, db, u, time.Now().UTC().Add(time.Hour))
 }
+
+// recoveryStartAnswer is what every reset request gets, whatever happened to it.
+const recoveryStartAnswer = `{"message":"If those details match, we'll send reset instructions. If no text or call arrives, use your recovery email or another recovery method.","success":true}`
 
 // cooldown ages the send ledger past the per-number one-minute cooldown.
 func cooldown(t *testing.T, ps *platformSuite) {
@@ -801,29 +908,247 @@ func TestGuidedChallengeCreationExtendsSetup(t *testing.T) {
 	}
 }
 
+// A passkey is begun knowing the ones already there, and no more than any account may have.
+func TestGuidedPasskeyBeginKnowsTheOthers(t *testing.T) {
+	ps, _ := newGuidedSuite(t)
+	b := startGuided(t, ps, "manykeys")
+	first := newTestAuthenticator(t, "Z3VpZGVkLWZpcnN0")
+	if reg := b.registerPasskey(first); len(reg.Exclude) != 0 {
+		t.Fatalf("the first passkey excludes %v", reg.Exclude)
+	}
+	if reg := b.registerPasskey(newTestAuthenticator(t, "Z3VpZGVkLXNlY29uZA")); !slices.Equal(reg.Exclude, []string{first.credID}) {
+		t.Fatalf("the second passkey excludes %v", reg.Exclude)
+	}
+	for i := range maxPasskeysPerUser - 2 {
+		if _, err := rawDB(t, ps).Exec(`INSERT INTO webauthn_credentials(id,user_id,credential_id,public_key_spki,sign_count,name,created_at) VALUES(?,?,?,'key',0,'fill',?)`,
+			fmt.Sprintf("fill-%d", i), b.holder().ID, fmt.Sprintf("fill-%d", i), time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.refused("passkey/begin", map[string]any{}, http.StatusConflict, "too_many_passkeys")
+	b.assert(first, 0x01|0x04, http.StatusOK) // one of them still becomes the factor
+}
+
 // A proved contact and factor are never replaced through a setup credential, and once a
-// factor is proved the password alone no longer resumes setup.
-func TestGuidedProvedStepsStayAndPasswordNoLongerResumes(t *testing.T) {
+// factor is proved the password only leads to proving it again.
+func TestGuidedProvedStepsStayAndResumeNeedsTheFactor(t *testing.T) {
 	ps, sink := newGuidedSuite(t)
 	b := startGuided(t, ps, "provedstay")
 	b.verifyContact(sink, "email", "alt@outside.example.org", "alt@outside.example.org")
 	if w := b.post("recovery/start", map[string]string{"kind": "email", "contact": "mine@outside.example.org"}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "step_order") {
 		t.Fatalf("a verified contact was replaced: %d %s", w.Code, w.Body)
 	}
+	// Begun and never proved: a passkey, a phone and an open pairing code of somebody else.
+	stray := newTestAuthenticator(t, "Z3VpZGVkLXN0cmF5")
+	b.registerPasskey(stray)
+	phone := b.pairPhone("stray")
+	b.must("kyauth/pair", map[string]any{})
 	a := newTestAuthenticator(t, "Z3VpZGVkLXByb3ZlZA")
-	b.enrolPasskey(a)
+	b.registerPasskey(a)
+	b.assert(a, 0x01|0x04, http.StatusOK)
 	for _, path := range []string{"passkey/begin", "kyauth/pair"} {
 		if w := b.post(path, map[string]any{}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "step_order") {
 			t.Fatalf("%s after a proved factor: %d %s", path, w.Code, w.Body)
 		}
 	}
-	if _, err := rawDB(t, ps).Exec(`UPDATE webauthn_challenges SET expires_at=? WHERE purpose='guided_onboarding_session' AND user_id=?`, time.Now().UTC().Add(-time.Minute), b.holder().ID); err != nil {
+	u := b.holder()
+	deadline := func() int {
+		return count(t, ps, `SELECT onboarding_deadline FROM orgs WHERE id=?`, u.Org().String())
+	}
+	ends := deadline()
+
+	// The password in another browser: one that can do nothing but prove the passkey. A password
+	// attack doesn't stop it, since the password alone opens nothing here.
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO login_failures(user_id,source,failures,last_failure_at) VALUES(?,?,?,?)`, u.ID, store.AccountWideSource, store.AccountWideFailures+5, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	w := login(t, ps.srv, b.address, "first chosen phrase for provedstay")
-	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "guidedSetup") || len(w.Result().Cookies()) != 0 {
-		t.Fatalf("the password alone resumed a holder with a proved factor: %d %s", w.Code, w.Body)
+	back := b.signIn("first chosen phrase for provedstay")
+	var st struct{ State, Factor, Address string }
+	if w := back.status(); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &st) != nil || st.State != "confirm_factor" || st.Factor != "passkey" || st.Address != b.address {
+		t.Fatalf("status before the factor: %d %s", w.Code, w.Body)
 	}
+	for path, body := range map[string]any{
+		"recovery/start": map[string]string{"kind": "email", "contact": "mine@outside.example.org"}, "recovery/verify": map[string]string{"code": "123456"},
+		"passkey/begin": map[string]any{}, "passkey/finish": map[string]any{}, "kyauth/pair": map[string]any{}, "keyring": keyringBody(u.ID, u.Org().String()),
+	} {
+		if w := back.post(path, body); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid_setup") {
+			t.Fatalf("%s with the password alone: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if w := b.status(); w.Code != http.StatusOK {
+		t.Fatalf("a password ended the running setup: %d %s", w.Code, w.Body)
+	}
+	// No request reaches a phone that isn't the factor.
+	rung := &ringing{}
+	ps.srv.mfaEngine.SetPushSender(rung)
+	back.refused("kyauth/challenge", map[string]any{}, http.StatusConflict, "wrong_factor")
+	back.refused("kyauth/finish", map[string]string{"challengeId": "any"}, http.StatusConflict, "wrong_factor")
+	if ids := rung.take(); len(ids) != 0 {
+		t.Fatalf("rang %v (%s is not the factor)", ids, phone.id)
+	}
+	back.assert(a, 0x01, http.StatusUnauthorized) // no user verification
+	var factor string
+	if err := rawDB(t, ps).QueryRow(`SELECT guided_factor_id FROM users WHERE id=?`, u.ID).Scan(&factor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB(t, ps).Exec(`UPDATE users SET guided_factor_id='another-passkey' WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if w := back.post("passkey/assert/begin", map[string]any{}); w.Code != http.StatusOK || strings.Contains(w.Body.String(), a.credID) {
+		t.Fatalf("offered a passkey that is not the factor: %d %s", w.Code, w.Body)
+	}
+	back.assert(a, 0x01|0x04, http.StatusConflict)
+	if _, err := rawDB(t, ps).Exec(`UPDATE users SET guided_factor_id=? WHERE id=?`, factor, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	waiting := back.setup
+	back.assert(a, 0x01|0x04, http.StatusOK)
+	if w := back.status(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"setting_up"`) {
+		t.Fatalf("status after the factor: %d %s", w.Code, w.Body)
+	}
+	for name, old := range map[string]string{"the first browser's setup credential": b.setup, "the spent confirming credential": waiting} {
+		if w := (&guidedBrowser{t: t, ps: ps, setup: old}).status(); w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s still works: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if n := deadline(); n != ends {
+		t.Fatalf("coming back moved the deadline from %d to %d", ends, n)
+	}
+	if done := back.must("keyring", keyringBody(u.ID, u.Org().String())); done["completed"] != true {
+		t.Fatalf("not completed: %v", done)
+	}
+	b.onlyFactorLeft(factor, "")
+	if w := login(t, ps.srv, b.address, "first chosen phrase for provedstay"); strings.Contains(w.Body.String(), "guidedSetup") {
+		t.Fatalf("a completed holder was sent to setup: %s", w.Body)
+	}
+}
+
+// onlyFactorLeft checks that a completed holder keeps exactly the factor they proved: this
+// passkey or this phone, the other being "".
+func (b *guidedBrowser) onlyFactorLeft(passkey, phone string) {
+	b.t.Helper()
+	u := b.holder()
+	if u.Pending {
+		b.t.Fatal("not completed")
+	}
+	var ids []string
+	creds, err := b.ps.db.ListUserWebAuthnCredentials(u.ID)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	for _, c := range creds {
+		ids = append(ids, c.ID)
+	}
+	devices, err := b.ps.db.ListUserNativeDevices(u.ID)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	for _, d := range devices {
+		ids = append(ids, d.ID)
+	}
+	if !slices.Equal(ids, []string{passkey + phone}) {
+		b.t.Fatalf("factors after completion %v, want only %s", ids, passkey+phone)
+	}
+	push := count(b.t, b.ps, `SELECT COUNT(*) FROM mfa_methods WHERE user_id=? AND method_type='push'`, u.ID)
+	if (push == 1) != (phone != "") {
+		b.t.Fatalf("%d push methods", push)
+	}
+	if n := count(b.t, b.ps, `SELECT COUNT(*) FROM device_pairing_tokens WHERE user_id=? AND used_at IS NULL AND expires_at>?`, u.ID, time.Now().UTC()); n != 0 {
+		b.t.Fatalf("%d pairing codes still open", n)
+	}
+}
+
+// signIn is the holder back in another browser with the password.
+func (b *guidedBrowser) signIn(password string) *guidedBrowser {
+	b.t.Helper()
+	w := login(b.t, b.ps.srv, b.address, password)
+	back := &guidedBrowser{t: b.t, ps: b.ps, address: b.address, org: b.org}
+	for _, c := range w.Result().Cookies() {
+		if c.Name != guidedCookie {
+			b.t.Fatalf("sign-in during setup set cookie %q", c.Name)
+		}
+		back.setup = c.Value
+	}
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"guidedSetup":true`) || back.setup == "" {
+		b.t.Fatalf("sign-in during setup: %d %s", w.Code, w.Body)
+	}
+	if w := back.status(); w.Code != http.StatusOK {
+		b.t.Fatalf("status after a sign-in during setup: %d %s", w.Code, w.Body)
+	}
+	return back
+}
+
+// With KyAuth as the factor, coming back takes a new approval on that phone. Until then the
+// password can do no more than at sign-in: one request at a time, few in an hour, with the
+// same alert, and only to that phone. None counts after the deadline.
+func TestGuidedResumeWithKyAuth(t *testing.T) {
+	ps, sink := newGuidedSuite(t)
+	rung := &ringing{}
+	ps.srv.mfaEngine.SetPushSender(rung)
+	b := startGuided(t, ps, "kyback")
+	b.verifyContact(sink, "email", "alt@outside.example.org", "alt@outside.example.org")
+	b.registerPasskey(newTestAuthenticator(t, "Z3VpZGVkLWt5YmFjaw")) // begun, never proved
+	mine, other := b.pairPhone("mine"), b.pairPhone("other")
+	ch := b.must("kyauth/challenge", map[string]any{})
+	if ids := rung.take(); len(ids) != 2 {
+		t.Fatalf("set-up rang %v, want both phones", ids)
+	}
+	// The phone that approves is the factor, not the one paired last.
+	b.must("kyauth/finish", b.answer(ch, mine, true))
+	b.must("kyauth/challenge", map[string]any{})
+	if ids := rung.take(); !slices.Equal(ids, []string{mine.id}) {
+		t.Fatalf("once it is the factor, set-up rang %v", ids)
+	}
+
+	password := "first chosen phrase for kyback"
+	back := b.signIn(password)
+	if w := back.status(); !strings.Contains(w.Body.String(), `"factor":"kyauth"`) {
+		t.Fatalf("status before the factor: %d %s", w.Code, w.Body)
+	}
+	back.refused("passkey/assert/begin", map[string]any{}, http.StatusConflict, "wrong_factor")
+	back.refused("passkey/assert/finish", map[string]any{}, http.StatusConflict, "wrong_factor")
+	ch = back.must("kyauth/challenge", map[string]any{})
+	if ids := rung.take(); !slices.Equal(ids, []string{mine.id}) {
+		t.Fatalf("coming back rang %v, want only the factor %s", ids, mine.id)
+	}
+	back.refused("kyauth/finish", map[string]string{"challengeId": ch["challengeId"].(string)}, http.StatusBadRequest, "proof_rejected")
+	back.refused("kyauth/challenge", map[string]any{}, http.StatusConflict, "push_pending")
+	if ids := rung.take(); len(ids) != 0 {
+		t.Fatalf("a second request rang %v beside the open one", ids)
+	}
+	back.refused("kyauth/finish", back.answer(ch, other, true), http.StatusConflict, "wrong_factor")
+	approved := back.answer(back.must("kyauth/challenge", map[string]any{}), mine, true)
+	back.must("kyauth/finish", approved)
+	if w := back.status(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"setting_up"`) {
+		t.Fatalf("status after the factor: %d %s", w.Code, w.Body)
+	}
+
+	again := b.signIn(password)
+	again.refused("kyauth/finish", approved, http.StatusBadRequest, "proof_rejected")
+	fatigue := func() int {
+		return count(t, ps, `SELECT COUNT(*) FROM audit_events WHERE action='auth.mfa_push_fatigue'`)
+	}
+	if n := fatigue(); n != 0 {
+		t.Fatalf("%d alerts before anybody declined", n)
+	}
+	for range loginPushesPerHour - 2 {
+		again.refused("kyauth/finish", again.answer(again.must("kyauth/challenge", map[string]any{}), mine, false), http.StatusBadRequest, "proof_rejected")
+	}
+	if fatigue() == 0 {
+		t.Fatal("declined requests raised no alert")
+	}
+	again.refused("kyauth/challenge", map[string]any{}, http.StatusTooManyRequests, "rate_limited")
+	if _, err := rawDB(t, ps).Exec(`UPDATE webauthn_challenges SET expires_at=? WHERE purpose='guided_onboarding_confirm'`, time.Now().UTC().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if w := again.status(); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid_setup") {
+		t.Fatalf("a lapsed credential: %d %s", w.Code, w.Body)
+	}
+	u := b.holder()
+	if done := back.must("keyring", keyringBody(u.ID, u.Org().String())); done["completed"] != true {
+		t.Fatalf("not completed: %v", done)
+	}
+	b.onlyFactorLeft("", mine.id)
 }
 
 // The status call the kit step repeats keeps a live setup credential alive and never revives a lapsed one.

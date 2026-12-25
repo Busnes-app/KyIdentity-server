@@ -30,7 +30,8 @@ Per connector/user, only the earliest pending event can begin delivery. Backoff 
 later events for that user; other users and connectors continue. A durable attempt
 survives process restart and local user deletion. Unsent claims may expire, but an
 attempt whose request was written stays blocked after a lost response, HTTP 408 or
-5xx other than 503, or asynchronous acceptance (202). A request that never left (DNS,
+5xx other than 503, or asynchronous acceptance (202), except where the receiver applies by
+version ([Sent again without an answer](#sent-again-without-an-answer)). A request that never left (DNS,
 refused connection, TLS failure) and 429/503 refusals back off without blocking. A response acknowledging completion
 and its event status are persisted atomically. These rules rely on the receiver honoring
 its synchronous success/rejection responses; they cannot fence a nonconforming receiver.
@@ -43,7 +44,39 @@ whose answer was lost is resent rather than blocked. A removal queued behind ano
 write that is blocked waits with it, even past its recovery time: that write may still
 land and restore access, so it needs the operator recovery below. The alert stays open
 meanwhile. A removal goes ahead of an undelivered MFA reset for that connector, and the
-reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery; it is never treated as an idempotent removal.
+reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. If that reset was sent before, it follows as a new event. The same holds for a reset that was being sent when the removal was queued, however it is sent again; if the receiver answered "later", the removal is due at once, not when the reset would have been. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery, except where the receiver applies by version; it is never treated as an idempotent removal. A reset that the receiver refuses for good (such as 400) stays listed as failing and holds nothing back. **Retry** and **Resync directory** then send it as a new event with a new version and the person's data of that moment, since later updates have passed it; a refused deletion or erasure goes out as a new event too. One that only waits for its next try keeps its event ID and version, unless a higher version was given out for the person meanwhile. Once the person is deleted, a reset carries only their ID, and an update whose attempt has ended is stored without the profile.
+
+#### Sent again without an answer
+
+Some receivers apply an update only if its `meta.version` is above the last one they applied for
+the person, also after a removal or an erasure. An unanswered update changes nothing there when it
+arrives twice or late, so KyIdentity sends it again by itself: same event ID, version and content,
+after the attempt's 60 seconds and with the usual pauses and attempt budget. If something newer for
+the person waits by then, that goes out in its place; an MFA reset follows a waiting removal as a
+new event. A role that has expired can still go out with such a repeat until the next expiry pass,
+at most a minute, like every expiry. A disabled connector, or one held after a restore, keeps its
+attempts until it is delivered to again. These connectors are treated so:
+
+- type `kypost` or `kynotes`
+- type `suite_webhook`, linked to the app `kydrive`, `kypost`, `kymessage`, `kymessages` or
+  `kynotes`
+- on the hosted platform also `suite_webhook` linked to `kycalendar`
+
+Every other connector holds the update for an operator, as described above: generic SCIM, Active
+Directory, other webhooks, and a self-hosted KyCalendar, which doesn't compare versions.
+A connector is added to that list (`versionedReceivers` in `internal/store/sync_delivery.go`,
+pinned by `TestOnlyReceiversThatApplyByVersionAreSentAgain`) only after tests in the receiver's own
+repository have shown, through its real sync route, that:
+
+1. the same event sent twice is answered as delivered and changes nothing the second time;
+2. after a removal, an older or equal version doesn't make the person active again, also for
+   somebody the receiver has never seen, and also with a new event ID;
+3. after an erasure, an older version brings nobody back;
+4. an MFA reset with a new event ID after a removal leaves the person inactive;
+5. when an old update, its repeat and a newer one arrive at the same time, the newer one stands.
+
+**Self-hosted: update the apps before KyIdentity.** The rule needs KyDrive 0.6.1.1, KyPost 0.4.2,
+KyNotes 0.4.2 and a KyMessages from October 2026 or later.
 
 In **Suite sync → Deliveries**, inspect in-flight/blocked attempts and read remote state.
 **Failing deliveries** lists work given up after five attempts and removals or MFA resets still retrying
@@ -92,8 +125,50 @@ all-active-users policy keep their whole-directory scope until an administrator
 changes it. A user who gains access is created, or reactivated with `user.updated`
 and `active=true`, and a user who loses it is deactivated with `user.updated` and
 `active=false`; this is the same event a local disablement sends. Accounts are never
-deleted downstream. Generic SCIM never creates an account for an inactive state, and
-suite receivers may answer an inactive update for an unknown account with 404.
+deleted downstream. Generic SCIM never creates an account for an inactive state. A suite
+app confirms every update with 200, 201 or 204, also for an account it doesn't know. Any other
+answer is no confirmation. A 404 is tried again like an outage, unless the body names a
+permanent error code. The same holds for other software behind a `suite_webhook` connector: it
+has to answer a removal of an account it doesn't have with 200, 201 or 204, or the removal is
+tried again without end and the connector shows as failing. Generic SCIM targets may still
+answer 404 for an account that is gone.
+
+#### Why an account is inactive
+
+A signed suite webhook with `active: false` also carries `ky_reason`, in a `user.updated` and
+in a `user.mfa_reset` that finds the account inactive. Generic SCIM and Active Directory
+targets don't get it.
+
+| `ky_reason` | Cause | An app that knows it |
+|---|---|---|
+| `org_not_active` | the app was turned off, for the organisation or for everyone; the person would still have it otherwise | refuses the person with `403 org_not_active` and keeps their sessions and devices |
+| `access_ended` | the account was disabled or ended, or this person lost the app | revokes the person's sessions and devices |
+
+- If both hold, it is `access_ended`.
+- When the cause changes, the app gets another update with a higher `meta.version`. After
+  `access_ended`, revoke, even though the person was inactive already. After a change to
+  `org_not_active` (the person is back, the app is still off), what was revoked stays revoked;
+  the person signs in again once the app is on.
+- `active: true` lifts either one.
+- The update normally arrives before the logout with the same `ky_reason`, which waits for it up
+  to 10 seconds ([Back-channel logout](INTEGRATIONS.md)).
+- `user.deleted` and `user.erased` carry no `ky_reason`: they always end access.
+- After `user.deleted` or `user.erased` the username is free: it can come back under a new
+  `id`, for example when the same person is invited again. Match accounts by `id`, never by
+  username, and release the username at such a removal. Keep it on every other
+  `active: false`: that account still holds it.
+- A suspended organisation, or one whose deletion is scheduled, sends no update per person.
+  Read its status from `GET /api/suite/orgs`.
+- An update without `ky_reason`, or with a value the app doesn't know, means what it always did.
+  That includes every update queued before schema version 62. **Don't turn an app off during
+  the upgrade, or before the apps know the field:** they would treat everyone who had it as
+  having lost it.
+- **Update the apps first and KyIdentity last,** on a self-hosted install too.
+- Some receivers accept only one body per `meta.version`. If an older replica sends an update
+  without the field during the upgrade and gets no answer, they refuse the repeat with the field.
+  The person was already switched off by the first one. Resync the connector after the upgrade.
+- With several replicas, follow
+  [Upgrading to schema version 62](RUNBOOKS.md#upgrading-to-schema-version-62-with-several-replicas).
 
 The access policy preview reports how many users would gain or lose access, which is
 the number of downstream account changes a linked connector will receive. Mutation,
@@ -106,8 +181,11 @@ queues behind it, so an old create can never undo a later disable. An account re
 before its create was acknowledged (pending, retrying or failed) still receives the
 inactive update in the create's place: the app may know the person another way, such as
 its own setup or a sign-in. Only a never-acknowledged group is forgotten. The outbox desired-state revision controls supersession and retry revival. User delivery
-versions are separate monotonic per-resource counters, persisted on the first safe claim
-and retained for ordinary retries/restarts. Explicit operator recovery re-prepares an
+versions are separate per-resource numbers that only rise, persisted on the first safe claim
+and retained for ordinary retries/restarts. Each is the larger of the last version plus one
+and the time in Unix milliseconds on the database's clock, so versions keep rising when the
+connector is paired again or KyIdentity is restored, and when the clock is set back. Receivers
+need a 64-bit number and must not expect the next version to be the last plus one. Explicit operator recovery re-prepares an
 MFA reset at a new version after remote quiescence, allowing it to revoke credentials
 with current authority even if its uncertain version already landed. Suite receivers receive the delivery version as
 `meta.version` (`W/"<n>"`) and should refuse older versions and different events at the
@@ -127,17 +205,50 @@ the rest receive the identifier and `active=false`.
 **Resync** re-sends every in-scope account (and assigned group) and never provisions a
 user outside scope. It also replays every removal: each account the connector ever held
 or was meant to hold (a state row, delivered or not, or a remote ID mapping) that is now
-disabled, unassigned or deleted gets
-an inactive update again, so a target restored from an older backup cannot readmit it.
-Replays deactivate and never delete; repeating a resync queues nothing extra.
+disabled, unassigned or deleted is sent as inactive again, so a target restored from an older
+backup cannot readmit it. A signed webhook hears of somebody whose account is gone as
+`user.deleted` (`user.erased` after "Delete everything"), as it did the first time, because an app
+gives a username back only then. **On a self-hosted install KyDrive then removes the account with
+its files, and KyCalendar the personal calendars**, if a restore of the app had brought them back.
+Everybody who still has an account here, also disabled, out of scope or not yet activated, gets an
+inactive update and nothing more; so does everybody on generic SCIM and Active Directory, where
+nothing is ever deleted. Retrying somebody follows the same rule. Repeating a resync queues
+nothing extra. Both ask for your password and second factor, because a deletion in an app can't be
+undone. The answer, the server's log and the command below say how many people go out as active,
+inactive, deleted and erased. **Retry** also sends a deletion at once that waits for its next attempt.
+Removals go out first. Everybody else waits until the app has answered each removal queued before
+theirs once, in the same organisation. No answer within the time of the request (5 seconds for a suite
+app, 20 for SCIM and Active Directory) counts too. So an app that still holds a deleted
+person's username gives it up before it hears of the person who has it now. The same order holds for
+every other update. It costs a new person one round of about three seconds at most: the queue goes
+oldest first anyway, at 50 updates per round and server. If the app answers a create or update with 409 while a removal of
+somebody else is still not delivered, the update is tried again within the five attempts instead of
+being given up at once.
+A deletion or
+MFA reset that is still undelivered, also one the app refused, goes out again ahead of them as
+a new event with a new version.
+One that is being sent at that moment is left alone, and its repeat waits behind it. The repeat of
+a deletion always goes out, in case the app was restored meanwhile; the repeat of an MFA reset is
+dropped if the app accepts the first.
+A refusal stays in the connector's failing deliveries until a newer one is delivered.
+After upgrading from a release that numbered updates from 1, run one resync per suite
+connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
+is delivered at up to 50 accounts every three seconds per server, removals first, and other
+updates queue behind it: resync one connector at a time, at a quiet hour.
+While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
+every organisation of the install; sessions that exist go on working. On PostgreSQL each of them
+waits at most 5 seconds and then fails: people have to try again, and an app gets a 503 for a
+refresh and keeps its token. Queueing 10,000 people took about 9 seconds on a busy laptop.
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
 
-For native KyPost recovery, `POST /api/admin/systems/{id}/recovery-evidence`
+For KyPost recovery (type `kypost`, or a suite webhook linked to the client `kypost`), `POST /api/admin/systems/{id}/recovery-evidence`
 (global admin, operation-bound step-up) returns a nonce-bound complete signed
 snapshot for 1–256 requested restored subjects, including explicit inactive
-entries and known sync revisions. See the [wire and operator contract](KYPOST_RECOVERY_EVIDENCE.md).
+entries and known sync revisions. Version 2 of the same request signs up to 10,000 people in
+parts, each with a new number, and `POST /api/admin/systems/{id}/recovery-release` states whose
+updates KyPost has not confirmed. See the [wire and operator contract](KYPOST_RECOVERY_EVIDENCE.md).
 This does not release either restore hold; a held identity connection refuses export.
 
 ### Reconciliation

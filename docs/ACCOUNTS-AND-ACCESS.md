@@ -15,6 +15,9 @@ not a normal sign-in. The OPAQUE client is not built yet, so the page shows the 
 step as a placeholder. A verified recovery contact, a working passkey or KyAuth factor,
 and Emergency Kit setup are still required before activation. Leave billing admission
 closed. Passkey-first reservations use their existing routes and activation clock.
+Until the setup deadline the holder can come back by signing in: without a second factor that
+continues the setup, with one the same passkey or phone must confirm first. Coming back never
+moves the deadline; after it the holder signs up again.
 
 The platform org read identifies this lane with `hosted_signup_mode: "guided"`.
 When a setup commits all requirements, the same write activates the holder, records
@@ -85,6 +88,24 @@ link (step-up required); it is shown once for hand-over, or mailed when mail del
 configured. Activation links last 24 hours, reset links 30 minutes, and a new link of
 the same kind retires the previous one. The token is stored as a hash; emailed links also
 retain their canonical recipient so they can only prove that same current primary.
+On a single-tenant install, changing the email of somebody who uses Mail needs a confirmation:
+if Mail hosts their mailbox at that address, it can't move it yet, and they are locked out of
+their mail until the old email is back. An upstream directory (SCIM) can't confirm, so its
+change is refused until an administrator makes the same change under Users › *Edit user*.
+This never holds up disabling the account: a new email in the same change is left out, and
+the account keeps the one Mail has. The same goes for an upstream's change that enables the
+account again.
+
+**An email kept this way is unsettled.** The other email says that the old address may be
+somebody else's by now. So it counts as unverified, links mailed to it before stop working, and
+no link, alert or notice goes there, also when only the upstream's change was refused, for
+whatever reason and whether or not the person uses Mail. Alerts and notices wait and are sent within about an hour after the email is
+settled; a notice waits 30 days at most. It can't be chosen as a new alert recipient either. The person can still sign in. It is settled when the upstream names the kept
+address again, or when an administrator ticks the box under the email in *Edit user* and saves
+it, or the right one.
+That decision lasts while the upstream goes on sending the same other email.
+Until then an administrator can hand a link over personally. After that, "forgot password" works
+again once the person has used a link mailed to the address.
 Changing the primary or moving a suite mailbox expires outstanding emailed links.
 Recipient canonicalization preserves local-part bytes and normalizes the domain.
 Domain case-only edits, including external plus addresses, retain verification and links.
@@ -138,6 +159,29 @@ the account exists or mail is configured, is limited per address and per account
 mails a 30-minute reset link when it can. Redeeming a reset link signs the account out
 everywhere and clears the lockout counter; it never removes a second factor. Losing a
 factor is a recovery-code sign-in or an administrator MFA reset, not a password reset.
+
+On a hosted server the same link opens a form for the sign-in address and the recovery
+contact. A plan holder who signed up alone gets a 15-minute link to `/recover` by email, or a
+five-minute code by text or call; a passkey works too. Either leads to a new password within
+ten minutes, and the next sign-in uses the factor already set up. An invited member enters the
+verified email address they sign in with as the contact and gets a 15-minute reset link; the
+passkey way is not for them. The answer is always the same and is written before any lookup. At
+most three messages a day go to one contact, one a minute, whoever asked. A reset ends every
+session and does not bring back encrypted data; the reset page says both.
+
+An unfinished sign-up continues after signing in again. Once the passkey or phone is set up, that
+same one has to confirm. When the sign-up completes, any other passkey or phone that was begun and
+never confirmed is removed.
+
+**Signing out everywhere.** Settings → "Sign out other sessions" signs out every other browser
+and closes the sessions your apps opened from any earlier sign-in, also when that browser
+session has already expired. A password change or reset and an administrator's Revoke sessions
+do the same. All three also disconnect the computers and phones linked to KyDrive: syncing
+stops and each shows that it must be linked again. Files already on a computer stay there.
+Tokens made before that moment end too: for AI agents in KyPost, bots in KyMessages and
+services in KyDrive. Each needs a new one. Signing out of one browser ends only that sign-in:
+no device is disconnected and no token ends. This needs the app versions named in
+[Update order](UPGRADES-AND-RECOVERY.md#sign-out-everywhere).
 
 **Lockout.** Ten failures, with no 15-minute gap between them, lock an account for 15
 minutes. Wrong passwords (at sign-in and step-up) count per client address (an IPv6 /64),
@@ -204,7 +248,7 @@ duplicates); changing it asks for step-up, is audited as `admin.suite_email_doma
 and reaches apps only through the authenticated `GET /api/suite/email-domains`. KyIdentity
 does not refuse sign-in addresses outside the list. On the hosted (multi-tenant) platform the
 list also bounds members' mailbox addresses (below), and a domain one of them uses cannot be
-removed until staff move those addresses.
+removed.
 
 **Mailbox address (hosted platform only).** A member of a hosted customer org (any paid plan) may
 have a mailbox address: where KyPost delivers their hosted mail. It is separate from the
@@ -212,7 +256,12 @@ sign-in email, which still receives activation and reset mail. It must be on a s
 domain and unique across the platform, including against every other account's sign-in
 email. It is set once when the member is added; afterwards only staff change it, under
 Users › ⋯ › *Mailbox address*, with step-up, audited as `admin.user_mailbox_address_changed`
-(old and new domains only). It cannot be cleared. An address a member leaves, by deletion or
+(old and new domains only). It cannot be cleared. **Once the member uses Mail, the address
+stays:** Mail can't move a mailbox to another address yet, so a change would lock them out of
+their mail, and KyIdentity refuses it. If an earlier change did that, save the previous address
+and tick that they had it before. An address KyIdentity has no record of for this person is
+refused ([the runbook](RUNBOOKS.md#mailbox-addresses-that-stay-unavailable) covers changes from
+before schema version 63). An address a member leaves, by deletion or
 by a change, is not given out again; the page says it is in use. A single-tenant install never shows or
 stores one. Contract: `docs/SUITE-DIRECTORY.md`, "Mailbox address". *Default theme* picks the theme every app applies
 until a user picks their own; the user's choice always wins. It is display only, so no
@@ -246,7 +295,8 @@ each accepted request is audited. Deleting a group or user removes its membershi
 **Suite groups.** "Create shared resources for this group" (off by default) makes every
 suite app that supports it give the group one shared resource: a KyDrive workspace, a
 KyCalendar group calendar, a KyMessages room and, opt-in per group, a KyPost distribution
-list. Members are the group's active everyday members who also have access to that app;
+list. Hosted KyDrive has no group folders yet, so it isn't offered there and a request for it is
+refused. Members are the group's active everyday members who also have access to that app;
 dedicated administrator accounts never are. Turning the group or one app off, or deleting
 the group, archives the resource in the app (read-only, kept, no members); nothing is ever
 deleted. A deleted group's slug is never reused. Apps read the state from

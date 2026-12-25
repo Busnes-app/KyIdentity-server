@@ -211,14 +211,8 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 	}
 	out.Notices = int(n)
 	// The org stops as a suspension does: every grant of every member ends now.
-	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=?`, o.org))
-	if err != nil {
+	if err := endOrgAccessTx(tx, o.org, now); err != nil {
 		return nil, err
-	}
-	for _, id := range ids {
-		if err := revokeUserAccessTx(tx, id, now); err != nil {
-			return nil, err
-		}
 	}
 	out.DeleteAfter = now.Add(erasureGrace).Truncate(time.Second)
 	if _, err := tx.Exec(`UPDATE orgs SET status='deletion_scheduled',status_reason='',delete_after=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
@@ -378,18 +372,21 @@ func namesPerson(v any, names []string, person bool) bool {
 // every connector, then tombstones the subject. The provisioning and logout rows stay, as
 // for any deleted user, so delivery and its evidence outlive the account.
 func offboardErasedTx(tx *sql.Tx, org, userID string, now time.Time) error {
-	if err := revokeUserAccessTx(tx, userID, now); err != nil {
+	if err := revokeUserAccessTx(tx, userID, logoutAccountDeleted, now); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT id,system_type FROM paired_systems WHERE status<>'disabled' ORDER BY id`)
+	rows, err := tx.Query(`SELECT id,system_type IN ` + signedWebhookTypes + ` FROM paired_systems WHERE status<>'disabled' ORDER BY id`)
 	if err != nil {
 		return err
 	}
-	type system struct{ id, kind string }
+	type system struct {
+		id      string
+		webhook bool
+	}
 	var systems []system
 	for rows.Next() {
 		var s system
-		if err := rows.Scan(&s.id, &s.kind); err != nil {
+		if err := rows.Scan(&s.id, &s.webhook); err != nil {
 			rows.Close()
 			return err
 		}
@@ -400,7 +397,7 @@ func offboardErasedTx(tx *sql.Tx, org, userID string, now time.Time) error {
 	}
 	for _, s := range systems {
 		d := desiredState{systemID: s.id, resourceID: userID, kind: "user", payload: scimInactivePayload(userID), deleted: true,
-			erased: s.kind != "scim" && s.kind != "active_directory"}
+			erased: s.webhook}
 		if err := queueDesiredStateTx(tx, d, now); err != nil {
 			return err
 		}
@@ -409,7 +406,7 @@ func offboardErasedTx(tx *sql.Tx, org, userID string, now time.Time) error {
 		return err
 	}
 	// Delivered profiles hold the name and email. An attempt in flight keeps its payload:
-	// held evidence is never rewritten.
+	// held evidence is never rewritten. forgetProfileTx takes them out once it ends.
 	_, err = tx.Exec(`DELETE FROM account_sync_events WHERE org_id=? AND user_id=? AND status='delivered'`, org, userID)
 	return err
 }
@@ -445,7 +442,7 @@ func (s *Store) deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
+	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',restore_hold='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
 		return erasureError(err)
 	}
 	boundDomains, err := scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state IN ('verified','lapsed','releasing') ORDER BY domain`, org))

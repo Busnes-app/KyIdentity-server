@@ -103,6 +103,11 @@ func (s *Store) pollHasWork(query string, args ...any) (bool, error) {
 	if !s.postgres {
 		return true, nil
 	}
+	return s.hasWork(query, args...)
+}
+
+// hasWork is that probe on SQLite too, for a queue several workers of one process poll.
+func (s *Store) hasWork(query string, args ...any) (bool, error) {
 	var ready bool
 	err := s.rdb.QueryRow(query, args...).Scan(&ready)
 	return ready, err
@@ -123,6 +128,15 @@ var alertScope = workerScope(pgdialect.LockAlerts, "alerts")
 // sweepBatchLimit bounds each PostgreSQL expired-row delete so housekeeping runs on
 // s.atomicDB() without taking a global writer lock or holding long row locks.
 const sweepBatchLimit = 1000
+
+// skipLockedSQL ends a SELECT that picks rows to change: on PostgreSQL it locks them and passes
+// over those somebody else is changing. SQLite has one writer at a time.
+func (s *Store) skipLockedSQL() string {
+	if s.postgres {
+		return ` FOR UPDATE SKIP LOCKED`
+	}
+	return ""
+}
 
 // deleteExpiredBatched deletes expired rows on s.atomicDB() without acquiring the writer
 // lock. On SQLite it executes sqliteQuery once; on PostgreSQL it repeats pgQuery (which

@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -263,6 +264,13 @@ func TestExportOnlyTokensCarryTheClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only a route that asks for it gets the token, and is told what it is.
+	if _, _, _, _, ok := e.KeyringAccessToken(resp.AccessToken); ok {
+		t.Error("an export-only token passed as an ordinary one")
+	}
+	if sub, _, _, _, exportOnly, ok := e.ReadingAccessToken(resp.AccessToken); !ok || !exportOnly || sub != user.ID {
+		t.Errorf("reading with an export-only token: %q %v %v", sub, exportOnly, ok)
+	}
 	raw, _ := json.Marshal(info)
 	for name, text := range map[string]string{"code_access": goldenJWT(t, resp.AccessToken), "code_id": goldenJWT(t, resp.IDToken), "userinfo": string(raw) + "\n"} {
 		if n := len(exportClaim.FindAllString(text, -1)); n != 1 {
@@ -286,5 +294,110 @@ func TestExportOnlyTokensCarryTheClaim(t *testing.T) {
 	}
 	if supported := e.GetOIDCConfiguration().ClaimsSupported; !slices.Contains(supported, "export_only") {
 		t.Fatalf("claims_supported %v", supported)
+	}
+}
+
+// KyDrive's token from an export-only sign-in lasts as long as the session, since an export
+// takes longer than one access token and gets no refresh token. Everybody else's token, and
+// every ID token, keeps its 15 minutes, and an age set for the sign-in still ends it. None
+// outlives the session or the organisation's deletion date.
+func TestExportOnlyTokenLastsThroughAnExport(t *testing.T) {
+	t.Parallel()
+	const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	h := sha256.Sum256([]byte(verifier))
+	for name, c := range map[string]struct {
+		client  string
+		left    time.Duration // of the session
+		age     time.Duration // since it began
+		maxAge  int           // the app's password age, signed in 5 minutes ago
+		going   time.Duration // until the organisation's deletion, or paused
+		active  bool
+		want    time.Duration
+		refresh bool
+	}{
+		"KyDrive":                       {client: "kydrive", left: time.Hour, want: time.Hour},
+		"ten minutes into the session":  {client: "kydrive", left: 50 * time.Minute, age: 10 * time.Minute, want: 50 * time.Minute},
+		"a session cut short":           {client: "kydrive", left: 30 * time.Minute, want: 30 * time.Minute},
+		"never past an hour":            {client: "kydrive", left: 5 * time.Hour, age: 20 * time.Minute, want: 40 * time.Minute},
+		"a session about to end":        {client: "kydrive", left: 5 * time.Minute, age: 55 * time.Minute, want: 5 * time.Minute},
+		"another app at minute 55":      {client: "kynotes", left: 5 * time.Minute, age: 55 * time.Minute, want: 5 * time.Minute},
+		"before the deletion":           {client: "kydrive", left: time.Hour, going: 40 * time.Minute, want: 40 * time.Minute},
+		"another app before it":         {client: "kynotes", left: time.Hour, going: 6 * time.Minute, want: 6 * time.Minute},
+		"a password at most 40 min old": {client: "kydrive", left: time.Hour, maxAge: 2400, want: 35 * time.Minute},
+		"another app":                   {client: "kynotes", left: time.Hour, want: AccessTokenTTL},
+		"an ordinary sign-in":           {client: "kydrive", left: time.Hour, active: true, want: AccessTokenTTL, refresh: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRefreshFixture(t)
+			if err := f.db.SetSetting(store.TenancySetting, "multi"); err != nil {
+				t.Fatal(err)
+			}
+			f.e.SetMultiTenant(true)
+			if c.client != f.client.ID {
+				f.client = f.newClient(c.client, "confidential")
+			}
+			if c.maxAge > 0 {
+				f.setPolicy(c.client, store.AppAuthenticationPolicy{Mode: "max_age", PrimaryMaxAge: int64(c.maxAge), Factor: "password"})
+			}
+			now := time.Now().UTC()
+			f.session = f.newSession(now.Add(-5 * time.Minute))
+			f.exec(`UPDATE sessions SET expires_at=?,created_at=? WHERE id=?`, now.Add(c.left), now.Add(-c.age), f.session)
+			if !c.active {
+				f.exec(`UPDATE sessions SET export_only=TRUE WHERE id=?`, f.session)
+				f.exec(`UPDATE orgs SET status='suspended',status_reason='payment' WHERE id=?`, store.DefaultOrgID)
+			}
+			if c.going > 0 {
+				f.exec(`UPDATE orgs SET status='deletion_scheduled',delete_after=? WHERE id=?`, now.Add(c.going).Unix(), store.DefaultOrgID)
+			}
+			code, err := f.e.CreateAuthorizationCodeWithNonce(c.client, f.session, "https://app.example/cb", "openid profile", base64.RawURLEncoding.EncodeToString(h[:]), "S256", "n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := f.e.ExchangeAuthorizationCode(code, c.client, f.secret, "https://app.example/cb", verifier)
+			if err != nil {
+				t.Fatal(err)
+			}
+			near := func(what string, got, want time.Duration) {
+				t.Helper()
+				if d := got - want; d < -20*time.Second || d > 20*time.Second {
+					t.Errorf("%s lasts %v, want %v", what, got, want)
+				}
+			}
+			if (resp.RefreshToken != "") != c.refresh {
+				t.Errorf("refresh token: %v, want %v", resp.RefreshToken != "", c.refresh)
+			}
+			near("the token by expires_in", time.Duration(resp.ExpiresIn)*time.Second, c.want)
+			for kind, token := range map[string]string{"access_token": resp.AccessToken, "id_token": resp.IDToken} {
+				claims, err := f.e.keyManager.VerifyJWT(token, f.e.issuerURL, kind)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := c.want
+				if kind == "id_token" {
+					want = min(want, AccessTokenTTL)
+				}
+				near(kind, time.Unix(int64(claims["exp"].(float64)), 0).Sub(now), want)
+				if kind != "access_token" {
+					continue
+				}
+				var stored time.Time
+				if err := f.raw.QueryRow(`SELECT expires_at FROM issued_tokens WHERE jti=?`, claims["jti"]).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				near("the registered token", stored.Sub(now), c.want)
+			}
+			if c.active {
+				return
+			}
+			// However long it lasts, every use asks again.
+			if _, err := f.e.GetUserinfo(resp.AccessToken); err != nil {
+				t.Errorf("userinfo: %v", err)
+			}
+			f.exec(`UPDATE orgs SET status_reason='abuse' WHERE id=?`, store.DefaultOrgID)
+			if _, err := f.e.GetUserinfo(resp.AccessToken); err == nil {
+				t.Error("the token still works after a block for abuse")
+			}
+		})
 	}
 }

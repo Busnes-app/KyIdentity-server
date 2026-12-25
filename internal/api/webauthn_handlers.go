@@ -31,6 +31,8 @@ type WebAuthnHandler struct {
 	middleware *MiddlewareManager
 	rpID       string
 	origin     string
+	// passkeyOnly is whether the sign-in page offers a sign-in by passkey alone.
+	passkeyOnly passkeyOnlyCache
 }
 
 // NewWebAuthnHandler takes the relying party identity already derived and validated by
@@ -53,6 +55,16 @@ type beginRegistrationResponse struct {
 // issueChallenge mints and stores a single-use nonce for one user and one ceremony.
 func (h *WebAuthnHandler) issueChallenge(userID, purpose string) (string, error) {
 	return h.issueSignInChallenge(userID, purpose, "")
+}
+
+// decoyChallenge answers a ceremony begun for an address nobody holds: options like any
+// other and one row written, in login_decoys. No finish accepts it.
+func (h *WebAuthnHandler) decoyChallenge() (string, error) {
+	raw, err := crypto.GenerateRandomBytes(32)
+	if err != nil {
+		return "", err
+	}
+	return passkeyB64.EncodeToString(raw), h.store.RecordDecoyChallenge(uuid.New().String())
 }
 
 // issueSignInChallenge is issueChallenge keeping the AuthorityStamp the sign-in's first step

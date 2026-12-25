@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"runtime"
 	"slices"
@@ -59,6 +60,12 @@ type Store struct {
 	// sealKey is the master key push_auth is sealed under (SetSealKey); nil refuses to
 	// store one.
 	sealKey []byte
+	// recoveryTexts is SetRecoveryTextLimit's daily limit; 0 is the default.
+	recoveryTexts int
+	// recoveryCountry is SetRecoveryCountryLimit's; 0 is the default.
+	recoveryCountry int
+	// logoutTurn replaces logoutLongestDueTurn's chance in tests.
+	logoutTurn func() bool
 
 	// Background retry loop for deferred PostgreSQL CONCURRENTLY index builds.
 	bgMu     sync.Mutex
@@ -1106,7 +1113,19 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		return nil, err
 	}
 	u.ApplySourceState()
-	oldRole, oldStatus, oldEmail := current.Role, current.Status, current.Email
+	if err := checkMailEmailTx(tx, org, audit, current, u); err != nil {
+		return nil, err
+	}
+	moved := current.Email != u.Email && !sameAccountRecipient(current.Email, u.Email)
+	if moved || u.MailAddressConfirmed {
+		u.EmailUnsettled = false
+	}
+	if current.EmailUnsettled && !u.EmailUnsettled {
+		if err := addAuditDetail(audit, "emailSettled"); err != nil {
+			return nil, err
+		}
+	}
+	oldRole, oldStatus := current.Role, current.Status
 	// A newly set end date is a schedule: it must lie ahead, and scheduling the last
 	// administrator's end is refused like removing them would be. An end date the row
 	// already carries is left alone so the account stays editable.
@@ -1122,7 +1141,13 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		}
 	}
 	now := rowTime()
-	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), now, org, u.ID); err != nil {
+	// The role is named only when it changes: the triggers on it refuse an account whose
+	// two-step rules share no factor, and that must not hold up a disable.
+	setRole, roleArgs := "", []any(nil)
+	if oldRole != u.Role {
+		setRole, roleArgs = `role = ?, `, []any{u.Role}
+	}
+	if _, err := tx.Exec(`UPDATE users SET `+setRole+`username = ?, display_name = ?, email = ?, password_hash = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, email_unsettled = ?, email_named = ?, updated_at = ? WHERE org_id = ? AND id = ?`, append(roleArgs, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), u.EmailUnsettled, u.EmailNamed, now, org, u.ID)...); err != nil {
 		if org != DefaultOrgID && isUniqueViolation(err) {
 			return nil, ErrUserConflict
 		}
@@ -1134,8 +1159,9 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 			return nil, err
 		}
 	}
-	if oldEmail != u.Email && !sameAccountRecipient(oldEmail, u.Email) {
-		// A new address is unproven, and a link mailed to the old one must not act on it.
+	if moved || u.EmailUnsettled && !current.EmailUnsettled {
+		// A new address is unproven, and a link mailed to the old one must not act on it. One
+		// that the account may have left proves nothing any more either.
 		if _, err := tx.Exec(`UPDATE users SET email_verified_at = NULL, email_verified_source='' WHERE org_id = ? AND id = ?`, org, u.ID); err != nil {
 			return nil, err
 		}
@@ -1159,7 +1185,7 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		// (and a demoted administrator's signed ID tokens keep "role":"admin"). Ending the
 		// links also covers one a delegate issued while the account was ordinary:
 		// delegates never act on administrators.
-		if err := revokeUserAccessTx(tx, u.ID, now); err != nil {
+		if err := revokeUserAccessTx(tx, u.ID, logoutRightsChanged, now); err != nil {
 			return nil, err
 		}
 	}
@@ -1383,7 +1409,7 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	if err := execScript(tx, s.postgres, script, scriptArgs); err != nil {
 		return err
 	}
-	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, sess.UserID)); err != nil {
+	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, id, id, id, sess.UserID)); err != nil {
 		return err
 	}
 	if sess.Office != nil && !sess.Enrollment.Restricted && !sess.Enrollment.ExportOnly {
@@ -1701,6 +1727,9 @@ func (s *Store) DeletePairedSystem(systemID string, audit *AuditEvent) (bool, er
 	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE system_id = ?`, systemID); err != nil {
 		return false, err
 	}
+	if _, err := tx.Exec(`DELETE FROM system_settings WHERE key = ?`, recoveryResyncSetting+systemID); err != nil {
+		return false, err
+	}
 	if err := recordAuditTx(tx, audit); err != nil {
 		return false, err
 	}
@@ -1748,20 +1777,18 @@ func (s *Store) GetPendingSyncEvents(limit int) ([]AccountSyncEvent, error) {
 func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyncEvent, error) {
 	now := time.Now().UTC()
 	// Removals and MFA resets can remain pending beyond the normal attempt budget.
-	const due = `
+	due := `
 		WHERE status = 'pending'
-          AND NOT EXISTS (SELECT 1 FROM sync_delivery_attempts a
-            WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
-          AND NOT EXISTS (SELECT 1 FROM account_sync_events older
-            WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
+          AND ` + firstOfItsPersonSQL("account_sync_events") + `
           AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
             AND (p.status='disabled' OR p.provisioning_hold
              OR p.system_type NOT IN ` + deliverableTypes + `))
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-		  AND (lease_until IS NULL OR lease_until <= ?)`
-	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
- SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`)`, now, now, now); err != nil || !ready {
+		  AND (lease_until IS NULL OR lease_until <= ?)
+		  AND NOT ` + s.behindRemovalSQL()
+	if ready, err := s.pollHasWork(`SELECT EXISTS(`+s.waitingRemovalsSQL()+`SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
+ SELECT 1 FROM account_sync_events WHERE id IN (`+expiredAttemptsSQL+`) AND `+s.removalSQL()+`) OR EXISTS(
+ SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -1772,9 +1799,22 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	if err := s.releaseFencesForRemovalsTx(tx, now); err != nil {
 		return nil, err
 	}
+	released, audited, err := releaseFencesByVersionTx(tx, now)
+	if err != nil {
+		return nil, err
+	}
+	commit := func() error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if released > 0 {
+			log.Printf(`{"level":"INFO","component":"sync","event":"unanswered_updates_released","count":%d,"audited":%d}`, released, audited)
+		}
+		return nil
+	}
 
-	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
-		ORDER BY created_at ASC LIMIT ?`, now, now, limit)
+	rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
+		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1783,15 +1823,49 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil, err
 	}
 	if len(events) == 0 {
-		return nil, tx.Commit()
+		return nil, commit()
 	}
-	for i := range events {
-		if err := prepareSyncDeliveryTx(tx, &events[i]); err != nil {
+	dbNow, err := s.databaseClock(tx)
+	if err != nil {
+		return nil, err
+	}
+	picked := events
+	events = events[:0]
+	appliesByVersion := map[string]bool{}
+	for _, ev := range picked {
+		if ev.EventType == "user.mfa_reset" {
+			// The next claim takes the removal it now waits behind.
+			if moved, err := letRemovalGoFirstTx(tx, ev, now); err != nil {
+				return nil, err
+			} else if moved {
+				continue
+			}
+		}
+		if err := renewOvertakenTx(tx, &ev); err != nil {
 			return nil, err
 		}
-		if err := refreshSyncEventRolesTx(tx, &events[i]); err != nil {
+		// A receiver that applies by version may have applied an event that already has one, and
+		// refuses that version with other content. A change of roles queues its own update.
+		if ev.DeliveryRevision != 0 {
+			byVersion, known := appliesByVersion[ev.SystemID]
+			if !known {
+				if err := tx.QueryRow(`SELECT `+appliesByVersionSQL("?"), ev.SystemID).Scan(&byVersion); err != nil {
+					return nil, err
+				}
+				appliesByVersion[ev.SystemID] = byVersion
+			}
+			if byVersion {
+				events = append(events, ev)
+				continue
+			}
+		}
+		if err := prepareSyncDeliveryTx(tx, &ev, dbNow); err != nil {
 			return nil, err
 		}
+		if err := refreshSyncEventRolesTx(tx, &ev); err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
 	}
 
 	until := now.Add(lease)
@@ -1814,7 +1888,7 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 			claimed = append(claimed, ev)
 		}
 	}
-	return claimed, tx.Commit()
+	return claimed, commit()
 }
 
 // GetDueSyncEvents returns pending events whose backoff has elapsed, without claiming them.
@@ -1856,9 +1930,18 @@ func (s *Store) DeleteDeliveredSyncEvents(olderThan time.Time) error {
 // Native Device & MFA Methods
 func (s *Store) CreateDevicePairingToken(token *DevicePairingToken, audit *AuditEvent) error {
 	query := `INSERT INTO device_pairing_tokens (id, user_id, token_hash, pin_hash, proof_key, sign_on, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	token.CreatedAt = time.Now().UTC()
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
-		_, err := tx.Exec(query, token.ID, token.UserID, token.TokenHash, token.PINHash, token.ProofKey, token.SignOn, token.ExpiresAt, token.CreatedAt)
+		// Codes of one person are in the order they were issued, whichever replica's clock is ahead.
+		token.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
+		var last time.Time
+		err := tx.QueryRow(`SELECT created_at FROM device_pairing_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`, token.UserID).Scan(&last)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && !token.CreatedAt.After(last) {
+			token.CreatedAt = last.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		}
+		_, err = tx.Exec(query, token.ID, token.UserID, token.TokenHash, token.PINHash, token.ProofKey, token.SignOn, token.ExpiresAt, token.CreatedAt)
 		return err
 	})
 }
@@ -1902,16 +1985,16 @@ func (s *Store) ListValidDevicePairingTokens(userID string) ([]*DevicePairingTok
 	return out, rows.Err()
 }
 
-// PairingPINBudget is how many wrong PINs a user's live pairing tokens survive.
+// PairingPINBudget is how many wrong PINs end the PIN of a pairing token.
 const PairingPINBudget = 5
 
 // MatchDevicePairingPIN resolves a PIN within a single user's live pairing tokens. A global
-// lookup would let any live PIN in the deployment match. Every miss counts against all of
-// the user's live tokens, and the miss that spends PairingPINBudget expires them. Lookup and
-// count share one immediate transaction, so concurrent guesses cannot overspend. A PIN that
-// already paired exactly this key and identifier (PairedAgain) is no guess: it returns nil
-// uncounted. Any other spent PIN is a miss like an unknown one, and a miss counts against each
-// spent code that can still be repeated: PairingPINBudget of them end the repeat by PIN.
+// lookup would let any live PIN in the deployment match. Every miss counts against each of the
+// user's live tokens, unused or spent and still repeatable, and the miss that spends a token's
+// PairingPINBudget ends its PIN only: the QR code, which nobody can guess, keeps working.
+// Lookup and count share one immediate transaction, so concurrent guesses cannot overspend. A
+// PIN that already paired exactly this key and identifier (PairedAgain) is no guess: it returns
+// nil uncounted. Any other spent PIN is a miss like an unknown one.
 func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifier string) (*DevicePairingToken, error) {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
@@ -1933,35 +2016,11 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifi
 		return nil, err
 	}
 
-	// Spent codes that can be repeated have the budget for themselves: a code made after them
-	// doesn't pay for their misses. At its end only their PIN is gone.
+	// Each code has the budget for itself: a later code doesn't pay for earlier misses.
 	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1,
 		pin_hash = CASE WHEN pin_failures + 1 >= ? THEN '' ELSE pin_hash END
-		WHERE user_id = ? AND used_at IS NOT NULL AND device_id != '' AND pin_hash != '' AND expires_at > ?`, PairingPINBudget, userID, now); err != nil {
+		WHERE user_id = ? AND (used_at IS NULL OR device_id != '') AND pin_hash != '' AND expires_at > ?`, PairingPINBudget, userID, now); err != nil {
 		return nil, err
-	}
-	rows, err := tx.Query(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1
-		WHERE user_id = ? AND used_at IS NULL AND expires_at > ? RETURNING pin_failures`, userID, now)
-	if err != nil {
-		return nil, err
-	}
-	worst := 0
-	for rows.Next() {
-		var n int
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		worst = max(worst, n)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if worst >= PairingPINBudget {
-		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at = ? WHERE user_id = ? AND used_at IS NULL AND expires_at > ?`, now, userID, now); err != nil {
-			return nil, err
-		}
 	}
 	return nil, tx.Commit()
 }
@@ -2012,10 +2071,15 @@ func (s *Store) ExpireDevicePairingTokens(userID string, at time.Time) error {
 	return err
 }
 
+// DeleteExpiredDevicePairingTokens keeps a spent code while the user still has an unspent one
+// issued before it: with replicas' clocks apart the earlier may expire last, and the spent
+// code's row is what refuses it (RegisterNativeDeviceWithPairingToken).
 func (s *Store) DeleteExpiredDevicePairingTokens() error {
+	const expired = `expires_at < ? AND NOT (used_at IS NOT NULL AND EXISTS (SELECT 1 FROM device_pairing_tokens earlier
+		WHERE earlier.user_id = device_pairing_tokens.user_id AND earlier.used_at IS NULL AND earlier.created_at < device_pairing_tokens.created_at))`
 	return s.deleteExpiredBatched(
-		`DELETE FROM device_pairing_tokens WHERE expires_at < ?`,
-		`DELETE FROM device_pairing_tokens WHERE ctid IN (SELECT ctid FROM device_pairing_tokens WHERE expires_at < ? LIMIT 1000)`,
+		`DELETE FROM device_pairing_tokens WHERE `+expired,
+		`DELETE FROM device_pairing_tokens WHERE ctid IN (SELECT ctid FROM device_pairing_tokens WHERE `+expired+` LIMIT 1000)`,
 		time.Now().UTC())
 }
 
@@ -2038,7 +2102,9 @@ func (s *Store) ConsumeDevicePairingToken(tokenID string) (bool, error) {
 
 // RegisterNativeDeviceWithPairingToken atomically spends a live pairing token and
 // enrols the device as a push MFA approver. audit, when set, builds the audit row from the
-// stored device (a re-pair keeps the stored id) and commits it with the enrolment.
+// stored device (a re-pair keeps the stored id) and commits it with the enrolment. A code
+// issued before the one the phone is paired with now is not spent and reports false: that
+// request was overtaken, and the phone no longer has its key.
 func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *NativeDevice, method *MFAMethod, audit func(*NativeDevice) *AuditEvent) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -2048,8 +2114,11 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 
 	now := time.Now().UTC()
 	res, err := tx.Exec(
-		`UPDATE device_pairing_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
-		now, tokenID, now)
+		`UPDATE device_pairing_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?
+		AND NOT EXISTS (SELECT 1 FROM device_pairing_tokens later
+			JOIN native_devices d ON d.id = later.device_id AND d.user_id = later.user_id
+			WHERE later.user_id = device_pairing_tokens.user_id AND d.device_identifier = ? AND later.created_at > device_pairing_tokens.created_at)`,
+		now, tokenID, now, dev.DeviceIdentifier)
 	if err != nil {
 		return false, err
 	}
@@ -2430,6 +2499,67 @@ func (s *Store) ClearNativeDevicePushToken(stale NativeDevice) error {
 }
 
 func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {
+	tx, err := s.beginUserWrite(m.UserID)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := setMFAMethodTx(tx, m); err != nil {
+		return err
+	}
+	if err := recordAuditTx(tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// EnrollTOTP stores the authenticator app a signed-in owner set up with the spent step-up grant
+// of that hash. Replacing one ends every other sign-in in the same transaction, since whoever
+// held the old app may have opened them; so does one set up with a recovery code, since something
+// was lost. The owner's apps are told that signing in again is enough.
+//
+// A first one leaves ordinary sign-ins alone. What the password alone opened before it ends:
+// unspent grants, pairing codes and other sessions that may only enrol a factor. A grant without
+// a factor sets up nothing once there is one (ErrStepUpNeedsFactor).
+func (o *OrgStore) EnrollTOTP(m *MFAMethod, keepSessionID, grantHash string, audit *AuditEvent) error {
+	o.s.prepareAuditForWrite(audit)
+	tx, err := o.s.beginNarrowWrite(o.org, "user:"+m.UserID)
+	if err != nil {
+		return err
+	}
+	return commitAuditedWrite(tx, "", audit, func(tx *sql.Tx) error {
+		if err := requireOrgUserTx(tx, o.org, m.UserID); err != nil {
+			return err
+		}
+		var replaced, recovered, proved bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mfa_methods WHERE user_id=? AND method_type='totp'),
+ factor_method='recovery' OR EXISTS(SELECT 1 FROM sessions s WHERE s.id=step_up_tokens.session_id AND s.factor_method='recovery'),
+ `+grantHasFactorSQL+`
+ FROM step_up_tokens WHERE token_hash=? AND user_id=? AND session_id=?`, m.UserID, grantHash, m.UserID, keepSessionID).Scan(&replaced, &recovered, &proved); err != nil {
+			return err
+		}
+		if !proved {
+			return ErrStepUpNeedsFactor
+		}
+		if err := setMFAMethodTx(tx, m); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if replaced || recovered {
+			return endOtherSessionsTx(tx, o.s.postgres, now, logoutTOTPReplaced, m.UserID, keepSessionID)
+		}
+		if _, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL AND factor_method=''`, now, m.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at=? WHERE user_id=? AND used_at IS NULL`, now, m.UserID); err != nil {
+			return err
+		}
+		_, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, logoutTOTPReplaced, noKeptLinks, `user_id=? AND id<>? AND enrollment_only`, m.UserID, keepSessionID)
+		return err
+	})
+}
+
+func setMFAMethodTx(tx *sql.Tx, m *MFAMethod) error {
 	query := `
 	INSERT INTO mfa_methods (id, user_id, method_type, encrypted_secret, is_primary, created_at)
 	VALUES (?, ?, ?, ?, ?, ?)
@@ -2438,18 +2568,8 @@ func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {
 		is_primary = excluded.is_primary
 	`
 	m.CreatedAt = time.Now().UTC()
-	tx, err := s.beginUserWrite(m.UserID)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(query, m.ID, m.UserID, m.MethodType, m.EncryptedSecret, m.IsPrimary, m.CreatedAt); err != nil {
-		return err
-	}
-	if err := recordAuditTx(tx, audit); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := tx.Exec(query, m.ID, m.UserID, m.MethodType, m.EncryptedSecret, m.IsPrimary, m.CreatedAt)
+	return err
 }
 
 // ConsumeTOTPCounter records that a TOTP time-step has been used. It reports false if the
@@ -2738,6 +2858,14 @@ func (s *Store) CreateWebAuthnChallenge(ch *WebAuthnChallenge) error {
 		`INSERT INTO webauthn_challenges (id, user_id, challenge, purpose, expires_at, created_at, authority)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		ch.ID, ch.UserID, ch.Challenge, ch.Purpose, ch.ExpiresAt, ch.CreatedAt, ch.Authority)
+	return err
+}
+
+// RecordDecoyChallenge is the write a passkey ceremony begun for an unknown address makes in
+// place of CreateWebAuthnChallenge, so the two take the same work. Nothing reads the row and
+// the sweep of login_decoys drops it.
+func (s *Store) RecordDecoyChallenge(id string) error {
+	_, err := s.atomicDB().Exec(`INSERT INTO login_decoys (decoy_id, source, failures, last_failure_at) VALUES (?, 'passkey', 0, ?)`, id, time.Now().UTC())
 	return err
 }
 
@@ -3137,6 +3265,9 @@ func (s *Store) EditOAuthClient(read, c *OAuthClient, revokeTokens bool, audit *
 		return err
 	}
 	scopesReduced := ScopesReduced(prevScopes, c.AllowedScopesJSON)
+	// Switching a client on needs no access repair here. Whoever lost access while it was off
+	// had the logout queued by that change (onlyClientOffSQL), and it goes out from this commit
+	// on. The logins that are left belong to people who may use the app again.
 	if _, err := tx.Exec(`UPDATE oauth_clients SET client_name = ?, client_type = ?, client_secret_hash = ?, redirect_uris_json = ?, allowed_scopes_json = ?, launch_url = ?, description = ?, icon_name = ?, enabled = ?, post_logout_redirect_uris_json = ?, backchannel_logout_uri = ?, launcher_name = ?, launcher_audience = ?, id_token_signed_response_alg = ? WHERE id = ?`,
 		c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg, c.ID); err != nil {
 		return err
@@ -3257,6 +3388,11 @@ func (s *Store) DeleteOAuthClient(id string, audit *AuditEvent) (bool, error) {
 	if n == 0 {
 		return false, nil
 	}
+	// After the client and the sign-ins that go with it: a new client with this id must not
+	// be told of the old one's logins.
+	if _, err := tx.Exec(`DELETE FROM app_session_links WHERE client_id = ?`, id); err != nil {
+		return false, err
+	}
 	if err := revokeClientTokensTx(tx, id, time.Now().UTC()); err != nil {
 		return false, err
 	}
@@ -3361,9 +3497,9 @@ func (s *Store) CreateAuthorizationCode(code *AuthorizationCode) error {
 	query := `INSERT INTO authorization_codes (id, code_hash, client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, expires_at, created_at, session_id, primary_authenticated_at, factor_authenticated_at, factor_method, authentication_expires_at, auth_app_id, auth_policy_revision, role_revision, keyring_handoff, keyring_version, keyring_key_version, keyring_delivered) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS
  (SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id JOIN oauth_clients c ON c.id=a.client_id
  JOIN sessions sess ON sess.user_id=e.user_id WHERE c.id=? AND c.enabled AND e.user_id=? AND sess.id=? AND sess.expires_at>? AND EXISTS(SELECT 1 FROM mfa_session_access_v2 m WHERE m.id=sess.id AND m.allowed)
- AND NOT EXISTS(SELECT 1 FROM users pw WHERE pw.id=sess.user_id AND pw.password_change_required) AND ` + sessionOrgSQL("sess") + handoffGate + `)`
+ AND NOT EXISTS(SELECT 1 FROM users pw WHERE pw.id=sess.user_id AND pw.password_change_required) AND ` + sessionOrgSQL("sess") + ` AND (NOT ? OR ` + exportOnlyNowSQL("sess") + `)` + handoffGate + `)`
 	code.CreatedAt = time.Now().UTC()
-	result, err := tx.Exec(query, code.ID, code.CodeHash, code.ClientID, code.UserID, code.RedirectURI, code.Scope, code.CodeChallenge, code.CodeChallengeMethod, code.Nonce, code.ExpiresAt, code.CreatedAt, code.SessionID, code.PrimaryAuthenticatedAt, code.FactorAuthenticatedAt, code.FactorMethod, code.AuthenticationExpiresAt, code.AuthenticationAppID, code.AuthenticationPolicyRevision, code.RoleRevision, code.Keyring.Handoff, code.Keyring.Version, code.Keyring.KeyVersion, code.Keyring.Delivered, code.ClientID, code.UserID, code.SessionID, code.CreatedAt)
+	result, err := tx.Exec(query, code.ID, code.CodeHash, code.ClientID, code.UserID, code.RedirectURI, code.Scope, code.CodeChallenge, code.CodeChallengeMethod, code.Nonce, code.ExpiresAt, code.CreatedAt, code.SessionID, code.PrimaryAuthenticatedAt, code.FactorAuthenticatedAt, code.FactorMethod, code.AuthenticationExpiresAt, code.AuthenticationAppID, code.AuthenticationPolicyRevision, code.RoleRevision, code.Keyring.Handoff, code.Keyring.Version, code.Keyring.KeyVersion, code.Keyring.Delivered, code.ClientID, code.UserID, code.SessionID, code.CreatedAt, code.ExportOnly)
 	if err != nil {
 		return err
 	}
@@ -3487,17 +3623,19 @@ func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
 // registry at all is treated as revoked: it was either already cleaned up after expiry
 // or never issued by this server. Tokens of an account that must choose a new password
 // read as revoked until it has. A token counts under its session's authority version, or 0
-// without a session, and reads as revoked once the account's has moved.
+// without a session, and reads as revoked once the account's has moved. A token of an
+// export-only session ends with that session.
 func (s *Store) IsTokenRevoked(jti string) (bool, error) {
 	var revokedAt sql.NullTime
+	now := time.Now().UTC()
 	err := s.rdb.QueryRow(
 		`SELECT revoked_at FROM issued_tokens WHERE jti = ? AND expires_at > ?
  AND (session_id IS NULL OR EXISTS (SELECT 1 FROM mfa_session_access_v2 WHERE id = issued_tokens.session_id AND allowed))
  AND EXISTS(SELECT 1 FROM users ou JOIN orgs oo ON oo.id=ou.org_id WHERE ou.id=issued_tokens.user_id AND ou.org_id=oo.id
-  AND (oo.status='active' OR EXISTS(SELECT 1 FROM sessions xs WHERE xs.id=issued_tokens.session_id AND xs.export_only AND `+exportOnlySQL("ou", "oo")+`)))
+  AND (oo.status='active' OR EXISTS(SELECT 1 FROM sessions xs WHERE xs.id=issued_tokens.session_id AND xs.export_only AND xs.expires_at>? AND xs.created_at>? AND `+exportOnlySQL("ou", "oo")+`)))
  AND NOT EXISTS (SELECT 1 FROM users WHERE id = issued_tokens.user_id AND password_change_required)
  AND COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=issued_tokens.session_id),0)=COALESCE((SELECT ua.version FROM user_authority ua WHERE ua.user_id=issued_tokens.user_id),0)`,
-		jti, time.Now().UTC()).Scan(&revokedAt)
+		jti, now, now, now.Add(-ExportOnlySessionTTL)).Scan(&revokedAt)
 	if err == sql.ErrNoRows {
 		return true, nil
 	}
@@ -3878,7 +4016,7 @@ func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx 
 	if _, err := tx.Exec(`UPDATE native_devices SET is_mfa_approver = FALSE, can_sign_on = FALSE WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
-	if err := revokeUserAccessTx(tx, userID, now); err != nil {
+	if err := revokeUserAccessTx(tx, userID, logoutMFAReset, now); err != nil {
 		return err
 	}
 	if u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, o.org, userID)); err != nil {
@@ -3903,12 +4041,18 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		return revokeUserAccessTx(tx, userID, time.Now().UTC())
+		now := time.Now().UTC()
+		return revokeUserAccessTx(tx, userID, logoutAdminRevoke, now)
 	})
 }
 
-func revokeUserAccessTx(tx *sql.Tx, userID string, now time.Time) error {
-	if _, err := revokeSessionsTx(tx, now, `user_id=?`, userID); err != nil {
+func revokeUserAccessTx(tx *sql.Tx, userID string, event logoutEvent, now time.Time) error {
+	if event.reason() != LogoutOrgNotActive {
+		if err := settleLogoutReasonTx(tx, now, event, `user_id=?`, userID); err != nil {
+			return err
+		}
+	}
+	if _, err := revokeSessionsTx(tx, now, event, keptLinksOf(userID), `user_id=?`, userID); err != nil {
 		return err
 	}
 	// Revoked access also ends every reset link, code and ticket.

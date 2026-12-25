@@ -732,9 +732,9 @@ func (s *Store) ListProvisioningState(systemID, query string, limit, offset int)
 }
 
 // RetryProvisioning re-queues one user's or group's current desired state, superseding
-// exhausted or refused work. Failed removals that carry their own event kind (user.deleted,
-// user.erased, group.deleted) and failed MFA resets are released in place so their kind
-// and payload are preserved.
+// exhausted or refused work. Removals that carry their own event kind (user.deleted, user.erased,
+// group.deleted), failed or waiting for their next attempt, and failed MFA resets keep their
+// kind and place, but go out as new events (renewEventTx): updates have passed them since.
 func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -761,15 +761,24 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 	}
 	groupDesired := err == nil
 	now := time.Now().UTC()
-	var requeuedRemovals int64
-	if !desired && !groupDesired {
-		res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,updated_at=?
- WHERE system_id=? AND user_id=? AND status='failed' AND event_type IN ('user.deleted','user.erased','group.deleted')
- AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID, userID)
+	// requeue sends the unfenced events of these types and statuses again and reports how many.
+	requeue := func(types, statuses string) (int, error) {
+		ids, err := scanStrings(tx.Query(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,updated_at=?
+ WHERE system_id=? AND user_id=? AND status IN (`+statuses+`) AND event_type IN (`+types+`)
+ AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id) RETURNING id`, now, systemID, userID))
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if requeuedRemovals, err = res.RowsAffected(); err != nil {
+		for _, id := range ids {
+			if _, err := renewEventTx(tx, id); err != nil {
+				return 0, err
+			}
+		}
+		return len(ids), nil
+	}
+	requeuedRemovals := 0
+	if !desired && !groupDesired {
+		if requeuedRemovals, err = requeue(`'user.deleted','user.erased','group.deleted'`, `'pending','failed'`); err != nil {
 			return err
 		}
 		if requeuedRemovals > 0 {
@@ -780,13 +789,7 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 			}
 		}
 	}
-	res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,updated_at=?
- WHERE system_id=? AND user_id=? AND status='failed' AND event_type='user.mfa_reset'
- AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID, userID)
-	if err != nil {
-		return err
-	}
-	requeuedResets, err := res.RowsAffected()
+	requeuedResets, err := requeue(`'user.mfa_reset'`, `'failed'`)
 	if err != nil {
 		return err
 	}
@@ -804,10 +807,14 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 		}
 	}
 	queueState := desired || (held && requeuedRemovals == 0)
-	if queueState && !desired && requeuedResets > 0 {
+	gone, _, _, err := accountGoneTx(tx, systemID, userID)
+	if err != nil {
+		return err
+	}
+	if queueState && !desired && requeuedResets > 0 && !gone {
 		// Only queue an inactive update alongside a retried MFA reset when a desired-state
 		// update is itself failed; otherwise retrying the reset alone avoids fabricating a
-		// duplicate removal ahead of it.
+		// duplicate removal ahead of it. A deletion (accountGoneTx) goes out all the same.
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE system_id=? AND user_id=? AND status='failed' AND event_type IN ('user.created','user.updated'))`, systemID, userID).Scan(&queueState); err != nil {
 			return err
 		}

@@ -147,6 +147,7 @@ func TestRestoreAnnouncesTheLoginsItEnds(t *testing.T) {
 	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
+	mustExec(t, s, `UPDATE app_registry SET access_mode='all_active_users'`)
 	report, err := s.ApplyRestoredState(time.Now().UTC(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +162,10 @@ func TestRestoreAnnouncesTheLoginsItEnds(t *testing.T) {
 	}
 	if n := countRows(t, s, `SELECT COUNT(*) FROM logout_deliveries WHERE id='ld-1' AND status='queued' AND attempts=0 AND claim_token=''`); n != 1 {
 		t.Fatal("the delivery this server already owed was lost or left in flight")
+	}
+	// The restore took nobody's access away, and says so; the older logout keeps its cause.
+	if n := countRows(t, s, `SELECT COUNT(*) FROM logout_deliveries WHERE (id='ld-1' AND reason='') OR (id<>'ld-1' AND reason='sign_in_again' AND session_id<>'')`); n != 2 {
+		t.Fatalf("%d of 2 logouts carry the right reason", n)
 	}
 	// Both are deliverable: one per client, which is the worker's own limit.
 	seen := map[string]bool{}
@@ -363,8 +368,8 @@ func TestRestoreKeepsQueuedRemovals(t *testing.T) {
 	if err := s.ReconcileProvisioning(); err != nil {
 		t.Fatal(err)
 	}
-	var status string
-	if err := s.db.QueryRow(`SELECT status FROM account_sync_events WHERE id=?`, removal).Scan(&status); err != nil || status != "pending" {
-		t.Fatalf("queued removal after restore: %q %v", status, err)
+	var id, status string
+	if err := s.db.QueryRow(`SELECT id,status FROM account_sync_events WHERE system_id='hr' AND user_id=? AND event_type='user.updated'`, userID).Scan(&id, &status); err != nil || status != "pending" || id == removal {
+		t.Fatalf("queued removal after restore: %q (event %q, before %q) %v", status, id, removal, err)
 	}
 }

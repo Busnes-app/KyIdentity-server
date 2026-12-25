@@ -3,7 +3,7 @@ import QRCode from 'qrcode';
 import { AlertCircle, Check, Copy } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
 import { checkGuidedSetup, guided, sealCheckedRecovery } from '../guidedAPI';
-import type { Setup } from '../guidedAPI';
+import type { ConfirmFactor, Setup } from '../guidedAPI';
 import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
 import { createKeyringDevice } from '../keyringDevice';
 import { createPasskey, getPasskeyAssertion, isPasskeySupported } from '../webauthn';
@@ -18,7 +18,7 @@ const HEADING = profile === 'krotri' ? { wordmark: suite, tagline: `Set up your 
 // A step answered invalid_setup: the setup credential lapsed, so show the expiry view.
 const ExpiredContext = createContext<() => void>(() => {});
 
-type View = 'checking' | 'expired' | 'unavailable' | 'done' | Setup;
+type View = 'checking' | 'expired' | 'unavailable' | 'done' | Setup | ConfirmFactor;
 
 // The password step registers OPAQUE under the onboarding grant: the password never leaves
 // the browser. Success sets the setup cookie; each later step reads its state from the server.
@@ -64,7 +64,8 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
             </div>
           )}
           {typeof view === 'object' && (
-            !view.recovery ? <RecoveryStep setup={view} onDone={next} />
+            'confirm' in view ? <ConfirmStep factor={view.confirm} onDone={next} />
+              : !view.recovery ? <RecoveryStep setup={view} onDone={next} />
               : !view.factor ? <FactorStep setup={view} onDone={next} />
                 : <KitStep setup={view} product={names.account} onDone={next} />
           )}
@@ -96,6 +97,10 @@ function useRun() {
   return { busy, run, alert };
 }
 
+const countryNames = new Intl.DisplayNames(['en'], { type: 'region' });
+export const countryList = (codes: string[]) =>
+  new Intl.ListFormat('en', { type: 'disjunction' }).format(codes.map((c) => countryNames.of(c) ?? c).sort((a, b) => a.localeCompare(b, 'en')));
+
 const Progress = ({ n, label }: { n: number; label: string }) => <p className="ky-auth-note">Step {n} of 4 · {label}</p>;
 
 function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
@@ -103,6 +108,7 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
   const [kind, setKind] = useState<'email' | 'sms'>('email');
   const [contact, setContact] = useState('');
   const [sent, setSent] = useState(false);
+  const [callable, setCallable] = useState(false);
   const [code, setCode] = useState('');
 
   if (sent) {
@@ -117,13 +123,13 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
           <input id="guided-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus required />
         </div>
         <button type="submit" className="ky-auth-submit" disabled={busy}>Verify</button>
-        {kind === 'sms' && setup.voice && <><p className="ky-auth-note">No text? Wait at least a minute before requesting a call. Calls have a separate daily limit.</p><button type="button" className="secondary-btn" disabled={busy} onClick={() => { void run(async () => { await guided.sendCode('sms', contact.trim(), 'call'); setCode(''); }, 'Could not request a call. Wait a minute or use another recovery method.'); }}>Call this number instead</button></>}
+        {callable && <><p className="ky-auth-note">No text? Wait at least a minute before requesting a call. Calls have a separate daily limit.</p><button type="button" className="secondary-btn" disabled={busy} onClick={() => { void run(async () => { await guided.sendCode('sms', contact.trim(), 'call'); setCode(''); }, 'Could not request a call. Wait a minute or use another recovery method.'); }}>Call this number instead</button></>}
         <button type="button" className="secondary-btn" disabled={busy} onClick={() => { setSent(false); setCode(''); }}>Use a different contact</button>
       </form>
     );
   }
   return (
-    <form className="ky-auth-step" aria-busy={busy} onSubmit={(e) => { e.preventDefault(); void run(async () => { await guided.sendCode(kind, contact.trim()); setSent(true); }, 'Could not send the code.'); }}>
+    <form className="ky-auth-step" aria-busy={busy} onSubmit={(e) => { e.preventDefault(); void run(async () => { setCallable(await guided.sendCode(kind, contact.trim())); setSent(true); }, 'Could not send the code.'); }}>
       <Progress n={2} label="Recovery contact" />
       <h2>Add a recovery contact</h2>
       <p className="ky-auth-note">We’ll send reset instructions here if you ever lose access. Use an address outside {setup.address.split('@')[1]}.</p>
@@ -135,7 +141,7 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
           <label><input type="radio" name="guided-kind" checked={kind === 'sms'} onChange={() => setKind('sms')} /> {setup.voice ? 'Text message' : 'Text message (US)'}</label>
         </fieldset>
       )}
-      {kind === 'sms' && setup.voice && <p className="ky-auth-note">Use a mobile number in a country enabled by this service: US, Germany, Austria, the Netherlands, Ireland or France. Twilio Verify processes your number and verification traffic in its US1 region, including EU numbers. This is not EU-only processing. You can use an external email instead. Security notices appear in your account and go to verified email contacts, not by text message.</p>}
+      {kind === 'sms' && setup.voice && <p className="ky-auth-note">Use a mobile number from {countryList(setup.countries)}. From any other country, use a recovery email. Twilio Verify processes your number and verification traffic in its US1 region, including EU numbers. This is not EU-only processing. Security notices appear in your account and go to verified email contacts, not by text message.</p>}
       <div className="ky-auth-field">
         <label htmlFor="guided-contact">{kind === 'email' ? 'Recovery email' : setup.voice ? 'Mobile number with country code' : 'US mobile number'}</label>
         <input id="guided-contact" type={kind === 'email' ? 'email' : 'tel'} autoComplete={kind === 'email' ? 'email' : 'tel'} value={contact} onChange={(e) => setContact(e.target.value)} maxLength={254} autoFocus required />
@@ -238,25 +244,9 @@ export function MatchDigits({ digits }: { digits: string }) {
   );
 }
 
-function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
-  const { busy, run, alert } = useRun();
-  const [pairing, setPairing] = useState<{ qr: string; pin: string }>();
+/** Sends an approval request to the paired phone and waits for its answer. */
+function useApproval(run: ReturnType<typeof useRun>['run'], onDone: (completed: boolean) => void) {
   const [digits, setDigits] = useState('');
-  const enrolled = useRef(false);
-  // Drawn on every mount: the canvas comes back after a failed approval.
-  const drawQR = useCallback((el: HTMLCanvasElement | null) => {
-    if (el && pairing) void QRCode.toCanvas(el, pairing.qr, { width: 220, margin: 4 });
-  }, [pairing]);
-
-  // Registration, then a fresh user-verified assertion: only the second makes it the factor.
-  const passkey = () => run(async () => {
-    if (!enrolled.current) {
-      await guided.passkeyFinish(await createPasskey(await guided.passkeyBegin()));
-      enrolled.current = true;
-    }
-    onDone(await guided.assertFinish(await getPasskeyAssertion(await guided.assertBegin(), undefined, 'required')));
-  }, 'Could not set up the passkey.');
-
   // Until the phone answers, finish reads proof_rejected; it is asked again every 2 seconds.
   const approve = () => run(async () => {
     const challenge = await guided.kyauthChallenge();
@@ -276,6 +266,52 @@ function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boole
       setDigits('');
     }
   }, `Could not confirm ${names.auth}.`);
+  return { digits, approve };
+}
+
+/** Signed in again during the set-up: setup goes on once the factor already set up is proved again. */
+export function ConfirmStep({ factor, onDone }: { factor: ConfirmFactor['confirm']; onDone: (completed: boolean) => void }) {
+  const { busy, run, alert } = useRun();
+  const { digits, approve } = useApproval(run, onDone);
+  const passkey = () => run(async () => {
+    onDone(await guided.assertFinish(await getPasskeyAssertion(await guided.assertBegin(), undefined, 'required')));
+  }, 'Could not use the passkey.');
+  return (
+    <div className="ky-auth-step" aria-busy={busy}>
+      <h2>Continue your setup</h2>
+      <p className="ky-auth-note">{factor === 'passkey' ? 'Use the passkey you already set up.' : `Approve the request in ${names.auth} on the phone you already paired.`} Then you go on where you left off.</p>
+      {alert}
+      {digits ? <MatchDigits digits={digits} />
+        : factor === 'passkey' ? <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void passkey()}>Use your passkey</button>
+          : <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void approve()}>Send a request</button>}
+    </div>
+  );
+}
+
+function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
+  const { busy, run, alert } = useRun();
+  const [pairing, setPairing] = useState<{ qr: string; pin: string }>();
+  const { digits, approve } = useApproval(run, onDone);
+  const enrolled = useRef(false);
+  // Drawn on every mount: the canvas comes back after a failed approval.
+  const drawQR = useCallback((el: HTMLCanvasElement | null) => {
+    if (el && pairing) void QRCode.toCanvas(el, pairing.qr, { width: 220, margin: 4 });
+  }, [pairing]);
+
+  // Registration, then a fresh user-verified assertion: only the second makes it the factor.
+  const passkey = () => run(async () => {
+    if (!enrolled.current) {
+      const options = await guided.passkeyBegin();
+      try {
+        await guided.passkeyFinish(await createPasskey(options));
+      } catch (err) {
+        // This device already holds a passkey of this sign-up: use that one.
+        if (!(err instanceof DOMException && err.name === 'InvalidStateError')) throw err;
+      }
+      enrolled.current = true;
+    }
+    onDone(await guided.assertFinish(await getPasskeyAssertion(await guided.assertBegin(), undefined, 'required')));
+  }, 'Could not set up the passkey.');
 
   return (
     <div className="ky-auth-step" aria-busy={busy}>

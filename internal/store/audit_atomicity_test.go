@@ -318,7 +318,7 @@ func TestGuidedApprovalEndsWithThePhone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = GuidedKyAuthProvedTx(tx, now, u.Org(), u.ID, "c")
+		err = GuidedKyAuthProvedTx(tx, now, u.Org(), u.ID, "c", "step_up")
 		_ = tx.Rollback()
 		if refused := errors.Is(err, ErrProofRejected); refused != (approver != "kept") {
 			t.Fatalf("approved by the %s phone: %v", approver, err)

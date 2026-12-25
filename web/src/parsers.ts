@@ -131,6 +131,7 @@ export function parseUser(value: unknown): User {
     status: oneOf(o, 'status', ['active', 'disabled'] as const),
     pending: o.pending === true,
     emailVerifiedAt: optStr(o, 'emailVerifiedAt'),
+    emailUnsettled: o.emailUnsettled === true,
     sourceConnectorId: optStr(o, 'sourceConnectorId'),
     externalId: optStr(o, 'externalId'),
     locallyDisabled: o.locallyDisabled === true,
@@ -167,7 +168,7 @@ export function parseUserDirectory(value: unknown): { users: User[]; mailboxDoma
 export function parseMe(value: unknown): User {
   const o = obj(value, 'an auth response');
   const user = isRecord(o.user) ? o.user : o;
-  return { ...parseUser(user), keyringEligible: user.keyringEligible === undefined ? undefined : user.keyringEligible === true, version: optStr(o, 'version') };
+  return { ...parseUser(user), keyringEligible: user.keyringEligible === undefined ? undefined : user.keyringEligible === true, alertsUnmailed: user.alertsUnmailed === true, version: optStr(o, 'version') };
 }
 
 export function parseDevice(value: unknown): NativeDevice {
@@ -227,6 +228,7 @@ function parseLogoutDelivery(value: unknown): LogoutDelivery {
     clientId: str(o, 'clientId'),
     clientName: optStr(o, 'clientName') ?? str(o, 'clientId'),
     status: oneOf(o, 'status', ['queued', 'delivered', 'failed'] as const),
+    waiting: o.waiting === true,
     attempts: typeof o.attempts === 'number' ? o.attempts : 0,
     lastError: optStr(o, 'lastError') ?? '',
     nextAttemptAt: optStr(o, 'nextAttemptAt') ?? '',
@@ -321,6 +323,12 @@ export function parseBeginLogin(value: unknown): BeginLogin {
 export function parseSuccess(value: unknown): true {
   const o = obj(value, 'a success response');
   return bool(o, 'success') ? true : fail('field "success" to be true');
+}
+
+export function parseResyncCounts(value: unknown) {
+  parseSuccess(value);
+  const o = obj(value, 'the counts of a resync');
+  return { active: directoryCount(o, 'active'), inactive: directoryCount(o, 'inactive'), deleted: directoryCount(o, 'deleted'), erased: directoryCount(o, 'erased') };
 }
 
 export interface StepUpGrant {
@@ -797,7 +805,7 @@ function enrollmentMethods(value: unknown): string[] {
  return methods;
 }
 export function parseEnrollmentStatus(value: unknown): EnrollmentStatus {
- const o=obj(value,'enrollment status');return {required:requiredBool(o,'required'),allowedMethods:enrollmentMethods(o.allowedMethods),deadline:directoryCount(o,'deadline'),enrolled:requiredBool(o,'enrolled'),restricted:requiredBool(o,'restricted'),...(o.exportOnly===true?{exportOnly:true}:{})};
+ const o=obj(value,'enrollment status');return {required:requiredBool(o,'required'),allowedMethods:enrollmentMethods(o.allowedMethods),deadline:directoryCount(o,'deadline'),enrolled:requiredBool(o,'enrolled'),restricted:requiredBool(o,'restricted'),...(o.exportOnly===true?{exportOnly:true}:{}),...(o.paymentPaused===true?{paymentPaused:true}:{}),...(o.accountHolder===true?{accountHolder:true}:{}),...(o.exportUntil!==undefined?{exportUntil:directoryCount(o,'exportUntil')}:{})};
 }
 function enrollmentScope(o: Record<string, unknown>): EnrollmentPolicy['scope'] {
  const scope = str(o, 'scope');
@@ -897,6 +905,10 @@ export function parseOffboarding(value: unknown): Offboarding {
   return {
     userId: str(o, 'userId'), active: requiredBool(o, 'active'), deleted: requiredBool(o, 'deleted'), acknowledged: requiredBool(o, 'acknowledged'), verified: requiredBool(o, 'verified'),
     logouts: list(o.logouts, parseLogoutDelivery),
+    logoutsGivenUp: list(o.logoutsGivenUp, item => {
+      const g = obj(item, 'a sign-out that was given up');
+      return { app: str(g, 'app'), count: directoryCount(g, 'count'), at: str(g, 'at') };
+    }),
     targets: list(o.targets, item => {
       const t = obj(item, 'an offboarding target');
       return { systemId: str(t, 'systemId'), systemName: optStr(t, 'systemName') ?? str(t, 'systemId'), systemType: optStr(t, 'systemType') ?? '', systemStatus: optStr(t, 'systemStatus') ?? '',

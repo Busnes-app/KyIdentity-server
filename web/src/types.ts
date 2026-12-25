@@ -1,4 +1,4 @@
-export interface EnrollmentStatus { required: boolean; allowedMethods: string[]; deadline: number; enrolled: boolean; restricted: boolean; exportOnly?: boolean }
+export interface EnrollmentStatus { required: boolean; allowedMethods: string[]; deadline: number; enrolled: boolean; restricted: boolean; exportOnly?: boolean; paymentPaused?: boolean; accountHolder?: boolean; exportUntil?: number }
 export interface EnrollmentPolicy { scope: 'organization' | 'administrators' | `group:${string}` | `org:${string}`; required: boolean; allowedMethods: string[]; graceSeconds: number; revision: number }
 export interface EnrollmentPreview { affected: number; missingFactor: number; restrictedSessions: number; canActivate: boolean }
 
@@ -24,6 +24,8 @@ export interface User {
   /** Invited but no password yet; stays disabled until an activation link sets one. */
   pending?: boolean;
   emailVerifiedAt?: string;
+  /** The directory or an administrator named another email; this one gets no links until settled. */
+  emailUnsettled?: boolean;
   /** Set when an inbound SCIM connector owns the profile; name and email are then read-only here. */
   sourceConnectorId?: string;
   externalId?: string;
@@ -35,6 +37,8 @@ export interface User {
   /** The password was given, not chosen: every session is limited to replacing it. */
   passwordChangeRequired?: boolean;
   keyringEligible?: boolean;
+  /** Hosted staff administrators only: no account is mailed when an alert opens. */
+  alertsUnmailed?: boolean;
   /** A hosted member's mailbox, separate from the sign-in email (multi-tenant only). */
   mailboxAddress?: string;
   /** Server release, sent only by /api/auth/me. */
@@ -137,9 +141,12 @@ export interface LogoutDelivery {
   clientId: string;
   clientName: string;
   status: 'queued' | 'delivered' | 'failed';
+  /** Queued until the app is on again: no due time and nothing to retry. */
+  waiting: boolean;
   attempts: number;
   lastError: string;
   nextAttemptAt: string;
+  /** While queued after an attempt: since when the app has not taken it. */
   updatedAt: string;
 }
 
@@ -410,6 +417,8 @@ export interface OffboardingTarget {
 }
 export interface Offboarding {
   userId: string; active: boolean; deleted: boolean; targets: OffboardingTarget[]; logouts: LogoutDelivery[]; acknowledged: boolean; verified: boolean;
+  /** Sign-outs an app never took and that are too old to be tried on. */
+  logoutsGivenUp: { app: string; count: number; at: string }[];
 }
 
 /** An app a new member of a hosted organisation can open; `everyone` marks one no grant or removal affects. */

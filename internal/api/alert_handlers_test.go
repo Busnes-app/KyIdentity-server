@@ -2,11 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -186,5 +189,82 @@ func TestAlertSettings(t *testing.T) {
 	page := alerts(t, srv, admin, "open")
 	if page.Total != 1 || page.Alerts[0].Rule != "login_failures" || page.Alerts[0].Delivery.Pending != 2 {
 		t.Fatalf("threshold alert: %+v", page)
+	}
+}
+
+// While nobody gets alert mail, the monitor's number is 0 and only a hosted install's staff
+// administrators are told so.
+func TestAlertsWithoutRecipientsAreNoticed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		tenancy, kind string
+		told          bool
+	}{{"multi", "staff", true}, {"multi", "customer", false}, {"single", "default", false}} {
+		t.Run(tc.tenancy+" "+tc.kind, func(t *testing.T) {
+			t.Parallel()
+			srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = tc.tenancy })
+			defer cleanup()
+			if err := db.SetSetting(store.TenancySetting, tc.tenancy); err != nil {
+				t.Fatal(err)
+			}
+			org := db.DefaultOrg().ID()
+			if tc.kind != "default" {
+				var err error
+				if org, err = store.CreateOrgForTest(db, tc.kind); err != nil {
+					t.Fatal(err)
+				}
+			}
+			role := "admin"
+			if tc.kind == "customer" { // its people are never administrators here
+				role = "user"
+			}
+			admin, member := newOrgUser(t, db, org, role), newOrgUser(t, db, org, "user")
+			exp := time.Now().UTC().Add(time.Hour)
+			adminCookie, memberCookie := newSession(t, db, admin, exp), newSession(t, db, member, exp)
+			want := func(when string, recipients int, told bool) {
+				t.Helper()
+				if n, err := db.AlertRecipientCount(); err != nil || n != recipients {
+					t.Errorf("%s: %d recipients %v, want %d", when, n, err, recipients)
+				}
+				req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+				req.Host = "127.0.0.1"
+				metrics := httptest.NewRecorder()
+				srv.DBMetrics().ServeHTTP(metrics, req)
+				if !strings.Contains(metrics.Body.String(), fmt.Sprintf("kyidentity_alert_recipients %d\n", recipients)) {
+					t.Errorf("%s: metrics\n%s", when, metrics.Body.String())
+				}
+				for cookie, told := range map[string]bool{adminCookie: told, memberCookie: false} {
+					res := adminRequestNoStepUp(t, srv, "GET", "/api/auth/me", cookie, "")
+					if res.Code != http.StatusOK || strings.Contains(res.Body.String(), `"alertsUnmailed":true`) != told {
+						t.Errorf("%s: %d %s, want told %v", when, res.Code, res.Body.String(), told)
+					}
+				}
+			}
+			want("new install", 0, tc.told)
+			if got, err := db.StaffAlertsUnmailed(org); err != nil || got != (tc.kind == "staff") {
+				t.Errorf("staff alerts unmailed: %v %v", got, err)
+			}
+			if role != "admin" {
+				return
+			}
+			settings, err := db.AlertSettings()
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings.Recipients = []string{admin.ID}
+			if err := db.SetAlertSettings(settings, nil); err != nil {
+				t.Fatal(err)
+			}
+			want("one recipient", 1, false)
+			raw, err := store.OpenRawForTest(srv.cfg.DBPath + "?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			if _, err := raw.Exec(`UPDATE users SET email_unsettled=TRUE WHERE id=?`, admin.ID); err != nil {
+				t.Fatal(err)
+			}
+			want("their email is not settled", 0, tc.told)
+		})
 	}
 }

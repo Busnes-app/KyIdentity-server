@@ -138,6 +138,10 @@ type SCIMUserResource struct {
 	Meta        *SCIMMeta   `json:"meta,omitempty"`
 	// OrgID is set on signed suite webhooks in multi-tenant mode only (tenancy design D4).
 	OrgID string `json:"org_id,omitempty"`
+	// KyReason says why an account is inactive (store.LogoutOrgNotActive,
+	// store.UpdateAccessEnded). Only suite webhooks send it: a generic SCIM or Active
+	// Directory delivery builds its own body.
+	KyReason string `json:"ky_reason,omitempty"`
 }
 
 // UserToSCIMResource converts an internal KySignOn user into a standard SCIM 2.0 User resource.
@@ -363,7 +367,7 @@ func (e *Engine) CreateSystem(req *CreateSystemRequest, audit func(*store.Paired
 // tick until its attempt budget runs out.
 // Removals retry without limit, so the shift is capped before it can overflow.
 func retryDelay(attempts int) time.Duration {
-	return min(time.Duration(1<<min(attempts, 6))*30*time.Second, 30*time.Minute)
+	return store.RetryDelay(attempts)
 }
 
 // deliveryLease bounds unsent claims. Once delivery begins, its durable resource
@@ -407,6 +411,35 @@ func (e *Engine) DispatchPendingEvents(ctx context.Context) error {
 // dispatchConcurrency bounds connectors delivered at once in one pass.
 const dispatchConcurrency = 4
 
+// finishBusyWait is how long finish tries at most. finishLockLimit is how long one try may
+// wait for another writer (busy_timeout, lock_timeout), with some room: the last one still ends
+// within the attempt's deliveryLease, after which somebody else may take the event.
+const (
+	finishBusyWait  = 20 * time.Second
+	finishLockLimit = 10 * time.Second
+)
+
+// finish ends an attempt. While the database is unavailable, as behind another writer's lock,
+// it tries again: the receiver may have answered already, and a lost answer would hold the
+// person's next update at a receiver that does not count versions. A stopping server tries once.
+func (e *Engine) finish(ctx context.Context, began time.Time, ev store.AccountSyncEvent, status, message string, attempts int, next *time.Time, ans store.DeliveryAnswer) error {
+	until := time.Now().Add(finishBusyWait)
+	if last := began.Add(deliveryLease - finishLockLimit); last.Before(until) {
+		until = last
+	}
+	for {
+		err := e.store.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, ans)
+		if !store.IsUnavailable(err) || !time.Now().Before(until) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // dispatchSystem delivers one connector's claimed events in order. A store failure
 // stops this connector only; its unsent claims expire with their leases.
 func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncEvent) error {
@@ -417,6 +450,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		if ctx.Err() != nil {
 			return nil
 		}
+		began := time.Now()
 		begun, err := e.store.BeginSyncDelivery(ev, deliveryLease)
 		if err != nil {
 			return err
@@ -428,6 +462,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		if !loaded {
 			sys, err = e.store.GetPairedSystemByID(ev.SystemID)
 			if err != nil {
+				// Nothing was sent, and the database has just failed: one try.
 				_ = e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt)
 				return err
 			}
@@ -442,20 +477,21 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		// A system that has been deleted can never receive this event. Anything else stays
 		// queued: "nobody is listening yet" is not the same as "delivered".
 		if sys == nil {
-			if err := e.store.FinishSyncDelivery(ev, "failed", "paired system no longer exists", ev.Attempts, nil); err != nil {
+			if err := e.finish(ctx, began, ev, "failed", "paired system no longer exists", ev.Attempts, nil, store.DeliveryAnswer{}); err != nil {
 				return err
 			}
 			continue
 		}
-		if sys.Status == "disabled" || !supportedSystemType(sys.SystemType) {
-			if err := e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt); err != nil {
+		// The connector may have been put on hold since the claim.
+		if sys.Status == "disabled" || sys.ProvisioningHold || !supportedSystemType(sys.SystemType) {
+			if err := e.finish(ctx, began, ev, "pending", "", ev.Attempts, ev.NextAttempt, store.DeliveryAnswer{}); err != nil {
 				return err
 			}
 			continue
 		}
 		if !haveSecret {
 			next := time.Now().UTC().Add(retryDelay(ev.Attempts))
-			if err := e.store.FinishSyncDelivery(ev, "pending", "signing secret unavailable", ev.Attempts+1, &next); err != nil {
+			if err := e.finish(ctx, began, ev, "pending", "signing secret unavailable", ev.Attempts+1, &next, store.DeliveryAnswer{}); err != nil {
 				return err
 			}
 			continue
@@ -481,9 +517,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			}
 			// The event row's org, from its user when queued; syncauth.Sign covers the body.
 			// The mailbox address goes only there, beside it (tenancy design).
-			if e.multiTenant && sys.SystemType != "scim" && sys.SystemType != adSystemType {
-				scimUser.OrgID = ev.OrgID
-			} else {
+			if scimUser.OrgID = store.UpdateOrgID(e.multiTenant, sys.SystemType, ev.OrgID); scimUser.OrgID == "" {
 				scimUser.Emails = slices.DeleteFunc(scimUser.Emails, func(m SCIMEmail) bool { return m.Type == store.MailboxEmailType })
 			}
 			payloadBytes, merr = json.Marshal(scimUser)
@@ -491,7 +525,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			payloadBytes = []byte(ev.PayloadJSON)
 		}
 		if merr != nil {
-			if serr := e.store.FinishSyncDelivery(ev, "failed", merr.Error(), ev.Attempts+1, nil); serr != nil {
+			if serr := e.finish(ctx, began, ev, "failed", merr.Error(), ev.Attempts+1, nil, store.DeliveryAnswer{}); serr != nil {
 				return serr
 			}
 			continue
@@ -509,9 +543,10 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		delivery.httpClient = &client
 		if derr := delivery.deliver(ctx, sys, secret, ev.ID, ev.EventType, ev.UserID, payloadBytes); derr != nil {
 			if outcome.uncertain.Load() && !ev.Removal() {
-				// Keep the fence even after the lease expires. The remote may still
-				// commit this write after a newer write would otherwise be sent. A
-				// removal is safe to resend, so it backs off instead.
+				// Keep the fence: the remote may still commit this write after a newer one
+				// would otherwise be sent. The store releases it after the lease if the
+				// receiver applies by version. A removal is always safe to resend, so it
+				// backs off instead.
 				if err := e.store.MarkSyncDeliveryUncertain(ev); err != nil {
 					return err
 				}
@@ -519,7 +554,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			}
 			if ctx.Err() != nil {
 				// Shutdown before the request was written spends no attempt.
-				return e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt)
+				return e.finish(ctx, began, ev, "pending", "", ev.Attempts, ev.NextAttempt, store.DeliveryAnswer{})
 			}
 			attempts := ev.Attempts + 1
 			ans := store.DeliveryAnswer{
@@ -540,13 +575,24 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 					ans.ErrorCode = store.NormalizeKnownErrorCode(remoteErr.ScimType)
 				}
 			}
+			if ans.HTTPStatus == http.StatusConflict && attempts < store.SyncAttemptBudget && !ev.Removal() && store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
+				may, err := e.store.NameMayBeFreed(ev)
+				if err != nil {
+					// The answer is written all the same, or the attempt would stay held. The
+					// attempt budget still ends it.
+					log.Printf("sync: could not read whether a conflict may end by itself: system %s: %v", ev.SystemID, err)
+				}
+				if may || err != nil {
+					ans.ErrorCode = "retry_later"
+				}
+			}
 			refused := store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
 			if ev.Removal() && refused {
 				// The fleet's log alerting matches this event; IDs only, no remote text.
 				log.Printf(`{"level":"ERROR","component":"sync","event":"directory_removal_refused","system_id":%q,"event_id":%q,"event_type":%q,"http_status":%d,"attempts":%d}`, ev.SystemID, ev.ID, ev.EventType, ans.HTTPStatus, attempts)
 			}
 			if refused || (attempts >= store.SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset") {
-				if serr := e.store.FinishSyncDeliveryAnswer(ev, "failed", deliveryError(derr), attempts, nil, ans); serr != nil {
+				if serr := e.finish(ctx, began, ev, "failed", deliveryError(derr), attempts, nil, ans); serr != nil {
 					return serr
 				}
 			} else {
@@ -555,7 +601,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 					delay = min(max(delay, ra), 30*time.Minute)
 				}
 				next := time.Now().UTC().Add(delay)
-				if serr := e.store.FinishSyncDeliveryAnswer(ev, "pending", deliveryError(derr), attempts, &next, ans); serr != nil {
+				if serr := e.finish(ctx, began, ev, "pending", deliveryError(derr), attempts, &next, ans); serr != nil {
 					return serr
 				}
 			}
@@ -563,7 +609,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		}
 
 		// Persist acknowledgment and release the resource in one transaction.
-		if serr := e.store.FinishSyncDeliveryAnswer(ev, "delivered", "", ev.Attempts+1, nil, store.DeliveryAnswer{HTTPStatus: int(outcome.status.Load())}); serr != nil {
+		if serr := e.finish(ctx, began, ev, "delivered", "", ev.Attempts+1, nil, store.DeliveryAnswer{HTTPStatus: int(outcome.status.Load())}); serr != nil {
 			return serr
 		}
 	}
@@ -608,7 +654,7 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	if !supportedSystemType(sys.SystemType) {
 		return errors.New("connector protocol requires administrator review")
 	}
-	err := e.postWebhook(ctx, sys, secret, eventID, eventType, userID, payload, false)
+	err := e.postWebhook(ctx, sys, secret, eventID, eventType, userID, payload)
 	var refusal *receiverError
 	if !errors.As(err, &refusal) {
 		return err
@@ -620,12 +666,13 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	switch {
 	case eventType == "user.created" && refusal.status == http.StatusConflict:
 		kind, key = "user.updated", eventID+":update"
-	case eventType == "user.updated" && refusal.status == http.StatusNotFound:
+	case eventType == "user.updated" && refusal.status == http.StatusNotFound && !inactiveUser(payload) &&
+		!store.PermanentRefusal(refusal.status, refusal.code, refusal.body):
 		kind, key = "user.created", eventID+":create"
 	default:
 		return err
 	}
-	fallback := e.postWebhook(ctx, sys, secret, key, kind, userID, payload, true)
+	fallback := e.postWebhook(ctx, sys, secret, key, kind, userID, payload)
 	var fr *receiverError
 	// A create's 409 stays the refusal (permanent) when the update finds no user: the username is held by another account.
 	if refusal.status == http.StatusConflict && errors.As(fallback, &fr) && fr.status == http.StatusNotFound {
@@ -635,8 +682,9 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 }
 
 // postWebhook sends one signed suite webhook and returns nil only when the receiver
-// applied it. strict turns off the acknowledgment of an already-gone user on an update.
-func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secret, eventID, eventType, userID string, payload []byte, strict bool) error {
+// confirmed it with 200, 201 or 204. Every suite app answers that for a person it does not
+// know too, so nothing else is a confirmation, whatever the event.
+func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secret, eventID, eventType, userID string, payload []byte) error {
 	method, targetURL, isBodyRequired := resolveSCIMURL(sys, eventType, userID)
 
 	var bodyReader *bytes.Reader
@@ -673,25 +721,31 @@ func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secre
 	}
 	defer resp.Body.Close()
 
-	// Preserve the suite webhook acknowledgment of an already-gone deletion or deactivation.
-	// A 409 is never proof of delivery: receivers use it for a username or org conflict
-	// they did not apply.
-	var body struct{ Active *bool }
-	_ = json.Unmarshal(payload, &body)
-	inactive := body.Active != nil && !*body.Active
-	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusNoContent) ||
-		(!strict && (eventType == "user.deleted" || eventType == "user.erased" || (eventType == "user.updated" && inactive)) && resp.StatusCode == http.StatusNotFound) {
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
 		return nil
 	}
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	code := store.ExtractErrorCode(raw)
+	if resp.StatusCode == http.StatusNotFound && code == "" {
+		// The address leads to no app, or to one that is not set up. That passes, so it is
+		// tried again like an outage and is no refusal.
+		code = "temporarily_unavailable"
+	}
 	return &receiverError{
 		system:     sys.Name,
 		status:     resp.StatusCode,
-		code:       store.ExtractErrorCode(raw),
+		code:       code,
 		body:       sanitizeAnswerBody(raw),
-		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		retryAfter: netguard.RetryAfter(resp.Header.Get("Retry-After")),
 	}
+}
+
+// inactiveUser reports a user payload that ends access.
+func inactiveUser(payload []byte) bool {
+	var body struct{ Active *bool }
+	return json.Unmarshal(payload, &body) == nil && body.Active != nil && !*body.Active
 }
 
 // receiverError is a signed webhook's refusal. The request carries no credential (only
@@ -759,7 +813,7 @@ func answerRetryAfter(err error) time.Duration {
 }
 
 // ResyncAllAccounts re-sends every held account (removals included) and group to one paired system.
-func (e *Engine) ResyncAllAccounts(systemID string, audit *store.AuditEvent) error {
+func (e *Engine) ResyncAllAccounts(systemID string, audit *store.AuditEvent) (store.ResyncCounts, error) {
 	return e.store.ResyncSystem(systemID, audit)
 }
 
@@ -791,6 +845,19 @@ func (e *Engine) runAlerts(ctx context.Context) {
 	if _, err := e.store.DeliverAlerts(ctx, now, alertSender(settings)); err != nil && ctx.Err() == nil {
 		log.Printf("alert delivery failed: %v", err)
 	}
+	if settings == nil {
+		return
+	}
+	send := alertSender(settings)
+	if err := e.store.DeliverHeldNotices(ctx, now, func(to, subject, body string) error {
+		err := send(to, subject, body)
+		if err != nil {
+			log.Printf("sending a held notice failed: %s", mail.SafeError(err))
+		}
+		return err
+	}); err != nil && ctx.Err() == nil {
+		log.Printf("held notices: %v", err)
+	}
 }
 
 // alertWorker runs alert passes on its own goroutine so mail latency never holds up
@@ -819,6 +886,9 @@ func (e *Engine) reconcileTick(ctx context.Context) {
 	if e.multiTenant {
 		if _, err := e.store.Platform().FinishDueErasures(); err != nil && ctx.Err() == nil {
 			log.Printf("erasure follow-up failed: %v", err)
+		}
+		if _, err := e.store.Platform().EndDueExports(); err != nil && ctx.Err() == nil {
+			log.Printf("export follow-up failed: %v", err)
 		}
 	}
 	if err := e.store.ScheduleReconcileJobs(time.Now().UTC()); err != nil && ctx.Err() == nil {

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -73,6 +74,22 @@ func lostAppAccessSQL(user, client string) string {
 	return `NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE e.user_id=` + user + ` AND a.client_id=` + client + `)`
 }
 
+// ownAppAccessSQL holds while the user may use the client's app but for a switch that is not
+// theirs: the account is live and the app is open to all or granted to them. For a user
+// without effective access it says that the only cause is the app being off, for their
+// organisation or for everyone.
+func ownAppAccessSQL(user, client string) string {
+	return `EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry r ON r.id=e.app_id WHERE e.user_id=` + user + ` AND r.client_id=` + client + `)`
+}
+
+// onlyClientOffSQL holds when user has lost client only because it is off: appAllowedSQL, but
+// with the client off. That ends no login. Losing access in any other way does, whether the
+// client is on or off.
+func onlyClientOffSQL(user, client string) string {
+	allowed := strings.Replace(appAllowedSQL("f.access_mode", "f.enabled"), "f.client_enabled", "NOT f.client_enabled", 1)
+	return `EXISTS(SELECT 1 FROM app_access_facts f JOIN app_registry a ON a.id=f.app_id WHERE f.user_id=` + user + ` AND a.client_id=` + client + ` AND ` + allowed + `)`
+}
+
 const (
 	liveIssuedTokenSQL = `revoked_at IS NULL`
 	liveDeviceCodeSQL  = `status='approved' AND redeemed_at IS NULL`
@@ -100,16 +117,24 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	}
 	// The sid mapping and its logout delivery must change in the same transaction.
 	scope, args = repairScopeSQL("cs.user_id", users)
-	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
-	if err := enqueueLogoutTx(tx, now, lostSession, args...); err != nil {
+	// Nobody can use an app that is off, but that ends no login: the mappings and links stay, so
+	// that signing out one browser still finds its login there. Whoever loses access meanwhile
+	// is owed the logout now; it waits for the app to be on again. The organisation is the cause
+	// where the person's own access stands; elsewhere the reason goes again below.
+	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + ` AND NOT ` + onlyClientOffSQL("cs.user_id", "cs.client_id") + scope
+	if err := enqueueLogoutTx(tx, now, logoutAppAccessLost, lostSession, args...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions AS cs WHERE `+lostSession, args...); err != nil {
 		return err
 	}
 	scope, args = repairScopeSQL("sessions.user_id", users)
-	_, err := revokeSessionsTx(tx, now, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...)
-	return err
+	if _, err := revokeSessionsTx(tx, now, logoutAppAccessLost, noKeptLinks, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
+		return err
+	}
+	// Whoever has no access of their own is the cause, also of a logout queued earlier.
+	scope, args = repairScopeSQL("logout_deliveries.user_id", users)
+	return dropLogoutReasonTx(tx, now, `NOT `+ownAppAccessSQL("logout_deliveries.user_id", "logout_deliveries.client_id")+scope, args...)
 }
 func (s *Store) ClientAccessAllowed(userID, clientID string) (bool, error) {
 	var allowed bool
@@ -346,18 +371,33 @@ func (o *OrgStore) ListAppAccessGroups(id, query string, limit, offset int) ([]A
 	return result, total, tx.Commit()
 }
 
+// ensureAppLinkPoliciesTx refuses a link that would change who may use either app, or how.
+// A record that holds only a provisioning system may join a client's: nobody signs in through
+// it, so the client keeps its assignments and its own sign-in settings, which such a record
+// can't be given. The system then follows the client's assignments.
 func ensureAppLinkPoliciesTx(tx *sql.Tx, target, source AppRecord) error {
-	if target.AccessMode != source.AccessMode || target.Enabled != source.Enabled || target.Authentication != source.Authentication {
+	if err := refuseLinkThatDropsRowsTx(tx, target, source); err != nil {
+		return err
+	}
+	joinsClient := target.ClientID != "" && source.SystemID != "" && source.ClientID == "" && source.LauncherID == ""
+	if target.AccessMode != source.AccessMode {
+		return fmt.Errorf("%w: one app is open to all active users, the other to assigned people only", ErrAppLinkConflict)
+	}
+	if target.Enabled != source.Enabled || target.Authentication != source.Authentication && !joinsClient {
 		return fmt.Errorf("%w: access settings differ", ErrAppLinkConflict)
 	}
+	granted := target.ID
+	if joinsClient {
+		granted = source.ID
+	}
 	var count int
-	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM app_user_assignments WHERE app_id IN (?,?))+(SELECT COUNT(*) FROM app_group_assignments WHERE app_id IN (?,?))`, target.ID, source.ID, target.ID, source.ID).Scan(&count); err != nil {
+	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM app_user_assignments WHERE app_id IN (?,?))+(SELECT COUNT(*) FROM app_group_assignments WHERE app_id IN (?,?))`, granted, source.ID, granted, source.ID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
 		return fmt.Errorf("%w: remove assignments before linking", ErrAppLinkConflict)
 	}
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM app_roles WHERE app_id IN (?,?)`, target.ID, source.ID).Scan(&count); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM app_roles WHERE app_id IN (?,?)`, granted, source.ID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
@@ -365,6 +405,34 @@ func ensureAppLinkPoliciesTx(tx *sql.Tx, target, source AppRecord) error {
 	}
 	if target.LegacyRoleClaim != source.LegacyRoleClaim || target.GroupsClaim != source.GroupsClaim {
 		return fmt.Errorf("%w: claim settings differ", ErrAppLinkConflict)
+	}
+	return nil
+}
+
+// refuseLinkThatDropsRowsTx refuses a link that would lose what hangs on the source's record,
+// which goes with it. Which organisations have an app is kept under the client's record, so a
+// client that organisations use is never the source. A record without a client may still name
+// organisations (UnlinkAppRecord copies them); from the link on the target's own row for each
+// of them counts, so it must have one.
+func refuseLinkThatDropsRowsTx(tx *sql.Tx, target, source AppRecord) error {
+	for _, c := range []struct {
+		rows, why string
+		args      []any
+	}{
+		{`SELECT COUNT(*) FROM org_apps x WHERE x.app_id=? AND (?<>'' OR x.enabled AND NOT EXISTS(
+ SELECT 1 FROM org_apps y WHERE y.org_id=x.org_id AND y.app_id=?))`,
+			"organisations use the app that would be merged away, keep that one and link the other to it", []any{source.ID, source.ClientID, target.ID}},
+		{`SELECT COUNT(*) FROM org_storage WHERE app_id=?`, "the app that would be merged away holds organisations' storage figures, keep that one and link the other to it", []any{source.ID}},
+		{`SELECT COUNT(*) FROM admin_delegations WHERE app_id=?`, "the app that would be merged away has app owners, keep that one or remove its owners before linking", []any{source.ID}},
+		{`SELECT COUNT(*) FROM access_requests WHERE app_id=? AND status='pending'`, "the app that would be merged away has pending access requests, keep that one or decide them before linking", []any{source.ID}},
+	} {
+		var n int
+		if err := tx.QueryRow(c.rows, c.args...).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %s", ErrAppLinkConflict, c.why)
+		}
 	}
 	return nil
 }

@@ -70,13 +70,17 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 			if len(deliverAll(t, s)) != 1 {
 				t.Fatal("loss acknowledgement missing")
 			}
-			if err := s.ResyncSystem("mail", nil); err != nil {
+			if _, err := s.ResyncSystem("mail", nil); err != nil {
 				t.Fatal(err)
 			}
-			if got := pendingFor(t, s, "mail", lost.ID); len(got) != 1 || got[0] != (queued{"user.updated", 3, false}) {
+			again := map[bool]string{false: "user.updated", true: "user.deleted"}[deleted]
+			if got := pendingFor(t, s, "mail", lost.ID); len(got) != 1 || got[0] != (queued{again, 3, false}) {
 				t.Fatal("resync did not replay the loss", got)
 			}
-			deliverAll(t, s)
+			sent := map[string]int{}
+			for _, ev := range append(deliverAll(t, s), deliverAll(t, s)...) { // the removal goes first
+				sent[ev.UserID] = ev.DeliveryRevision
+			}
 			e := readRecovery(t, s, current.ID, lost.ID, unknown.ID, "never-existed")
 			if e.Version != 1 || e.SystemID != "mail" || e.Issuer != "https://identity.test" || e.Nonce != strings.Repeat("a", 64) || e.ExpiresAt.Sub(e.IssuedAt) != 5*time.Minute || len(e.Subjects) != 4 {
 				t.Fatalf("envelope: %+v", e)
@@ -85,14 +89,21 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 			if err := json.Unmarshal(e.Subjects[0].Profile, &p); err != nil || !p.Active {
 				t.Fatalf("current: %s %v", e.Subjects[0].Profile, err)
 			}
-			if e.Subjects[0].Revision == nil || *e.Subjects[0].Revision != 2 || e.Subjects[1].Revision == nil || *e.Subjects[1].Revision != 3 {
-				t.Fatalf("revision fence: %+v", e.Subjects)
+			if e.Subjects[0].Revision == nil || *e.Subjects[0].Revision != sent[current.ID] || e.Subjects[1].Revision == nil || *e.Subjects[1].Revision != sent[lost.ID] {
+				t.Fatalf("revision fence: want the versions sent (%v), got %+v", sent, e.Subjects)
 			}
 			for i := 1; i < 4; i++ {
 				assertRecoveryInactive(t, e.Subjects[i])
 			}
 			if e.Subjects[2].Revision != nil || e.Subjects[3].Revision != nil {
 				t.Fatal("unknown ledger revision invented")
+			}
+			// Wanted but never sent: the desired-state revision stands in.
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", unknown.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			if e := readRecovery(t, s, unknown.ID); e.Subjects[0].Revision == nil || *e.Subjects[0].Revision != 1 {
+				t.Fatalf("unsent update: %+v", e.Subjects)
 			}
 		})
 	}

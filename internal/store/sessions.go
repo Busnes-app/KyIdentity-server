@@ -89,7 +89,7 @@ func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) er
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `id=? AND user_id=?`, sessionID, userID)
+		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), logoutSession, noKeptLinks, `id=? AND user_id=?`, sessionID, userID)
 		if err != nil {
 			return err
 		}
@@ -112,13 +112,28 @@ func (o *OrgStore) RevokeOtherSessions(userID, keepSessionID string, audit *Audi
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
-			return err
-		}
-		// Forward sessions outlive their login row; end those whose login is already gone.
-		_, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, userID, keepSessionID)
-		return err
+		return endOtherSessionsTx(tx, o.s.postgres, time.Now().UTC(), logoutOtherSessions, userID, keepSessionID)
 	})
+}
+
+// endOtherSessionsTx ends every sign-in of userID except keep, also those whose browser session
+// is already gone, and gives their earlier logouts event's reason.
+func endOtherSessionsTx(tx *sql.Tx, pipeline bool, now time.Time, event logoutEvent, userID, keep string) error {
+	if _, err := revokeSessionsPipelineTx(tx, pipeline, now, event, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keep); err != nil {
+		return err
+	}
+	if err := settleLogoutReasonTx(tx, now, event, `user_id=? AND session_id<>?`, userID, keep); err != nil {
+		return err
+	}
+	// Forward sessions outlive their login row; end those whose login is already gone.
+	_, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, userID, keep)
+	return err
+}
+
+// dropOtherLogoutReasonsTx takes the reason from the logouts of a user's logins other than
+// keep, also those whose session is already gone.
+func dropOtherLogoutReasonsTx(tx *sql.Tx, userID, keep string) error {
+	return dropLogoutReasonTx(tx, time.Now().UTC(), `user_id=? AND session_id<>?`, userID, keep)
 }
 
 // RevokeUserClientAccess revokes one app's tokens and pending codes for a user while
@@ -128,7 +143,7 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		return endUserClientTx(tx, userID, clientID, time.Now().UTC())
+		return endUserClientTx(tx, userID, clientID, logoutAppRevoked, time.Now().UTC())
 	})
 }
 
@@ -136,8 +151,11 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 // logout of each login the app saw and drops those sid mappings (a later sign-in gets a
 // new sid), revokes the app's tokens, ends its workstation sessions, withdraws approved
 // device codes and deletes pending codes. Browser sessions and other apps stay.
-func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
-	if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
+func endUserClientTx(tx *sql.Tx, userID, clientID string, event logoutEvent, now time.Time) error {
+	if err := enqueueLogoutTx(tx, now, event, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
+		return err
+	}
+	if err := settleLogoutReasonTx(tx, now, event, `user_id=? AND client_id=?`, userID, clientID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE user_id=? AND client_id=?`, userID, clientID); err != nil {
@@ -146,7 +164,7 @@ func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, userID, clientID); err != nil {
 		return err
 	}
-	if _, err := revokeSessionsTx(tx, now, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
+	if _, err := revokeSessionsTx(tx, now, event, noKeptLinks, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
 		return err
 	}
 	if err := denyApprovedDeviceCodesTx(tx, userID, clientID); err != nil {
@@ -158,18 +176,33 @@ func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
 
 // revokeSessionsTx ends every session matching sessionWhere: it queues back-channel
 // logout for the clients that saw those logins, invalidates everything the sessions
-// minted, then deletes the rows. It reports how many sessions were removed.
-func revokeSessionsTx(tx *sql.Tx, now time.Time, sessionWhere string, args ...any) (int64, error) {
-	return revokeSessionsPipelineTx(tx, false, now, sessionWhere, args...)
+// minted, then deletes the rows. event says why; one that means "everywhere" also sends the
+// markers (endEverywhereTx). kept says whose logins without a browser session end too.
+// It reports how many sessions were removed.
+func revokeSessionsTx(tx *sql.Tx, now time.Time, event logoutEvent, kept keptLinks, sessionWhere string, args ...any) (int64, error) {
+	return revokeSessionsPipelineTx(tx, false, now, event, kept, sessionWhere, args...)
 }
 
 // revokeSessionsPipelineTx is revokeSessionsTx; with pipeline (Postgres only) the grant
 // statements go as one script, one round trip under the writer lock.
-func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, sessionWhere string, args ...any) (int64, error) {
-	if err := enqueueLogoutTx(tx, now, `cs.session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, args...); err != nil {
+func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, event logoutEvent, kept keptLinks, sessionWhere string, args ...any) (int64, error) {
+	theirs := `session_id IN (SELECT id FROM sessions WHERE ` + sessionWhere + `)`
+	if err := enqueueLogoutFromTx(tx, now, event, "oidc_client_sessions", `cs.`+theirs, args...); err != nil {
 		return 0, err
 	}
-	if err := revokeSessionGrantsPipelineTx(tx, pipeline, `session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, now, args...); err != nil {
+	if kept.userID != "" {
+		if err := endKeptLinksTx(tx, now, event, `cs.user_id=?`, kept.userID); err != nil {
+			return 0, err
+		}
+		if err := endEverywhereTx(tx, now, event, kept.userID); err != nil {
+			return 0, err
+		}
+	}
+	statements := sessionGrantStatements(theirs, now, args)
+	if event.reason() != LogoutOrgNotActive { // an app may have kept these logins for the organisation's sake
+		statements = append(statements, sqlStatement{settleLogoutReasonSQL(event, theirs), append([]any{now, now, now}, args...)})
+	}
+	if err := execStatements(tx, pipeline, statements); err != nil {
 		return 0, err
 	}
 	res, err := tx.Exec(`DELETE FROM sessions WHERE `+sessionWhere, args...)
@@ -187,10 +220,16 @@ func revokeSessionGrantsTx(tx *sql.Tx, where string, now time.Time, args ...any)
 }
 
 func revokeSessionGrantsPipelineTx(tx *sql.Tx, pipeline bool, where string, now time.Time, args ...any) error {
-	statements := []struct {
-		sql  string
-		args []any
-	}{
+	return execStatements(tx, pipeline, sessionGrantStatements(where, now, args))
+}
+
+type sqlStatement struct {
+	sql  string
+	args []any
+}
+
+func sessionGrantStatements(where string, now time.Time, args []any) []sqlStatement {
+	return []sqlStatement{
 		{`UPDATE issued_tokens SET revoked_at=? WHERE revoked_at IS NULL AND ` + where, append([]any{now}, args...)},
 		{`DELETE FROM authorization_codes WHERE ` + where, args},
 		{`UPDATE step_up_tokens SET used_at=? WHERE used_at IS NULL AND ` + where, append([]any{now}, args...)},
@@ -199,6 +238,9 @@ func revokeSessionGrantsPipelineTx(tx *sql.Tx, pipeline bool, where string, now 
 		{`DELETE FROM forward_codes WHERE ` + where, args},
 		{`DELETE FROM forward_sessions WHERE ` + where, args},
 	}
+}
+
+func execStatements(tx *sql.Tx, pipeline bool, statements []sqlStatement) error {
 	script, bound := make([]string, len(statements)), make([][]any, len(statements))
 	for i, st := range statements {
 		script[i], bound[i] = st.sql, st.args

@@ -160,8 +160,8 @@ func TestRoleChangesRevokeGrantsAndBlockStaleCodes(t *testing.T) {
 		t.Fatalf("stale code exchanged after a role change: %v", err)
 	}
 	app, _ := s.GetAppRecord(billing.ID)
-	if app.RoleRevision != 3 {
-		t.Fatalf("role revision = %d, want 3 (first role, map, unmap)", app.RoleRevision)
+	if app.RoleRevision != 2 {
+		t.Fatalf("role revision = %d, want 2 (map, unmap; the first role changes nobody's)", app.RoleRevision)
 	}
 	_ = hr
 
@@ -508,6 +508,9 @@ func TestClaimRefreshesLegacyQueuedAppRoles(t *testing.T) {
 			}
 			delete(before, "roles")
 			delete(after, "roles")
+			if kind == "user.mfa_reset" { // a reset that finds the account inactive says why
+				before["ky_reason"] = json.RawMessage(`"` + UpdateAccessEnded + `"`)
+			}
 			b, _ := json.Marshal(before)
 			a, _ := json.Marshal(after)
 			if string(a) != string(b) {

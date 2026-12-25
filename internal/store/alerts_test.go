@@ -675,6 +675,12 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	s.SetIPHasher(sharedHasher)
 	// Today's store code reads users.mailbox_address (version 12) and writes admin_since
 	// (version 23); the upgrade keeps them.
+	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN email_named TEXT NOT NULL DEFAULT ''`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN mailbox_address TEXT`); err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +700,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	}
 	// And the recovery delivery tables (versions 37 and 39) and refused_at (version 41).
 	for _, q := range []string{
-		`CREATE TABLE recovery_sends (channel TEXT, at BIGINT, outcome TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE recovery_sends (channel TEXT, at BIGINT, outcome TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE recovery_outbox (notice BOOLEAN, expires_at BIGINT, queued_at BIGINT NOT NULL DEFAULT 0)`,
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at ` + colType,
 	} {
@@ -702,6 +708,8 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// And why a logout was queued (version 62).
+	takeBack := lendLogoutReason(t, s)
 	admin := alertAdmin(t, s, "root")
 	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 1, LoginFailureWindowSeconds: 600, Recipients: []string{admin.ID}}, nil); err != nil {
 		t.Fatal(err)
@@ -728,6 +736,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 		t.Fatalf("%d live alerts before the upgrade, want the outage, the login and the mail relay alert", n)
 	}
 	mailed := countRows(t, s, mail)
+	takeBack()
 	// The real recovery and delivery_status migrations create these themselves.
 	if _, err := s.db.Exec(`DROP TABLE recovery_sends; DROP TABLE recovery_outbox; ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {
 		t.Fatal(err)

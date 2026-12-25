@@ -427,7 +427,7 @@ func TestAppWebhookGlobalAdminRequiresExplicitRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(`"roles":[]`, false)
-	if err := s.ResyncSystem(sys.ID, nil); err != nil {
+	if _, err := s.ResyncSystem(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	check(`"roles":[]`, false)
@@ -496,8 +496,9 @@ func TestLegacyQueuedWebhookRoles(t *testing.T) {
 					t.Fatal(err)
 				}
 				drain(t, e)
+				var first receipt
 				select {
-				case <-received:
+				case first = <-received:
 				default:
 					t.Fatal("initial profile was not delivered")
 				}
@@ -515,7 +516,7 @@ func TestLegacyQueuedWebhookRoles(t *testing.T) {
 					if err := json.Unmarshal(got.body, &profile); err != nil {
 						t.Fatal(err)
 					}
-					if got.id != eventID || profile.Meta == nil || profile.Meta.Version != `W/"13"` || !profile.Active || profile.ID != admin.ID || profile.UserName != admin.Username {
+					if got.id != eventID || profile.Meta == nil || webhookVersionOf(t, got.body) <= webhookVersionOf(t, first.body) || !profile.Active || profile.ID != admin.ID || profile.UserName != admin.Username {
 						t.Fatalf("event identity/revision/profile changed: %s %+v", got.body, got)
 					}
 					if assigned {
@@ -567,5 +568,40 @@ func TestReconcileTickEndsAnOlderReplicasChangeOfRights(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatal("the tick left a session opened before the change")
+	}
+}
+
+// The tick tells the apps that an org's deletion date has passed, on a hosted install.
+func TestReconcileTickEndsDueExports(t *testing.T) {
+	e, s, _, cleanup := setupTestSyncEngine(t)
+	defer cleanup()
+	org, err := store.CreateOrgForTest(s, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.OpenRawForTest(syncTestDBs[s])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	revision := func() (n int64) {
+		t.Helper()
+		if err := raw.QueryRow(`SELECT revision FROM orgs WHERE id=?`, org.String()).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if _, err := raw.Exec(`UPDATE orgs SET status='deletion_scheduled',delete_after=1000000000 WHERE id=?`, org.String()); err != nil {
+		t.Fatal(err)
+	}
+	before := revision()
+	e.reconcileTick(context.Background())
+	if revision() != before {
+		t.Fatal("a self-hosted install wrote an org")
+	}
+	e.SetMultiTenant(true)
+	e.reconcileTick(context.Background())
+	if revision() <= before {
+		t.Fatal("the date passed and no app hears of it")
 	}
 }

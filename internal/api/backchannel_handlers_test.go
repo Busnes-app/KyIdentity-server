@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 func TestAdminRegistersBackchannelLogoutURI(t *testing.T) {
@@ -128,9 +130,10 @@ func TestInventoryShowsLogoutDeliveriesAndAdminCanRetry(t *testing.T) {
 	}
 }
 
-// Replacing a factor is the path that exists to cut a stolen session, so the apps that
-// saw the sibling sessions must be told like any other revocation.
-func TestReplacingAFactorQueuesLogoutForSiblingSessions(t *testing.T) {
+// Setting up a first authenticator app ends nothing. Replacing one is the path that exists to
+// cut a stolen session, so the apps that saw the sibling sessions are told, as after a new
+// password: signing in again is enough, and a phone keeps its data.
+func TestOnlyReplacingAnAuthenticatorAppEndsSiblingSessions(t *testing.T) {
 	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
@@ -145,19 +148,43 @@ func TestReplacingAFactorQueuesLogoutForSiblingSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	grant := f.grant(t, "POST /api/user/mfa/totp/enable")
-	secret, _, err := f.srv.mfaEngine.GenerateTOTPSecret(f.user.Username, "test")
-	if err != nil {
-		t.Fatal(err)
+	const enable = "POST /api/user/mfa/totp/enable"
+	setUp := func(grant string) string {
+		t.Helper()
+		secret, _, err := f.srv.mfaEngine.GenerateTOTPSecret(f.user.Username, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := f.post(t, "/api/user/mfa/totp/enable", map[string]string{"secret": secret, "code": testTOTPCode(t, secret)}, grant); r.Code != http.StatusOK {
+			t.Fatalf("enable: %d %s", r.Code, r.Body.String())
+		}
+		return secret
 	}
-	if r := f.post(t, "/api/user/mfa/totp/enable", map[string]string{"secret": secret, "code": testTOTPCode(t, secret)}, grant); r.Code != http.StatusOK {
-		t.Fatalf("enable: %d %s", r.Code, r.Body.String())
-	}
+	secret := setUp(f.grant(t, enable))
 	rows, err := f.store.DefaultOrg().ListLogoutDeliveries(f.user.ID, 10)
-	if err != nil || len(rows) != 1 || rows[0].ClientID != "kynotes" || rows[0].Status != "queued" {
-		t.Fatalf("deliveries after factor replacement = %+v %v", rows, err)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("deliveries after a first authenticator app = %+v %v", rows, err)
 	}
-	if left, _ := f.store.DefaultOrg().ListUserSessions(f.user.ID, time.Hour); len(left) != 1 {
-		t.Fatalf("sibling session survived: %d", len(left))
+	if left, _ := f.store.DefaultOrg().ListUserSessions(f.user.ID, time.Hour); len(left) != 2 {
+		t.Fatalf("%d sessions after a first authenticator app", len(left))
+	}
+
+	setUp(f.grantWith(t, enable, map[string]string{"method": "totp", "code": testTOTPCode(t, secret)}))
+	rows, err = f.store.DefaultOrg().ListLogoutDeliveries(f.user.ID, 10)
+	if err != nil || len(rows) != 1 || rows[0].ClientID != "kynotes" || rows[0].Status != "queued" || rows[0].Reason != store.LogoutSignInAgain {
+		t.Fatalf("deliveries after a replacement = %+v %v", rows, err)
+	}
+	if left, _ := f.store.DefaultOrg().ListUserSessions(f.user.ID, time.Hour); len(left) != 1 || left[0].ID != sessionIDFor(t, f.store, f.cookie.Value) {
+		t.Fatalf("sessions after a replacement: %+v", left)
+	}
+}
+
+// A logout that waits for its app says so in a field of its own: an older page refuses a
+// status it does not know.
+func TestLogoutViewSaysWhatWaitsForItsApp(t *testing.T) {
+	t.Parallel()
+	views := logoutViews([]store.LogoutDelivery{{Status: "queued", Waiting: true}, {Status: "queued"}}, true)
+	if !views[0].Waiting || views[0].Status != "queued" || views[1].Waiting {
+		t.Fatalf("views = %+v", views)
 	}
 }

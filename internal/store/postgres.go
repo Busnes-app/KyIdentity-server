@@ -513,20 +513,22 @@ func newTestPostgresFast(rawURL, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.inTx(func(tx *sql.Tx) error {
-		if err := createPostgresSchemaTx(tx); err != nil {
-			return err
-		}
-		// Test-only fixture shortcut: parallel NewTest schemas share one PostgreSQL database,
-		// where CREATE INDEX CONCURRENTLY waits on unrelated schemas' open transactions.
-		// Production fresh installs, imports, and upgrades all build these online via
-		// ensurePostgresOnlineIndexes (and migration tests call New, not NewTest).
-		for _, idx := range pgOnlineIndexes {
-			if _, err := tx.Exec(strings.Replace(idx.createSQL, "CONCURRENTLY ", "", 1)); err != nil {
-				return fmt.Errorf("creating test index %s: %w", idx.name, err)
+	if err := s.retrySchemaChange(func() error {
+		return s.inTx(func(tx *sql.Tx) error {
+			if err := createPostgresSchemaTx(tx); err != nil {
+				return err
 			}
-		}
-		return nil
+			// Test-only fixture shortcut: parallel NewTest schemas share one PostgreSQL database,
+			// where CREATE INDEX CONCURRENTLY waits on unrelated schemas' open transactions.
+			// Production fresh installs, imports, and upgrades all build these online via
+			// ensurePostgresOnlineIndexes (and migration tests call New, not NewTest).
+			for _, idx := range pgOnlineIndexes {
+				if _, err := tx.Exec(strings.Replace(idx.createSQL, "CONCURRENTLY ", "", 1)); err != nil {
+					return fmt.Errorf("creating test index %s: %w", idx.name, err)
+				}
+			}
+			return nil
+		})
 	}); err != nil {
 		_ = s.db.Close()
 		return nil, fmt.Errorf("schema creation failed on %s: %w", pgdialect.Describe(rawURL), err)

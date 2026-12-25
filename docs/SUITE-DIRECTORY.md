@@ -124,6 +124,8 @@ limit and `no-store`. No parameters. Design and threat model:
 - Every group that was ever a suite group is listed, deleted ones included (a tombstone).
   `active` when the group is on and on for the caller (Drive, Calendar and Messages default
   on; KyPost's distribution list defaults off); otherwise `archived` with no members.
+  KyDrive has no group folders on a multi-tenant install yet: its groups are `archived` there,
+  whatever is stored.
 - `members`: subjects of live members who are active everyday accounts (`role = 'user'`)
   with access to the caller (`effective_app_access`). Dedicated administrators never.
   Sorted. The list carries no role: apps grant the ordinary member role only.
@@ -232,7 +234,7 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
 - **Holder.** The active account holder of an active customer org, signed in to
   KyIdentity: `GET /api/user/org-domains`; `POST /api/user/org-domains` `{"domain"}`
   (step-up for that exact operation); `POST /api/user/org-domains/{id}/verify` (one live
-  check, at most one per 10 s per domain and 60 an hour per org);
+  check, at most one per 10 s per domain of the org and 60 an hour per org);
   `DELETE /api/user/org-domains/{id}` (step-up). Anyone else, and every call while the
   switch is off or on a single-tenant install, gets `404`. A domain that cannot be added
   gets one answer, `409 domain_unavailable`, whatever the rule; the plan cap and add limits
@@ -329,9 +331,9 @@ always comes from KyIdentity's data, never from the calling app:
 - `/api/suite/groups` requires `org_id`, or `since`/`cursor` for every organisation (above).
 - Tokens and UserInfo carry `org_id`, and so does the body of every signed suite webhook,
   inside the `ky-primitives/syncauth` signature.
-- While an organisation is `deletion_scheduled`, the people allowed to export sign in with
-  tokens and UserInfo that carry `"export_only": true` (scope `openid email profile`, no
-  refresh token). Admit only your export routes for such a sign-in, and refuse everything
+- While an organisation's entry in `/api/suite/orgs` has `"export": true`, its members sign
+  in with tokens and UserInfo that carry `"export_only": true` (scope `openid email profile`,
+  no refresh token). Admit only your export routes for such a sign-in, and refuse everything
   else. A token without the claim from an organisation that is not `active` is never issued.
 
 ### KyPost org sender-block grant
@@ -425,6 +427,35 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   by a change may take it back. An account that was never activated leaves nothing behind.
 - Absent means the member has none yet. A change arrives as `user.updated` with the new value.
   It is never cleared while the account exists.
+- **It stays while Mail has the member.** KyPost can't move a mailbox to another address yet:
+  after a change the member gets no mail and can't open Mail. So once KyPost's connector has a
+  record of the member, also a disabled one or one who lost the app, and also after that connector
+  was deleted or changed to another type (kept until the account is deleted), KyIdentity answers a change
+  with `409 mail_address_in_use`. Setting the first address and correcting one before that
+  works. The runbook says how to settle a change from before schema version 66.
+- KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
+  its connector has a record of the account, a new email is refused with `mail_address_in_use`
+  until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
+  KyPost hosts the mailbox or reads one at another provider. An inbound SCIM change gets
+  `409` until an administrator has made it. A change that also disables the account disables it and
+  keeps the present email, so the person can use Mail again if the account comes back; the answer
+  shows the account as stored, and the audit entry says `emailKept`. The same holds for an
+  upstream that disables an account and sends a new email or `userName` that is refused, because
+  another account has it or an administrator's is managed here: the refused value stays as it was
+  (`emailKept`, `usernameKept`, `displayNameKept`). An upstream may repeat that,
+  and its update that enables the account again is treated the same way. The next one that only
+  changes the email gets the `409`.
+  Whenever another email was named and the present one stays, for whatever reason the change was
+  refused (another account has the email, the account is an administrator's, or something else in
+  the same request can't be applied), and whether or not KyPost has the account, it
+  is `emailUnsettled`: `email_verified` turns false, mailed links end, and nothing is mailed
+  (alerts and notices wait) until the upstream names the present email again or an administrator confirms one
+  (`409 email_unsettled`, audited `emailSettled`). An upstream that goes on sending the email
+  the administrator decided against still gets the `409`, but only another email unsettles the
+  account again.
+  An administrator's confirmation changes an email that an upstream owns only if KyPost has the
+  account or the email is unsettled (else `source_owned`), and the audit entry mentions it only then.
+  The sign-in email of a hosted member is not their mailbox and stays free.
 - Never in single-tenant webhooks, generic SCIM or Active Directory bodies, tokens, UserInfo
   or `/api/suite/people`.
 
@@ -454,7 +485,9 @@ The organisations the calling app serves. Same authentication, rate limit and `n
 
 - Listed: every organisation that has (or had) the calling app enabled, with `enabled`
   `false` once its plan turns the app off, and every deleted organisation (a tombstone, never
-  reused). Others are absent.
+  reused). Others are absent. `enabled` is also `false` while an organisation waits for its
+  deletion without being open for exports (`export` below); its app settings are kept, and a
+  resume brings them back.
 - `revision` rises across the whole install with each change to an organisation or its
   apps, so a poll asks only for what changed: `since=<revision>` lists what changed after it.
 - Ordered by `revision`, then `id`. `limit` 1 to 500, default 100. A full page carries
@@ -499,15 +532,20 @@ old replica can return the new revision with the old response shape.
 KyPost entries additionally carry `external_send` (`none`, `ramp`, or `plan`) and,
 when paid, `external_send_since` (the Unix second of the first completed payment).
 These are top-level authority, never values from editable `quotas`, token claims or
-client input. Other apps receive neither field. An unpaid or unknown hosted org is
-`none`, regardless of its plan or a card on file. Self-hosted installations have no
-org feed and retain their existing sending behavior.
+client input. KyDrive entries carry the same two fields, but KyDrive uses only the date:
+it opens public links once its own waiting time after `external_send_since` has passed, and
+without that date it offers none. `external_send` describes outside mail, so neither `ramp`
+nor `plan` says that an organisation may make public links. KyDrive gets none of the mail
+limits below. For both apps `external_send` is on every entry, `none` and deleted
+organisations included; only `external_send_since` is left out. Other apps receive neither field. An unpaid or unknown hosted org is `none`,
+regardless of its plan or a card on file. Self-hosted installations have no org feed and
+retain their existing sending behavior.
 
 Billing reports `first_payment_completed_at` on the existing private, authenticated
 `POST /platform/v1/orgs` or `PATCH /platform/v1/orgs/{id}` (`orgs:write`). It must verify
 Paddle's completed transaction; an active subscription or `transaction.paid` is not
-sufficient. Identity accepts a positive Unix second no later than now, persists the
-first value only, and commits the audit and globally ordered revision with it.
+sufficient. Identity accepts a positive Unix second at most 60 seconds ahead of its own
+clock, which it keeps as its own time now, persists the first value only, and commits the audit and globally ordered revision with it.
 Omitted or null values preserve it; subsequent payments never change it. The optional
 create field is omitted from the create hash when absent, preserving old retries.
 The platform org read returns the stored timestamp when present.
@@ -538,6 +576,35 @@ serving Identity replica before a fresh KyPost snapshot and before billing sends
 new field; an old replica can otherwise return a new revision with the old shape or
 refuse the new write field. Existing paid orgs stay locked until billing supplies
 verified payment evidence. No live backfill or rollout is performed by this migration.
+Schema version 68 replays every organisation KyDrive is told about once more, deleted ones
+excepted, so that KyDrive reads its two fields; other apps may see that new `revision` with
+unchanged content.
+
+`export` is `true` while the organisation is not active but its members may sign in to
+export: its plan is paused for an open payment, or its deletion is scheduled and the date
+has not come. It is absent otherwise, and always for an organisation blocked for abuse,
+whether the block or the deletion came first, and for one restored from a backup until
+billing has confirmed it. Decide by `export`, never by `status`
+alone: only a JSON `true` opens the export. An app that doesn't know the field stays closed
+for a paused plan. An organisation in `deletion_scheduled` without `export` also has
+`enabled` `false`, so an app that goes by the status closes too. Treat that as a pause:
+erase and revoke nothing for it.
+
+With `export` before a deletion the entry also has `delete_after` (Unix seconds): until then
+members can sign in to export, and then everything is deleted. Show it on the export page. A
+paused plan has no such date, and the entry then lacks the field.
+
+A pause, a block or a scheduled deletion turns no app off for a person: the directory
+updates stay `active: true`, and only the organisation's entry tells of it. An `active: false`
+update has another cause: the app was turned off, or the person's account or access ended.
+
+Every change of `export` comes with a new `revision`, whatever the cause: a payment
+suspension, a resume, a scheduled deletion, a block for abuse, and also the deletion date
+itself, within about a minute of it. From the date on KyIdentity issues no export sign-in,
+whether or not an app has heard yet. Schema version 68 gives every organisation that is
+suspended or waiting for its deletion one new `revision`, so that apps read it again with the
+field, and every other one that KyDrive is told about (External mail after first payment). An older KyIdentity replica would answer that revision without the field, so stop all
+old servers before the first new one starts.
 
 `status` is `active`, `suspended`, `deletion_scheduled` or `deleted`. Apps poll about every
 60 s. Remember the highest `revision` seen once a pass ends without `next`, and start the
@@ -821,7 +888,8 @@ Downstream contract, for every app run as a shared multi-tenant install: refuse 
 without `org_id`; key every row by `org_id`; bind a local account to `(sub, org_id)` and
 refuse a known `sub` arriving with another `org_id`; take the org only from a verified token,
 a signed webhook or a suite answer, never a URL, form or header; stop serving an
-organisation whose status is not `active`, and drop its data only at `deleted`; enforce
+organisation whose status is not `active`, except your export routes to an `export_only`
+sign-in while `export` is `true`, and drop its data only at `deleted`; enforce
 your own quotas from this list. Client: `ky-primitives/suitedir` `Orgs`.
 
 ### Conditional incremental polls

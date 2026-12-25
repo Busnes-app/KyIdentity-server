@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,6 +257,7 @@ func TestCalendarAdminAdmission(t *testing.T) {
 		{"group", "multi", "default", true},
 		{"no-access", "multi", "default", true},
 		{"export", "multi", "default", true},
+		{"export-scheduled", "multi", "default", true},
 		{"other-role", "multi", "default", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,7 +305,7 @@ func TestCalendarAdminAdmission(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.name == "export" {
+			if strings.HasPrefix(tc.name, "export") {
 				sid := sessionIDFor(t, db, p.f.cookie.Value)
 				raw, err := store.OpenRawForTest(p.f.srv.cfg.DBPath)
 				if err != nil {
@@ -313,6 +315,24 @@ func TestCalendarAdminAdmission(t *testing.T) {
 				if _, err := raw.Exec("UPDATE sessions SET export_only=TRUE WHERE id=$1", sid); err != nil {
 					t.Fatal(err)
 				}
+				if tc.name == "export" {
+					// Paid again, the session is an ordinary one.
+					assertKeyringEligible(t, p, true)
+					if _, err := raw.Exec("UPDATE orgs SET status='suspended',status_reason='payment' WHERE id=$1", org.String()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.name == "export-scheduled" {
+					if err := store.SetAccountHolderForTest(db, org, u.ID); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := raw.Exec("UPDATE orgs SET status='deletion_scheduled',delete_after=4102444800 WHERE id=$1", org.String()); err != nil {
+						t.Fatal(err)
+					}
+					if export, err := db.SessionExportOnly(sid); err != nil || !export {
+						t.Fatalf("export fixture: %v, %v", export, err)
+					}
+				}
 			}
 			assertKeyringEligible(t, p, false)
 			if w := p.do("GET", keyringPath, nil); w.Code != http.StatusForbidden {
@@ -321,6 +341,9 @@ func TestCalendarAdminAdmission(t *testing.T) {
 			target, _ := calendarAdminAuthorize(t, p, "kycalendar")
 			if target.Path == "/keyring-handoff" {
 				t.Fatal("ineligible admin reached handoff")
+			}
+			if strings.HasPrefix(tc.name, "export") && target.Query().Get("error") != "access_denied" {
+				t.Fatalf("export-only admin was not refused: %s", target.Path)
 			}
 		})
 	}

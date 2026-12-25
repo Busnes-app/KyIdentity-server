@@ -34,7 +34,8 @@ func TestPairingPINWithinBudgetStillMatches(t *testing.T) {
 	}
 }
 
-func TestPairingPINLockoutBurnsEveryLiveToken(t *testing.T) {
+// The budget ends the PINs of the codes that were live for it, never their QR code.
+func TestPairingPINLockoutEndsOnlyThePINs(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -43,7 +44,10 @@ func TestPairingPINLockoutBurnsEveryLiveToken(t *testing.T) {
 	livePairingTokens(t, s, u.ID, "first", "second")
 	livePairingTokens(t, s, other.ID, "others")
 
-	for range PairingPINBudget {
+	for miss := range PairingPINBudget {
+		if miss == PairingPINBudget-1 {
+			livePairingTokens(t, s, u.ID, "later")
+		}
 		if _, err := s.MatchDevicePairingPIN(u.ID, "wrong", "", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -52,9 +56,12 @@ func TestPairingPINLockoutBurnsEveryLiveToken(t *testing.T) {
 		if got, _ := s.MatchDevicePairingPIN(u.ID, pin, "", ""); got != nil {
 			t.Errorf("PIN %q still redeemable after %d misses", pin, PairingPINBudget)
 		}
-		if got, _ := s.GetValidDevicePairingToken("tok-" + u.ID + pin); got != nil {
-			t.Errorf("QR token %q still live after PIN lockout", pin)
+		if got, err := s.GetValidDevicePairingToken("tok-" + u.ID + pin); err != nil || got == nil {
+			t.Errorf("wrong PINs ended QR code %q: %v", pin, err)
 		}
+	}
+	if got, _ := s.MatchDevicePairingPIN(u.ID, "later", "", ""); got == nil {
+		t.Error("a later code paid for misses before it")
 	}
 	if got, _ := s.MatchDevicePairingPIN(other.ID, "others", "", ""); got == nil {
 		t.Error("another user's pairing token was burned")

@@ -10,17 +10,14 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 )
 
-// A restore clears recovery state: a reset ticket and a queued recovery message from
-// the capsule are gone, and the ticket stays refused once the held org resumes.
-func TestRestoreClearsRecoveryState(t *testing.T) {
-	t.Parallel()
-	s, cleanup := setupTestStore(t)
-	defer cleanup()
+// guidedHolder is an organisation whose account holder finished guided onboarding: the one
+// kind of account that can recover its own sign-in.
+func guidedHolder(t *testing.T, s *Store, now time.Time) *PlatformOrg {
+	t.Helper()
 	platformTestTokenRow(t, s)
 	if _, _, err := s.SetSuiteEmailDomains([]string{"restore.test"}, &AuditEvent{Action: "test", Outcome: "success"}); err != nil {
 		t.Fatal(err)
 	}
-	now := rowTime()
 	org, err := lifecycle(s, "create", func(tx *sql.Tx, at time.Time) (*PlatformOrg, error) {
 		_, o, err := s.Platform().CreateGuidedOrg(tx, at, testCaller, NewGuidedOrg{
 			NewOrg: NewOrg{
@@ -58,6 +55,18 @@ func TestRestoreClearsRecoveryState(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return org
+}
+
+// A restore clears recovery state: a reset ticket and a queued recovery message from
+// the capsule are gone, and the ticket stays refused once the held org resumes.
+func TestRestoreClearsRecoveryState(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	now := rowTime()
+	org := guidedHolder(t, s, now)
+	user := org.AccountHolderUserID
 	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +103,7 @@ func TestRestoreClearsRecoveryState(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM orgs WHERE id=? AND status='suspended'`, org.ID); n != 1 {
 		t.Fatal("the restore did not hold the org")
 	}
-	mustExec(t, s, `UPDATE orgs SET status='active',status_reason='' WHERE id=?`, org.ID)
+	mustExec(t, s, `UPDATE orgs SET status='active',status_reason='',restore_hold='' WHERE id=?`, org.ID)
 	if got := ticketUser(); got != "" {
 		t.Fatalf("a ticket issued before the restore is live for %q after the org resumed", got)
 	}

@@ -13,6 +13,81 @@ import (
 // Postgres advisory lock), so two never take the same value.
 const nextOrgRevisionSQL = `(SELECT COALESCE(MAX(revision),0)+1 FROM orgs)`
 
+// Schema version 68: orgs.export_ended_for is the delete_after whose passing the apps were
+// told about (EndDueExports). Every org that isn't active takes a new revision, so that apps
+// which saw it before the feed carried export read it again, and so does every org KyDrive is
+// told about, whose entries now carry the first payment (external_send).
+//
+// orgs.restore_hold is the restore whose data nobody has confirmed yet (restore_orgs.go).
+func migrateOrgExportFeed(tx *sql.Tx) error {
+	for _, c := range [][2]string{{"export_ended_for", `BIGINT`}, {"restore_hold", `TEXT NOT NULL DEFAULT '' ` + restoreHoldCheck}} {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('orgs') WHERE name=?)`, c[0]).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN ` + c[0] + ` ` + c[1]); err != nil {
+				return err
+			}
+		}
+	}
+	if err := holdEarlierRestoreTx(tx); err != nil {
+		return err
+	}
+	return replayOrgExportFeedTx(tx)
+}
+
+func migrateOrgExportFeedPostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS export_ended_for BIGINT,
+ ADD COLUMN IF NOT EXISTS restore_hold TEXT NOT NULL DEFAULT '' CONSTRAINT orgs_restore_hold_check ` + restoreHoldCheck); err != nil {
+		return err
+	}
+	if err := holdEarlierRestoreTx(tx); err != nil {
+		return err
+	}
+	return replayOrgExportFeedTx(tx)
+}
+
+func replayOrgExportFeedTx(tx *sql.Tx) error {
+	_, err := tx.Exec(`WITH replay AS (
+ SELECT o.id, (SELECT COALESCE(MAX(revision),0) FROM orgs) + ROW_NUMBER() OVER (ORDER BY o.revision,o.id) AS revision
+ FROM orgs o WHERE o.status IN ('suspended','deletion_scheduled') OR o.kind<>'default' AND o.status<>'deleted' AND (o.all_apps OR EXISTS (
+  SELECT 1 FROM org_apps oa JOIN app_registry a ON a.id=oa.app_id WHERE oa.org_id=o.id AND a.client_id='kydrive')))
+ UPDATE orgs SET revision=replay.revision FROM replay WHERE orgs.id=replay.id`)
+	return err
+}
+
+// exportEndDueSQL: the org's deletion date has passed and the apps haven't been told.
+const exportEndDueSQL = `status='deletion_scheduled' AND delete_after<=unixepoch() AND export_ended_for IS DISTINCT FROM delete_after`
+
+// EndDueExports gives every org whose deletion date has passed a new revision, once per
+// date. orgExportSQL closes the export by the clock alone, and the apps only read orgs whose
+// revision rose. Safe on every replica at once: each org is checked again in its own write.
+func (p *PlatformStore) EndDueExports() (int, error) {
+	orgs, err := scanStrings(p.s.rdb.Query(`SELECT id FROM orgs WHERE ` + exportEndDueSQL + ` ORDER BY id`))
+	if err != nil {
+		return 0, err
+	}
+	told := 0
+	for _, org := range orgs {
+		if err := p.s.inTx(func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE orgs SET export_ended_for=delete_after,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=? AND `+exportEndDueSQL, time.Now().UTC(), org)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			told += int(n)
+			return err
+		}); err != nil {
+			return told, err
+		}
+	}
+	return told, nil
+}
+
 // suiteOrgVisibleSQL: the orgs a suite app (app_registry row ?) is told about: every org
 // with all apps, every org with an org_apps row for the app, enabled or not, so the app
 // learns it was turned off, and every deleted org, whose org_apps rows went with it, so
@@ -28,18 +103,25 @@ type SuiteOrg struct {
 	Status   string `json:"status"`
 	Revision int64  `json:"revision"`
 	// HomeRegion is where every multi-region app keeps the org (tenancy design, "Home region").
-	HomeRegion string          `json:"home_region"`
-	Enabled    bool            `json:"enabled"`
-	Quotas     json.RawMessage `json:"quotas"`
+	HomeRegion string `json:"home_region"`
+	// Enabled is also false while the org waits for its deletion and is not open for exports;
+	// the org_apps row stays, so a resume brings it back.
+	Enabled bool `json:"enabled"`
+	// Export: the org's members may sign in to export although it is not active.
+	Export bool `json:"export,omitempty"`
+	// DeleteAfter (Unix seconds) is when an export before a deletion ends, for the app to show.
+	DeleteAfter *int64          `json:"delete_after,omitempty"`
+	Quotas      json.RawMessage `json:"quotas"`
 	// Storage is a customer org's pool (Org storage pool); absent for the staff org.
 	Storage *SuiteStorage `json:"storage,omitempty"`
-	// Only KyPost receives these. Billing, never editable Quotas, owns their authority.
-	MemberSendPerHour        int    `json:"memberSendPerHour,omitempty"`
-	MemberRecipientsPerDay   int    `json:"memberRecipientsPerDay,omitempty"`
-	ExternalSend             string `json:"external_send,omitempty"`
-	ExternalSendSince        *int64 `json:"external_send_since,omitempty"`
-	ExternalSendPerHour      int    `json:"externalSendPerHour,omitempty"`
-	ExternalRecipientsPerDay int    `json:"externalRecipientsPerDay,omitempty"`
+	// Only KyPost and KyDrive receive these. Billing, never editable Quotas, owns their authority.
+	ExternalSend      string `json:"external_send,omitempty"`
+	ExternalSendSince *int64 `json:"external_send_since,omitempty"`
+	// Only KyPost receives these, with the same authority.
+	MemberSendPerHour        int `json:"memberSendPerHour,omitempty"`
+	MemberRecipientsPerDay   int `json:"memberRecipientsPerDay,omitempty"`
+	ExternalSendPerHour      int `json:"externalSendPerHour,omitempty"`
+	ExternalRecipientsPerDay int `json:"externalRecipientsPerDay,omitempty"`
 }
 
 // SuiteStorage is the org's pool and when its usage passed it (unix seconds, null while
@@ -71,8 +153,8 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 		return []SuiteOrg{}, err
 	}
 	rows, err := p.s.rdb.Query(`SELECT o.id,o.status,o.revision,o.home_region,
- (o.status<>'deleted' AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),
- o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at
+ (o.status<>'deleted' AND (o.status<>'deletion_scheduled' OR `+orgExportSQL("o")+`) AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),`+orgExportSQL("o")+`,
+ o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at,o.delete_after
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR oa.app_id IS NOT NULL)
  AND (o.revision,o.id)>(?,?) AND (?<>'' OR o.revision>?)
@@ -86,13 +168,18 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 		var o SuiteOrg
 		var quotas, kind, plan string
 		var storage, perSeat, seats int64
-		var over, paid sql.NullInt64
-		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &kind, &storage, &perSeat, &seats, &over, &plan, &paid); err != nil {
+		var over, paid, del sql.NullInt64
+		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &o.Export, &kind, &storage, &perSeat, &seats, &over, &plan, &paid, &del); err != nil {
 			return nil, err
 		}
 		o.Quotas = json.RawMessage(quotas)
-		if clientID == "kypost" {
+		if o.Export && o.Status == "deletion_scheduled" && del.Valid {
+			o.DeleteAfter = &del.Int64
+		}
+		if clientID == "kypost" || clientID == "kydrive" {
 			o.ExternalSend, o.ExternalSendSince = externalSendState(paid, now)
+		}
+		if clientID == "kypost" {
 			o.MemberSendPerHour, o.MemberRecipientsPerDay = 20, 100
 			o.ExternalSendPerHour, o.ExternalRecipientsPerDay = 10, 50
 			if plan == "business" {

@@ -158,7 +158,7 @@ export const App: React.FC = () => {
   // After enrollment and a required password change, which an export-only session may
   // also need before it can get a code.
   if (currentUser.enrollment?.exportOnly) {
-    return exportOnlyPage(currentUser, window.location.pathname, <main className="ky-content">{logoutAlert}<ExportOnly onLogout={handleLogout} /><LegalFooter /></main>);
+    return exportOnlyPage(currentUser, window.location.pathname, <main className="ky-content">{logoutAlert}<ExportOnly enrollment={currentUser.enrollment} onLogout={handleLogout} /><LegalFooter /></main>);
   }
 
   // Workstation sign-in (RFC 8628): approve a code a computer shows.
@@ -184,6 +184,7 @@ export const App: React.FC = () => {
             user={currentUser}
             onNavigateToDevices={() => setActiveTab('settings/account')}
             onNavigateToConnections={currentUser.access?.admin || currentUser.access?.appOwner.length ? () => setActiveTab('admin-app-registry') : undefined}
+            onNavigateToAlerts={() => setActiveTab('admin-alerts')}
           />
         )}
 
@@ -201,7 +202,7 @@ export const App: React.FC = () => {
             {activeTab === 'admin-groups' && <AdminGroups key={groupUser?.id ?? 'all'} user={groupUser} onClearUser={() => setGroupUser(null)} />}
             {activeTab === 'admin-app-registry' && <AdminAppRegistry onManageLaunchers={() => setActiveTab('admin-launchers')} />}
             {activeTab === 'admin-launchers' && <UserDashboard key="manage-launchers" manage user={currentUser} onNavigateToDevices={() => setActiveTab('settings/account')} />}
-            {activeTab === 'admin-systems' && <AdminSystems />}
+            {activeTab === 'admin-systems' && <AdminSystems canSign={currentUser.access?.admin} />}
             {activeTab === 'admin-clients' && <AdminClients />}
             {activeTab === 'admin-audit' && <AdminAudit />}
             {activeTab === 'admin-backup' && <AdminBackup />}
@@ -210,7 +211,7 @@ export const App: React.FC = () => {
             {activeTab === 'admin-suite' && <AdminSuiteSettings />}
             {activeTab === 'admin-scim' && <AdminSCIM />}
             {activeTab === 'admin-requests' && <AdminAccessRequests />}
-            {activeTab === 'admin-alerts' && <AdminAlerts access={currentUser.access} />}
+            {activeTab === 'admin-alerts' && <AdminAlerts access={currentUser.access} onSaved={checkSession} />}
           </React.Fragment>
         )}
         <LicenseFooter version={currentUser.version} className="ky-content-foot" />

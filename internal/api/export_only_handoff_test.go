@@ -133,6 +133,48 @@ func TestExportOnlyKeyringHandoff(t *testing.T) {
 	}
 }
 
+// Paid again in the middle of an export: the same session is an ordinary one, so the next
+// app it opens gets its key and an ordinary token, and it may write keys again.
+func TestExportSessionOpensAppsAfterPaying(t *testing.T) {
+	t.Parallel()
+	p := exportOnlyHandoff(t)
+	id := p.handoff()
+	raw, err := store.OpenRawForTest(p.f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE orgs SET status='active', delete_after=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	device := [2]string{"X-Ky-Keyring-Device", p.capability}
+	for name, handoff := range map[string]string{"one begun before": id, "a new one": p.handoff()} {
+		w := p.do("POST", "/api/user/keyring/handoff/"+handoff+"/complete", map[string]any{}, device)
+		var done struct{ Code string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &done) != nil {
+			t.Fatalf("%s: complete: %d %s", name, w.Code, w.Body.String())
+		}
+		tokens, err := p.f.srv.oauthEngine.ExchangeAuthorizationCode(done.Code, "kypost", "", "https://mail.example/cb", p.verifier)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		claims := idTokenClaims(t, tokens.IDToken)
+		if got, _ := claims["keyring_handoff"].(map[string]any); claims["export_only"] != nil || got == nil || got["delivered"] != true {
+			t.Errorf("%s: claims %v", name, claims)
+		}
+	}
+	if w := p.do("GET", keyringPath, nil, device); w.Code != 200 {
+		t.Errorf("keyring status: %d %s", w.Code, w.Body.String())
+	}
+	// An app that never had a key gets its first one.
+	if _, err := raw.Exec(`DELETE FROM keyring_app_keys`); err != nil {
+		t.Fatal(err)
+	}
+	if w := p.provision(p.handoff(), 1, device); w.Code != 204 {
+		t.Errorf("a first key: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // Test 16(a): a fresh browser in an export-only session unlocks with KYR1 or a PRF passkey
 // and gets its app key, all through the real handler and store: the handoff page reads
 // the wrapper list and the app key's ciphertext, the browser reads the one wrapper it
@@ -284,11 +326,13 @@ func TestExportOnlyAllowListNearMisses(t *testing.T) {
 func TestExportOnlyWithoutAppKeySkipsHandoff(t *testing.T) {
 	t.Parallel()
 	p := exportOnlyHandoff(t)
-	newClient(t, p.f.store, "kycal", []string{"https://cal.example/cb"}, []string{"openid"})
-	q, _ := testHandoffQuery("kycal", "https://cal.example/cb", testHandoffPoint(t))
-	w := p.do("GET", "/oauth/authorize?"+q.Encode(), nil)
-	if loc := w.Header().Get("Location"); w.Code != http.StatusFound || !strings.HasPrefix(loc, "https://cal.example/cb?") || !strings.Contains(loc, "code=") {
-		t.Fatalf("authorize: %d %s", w.Code, loc)
+	for _, client := range []string{"kycal", "kycalendar"} {
+		newClient(t, p.f.store, client, []string{"https://cal.example/cb"}, []string{"openid"})
+		q, _ := testHandoffQuery(client, "https://cal.example/cb", testHandoffPoint(t))
+		w := p.do("GET", "/oauth/authorize?"+q.Encode(), nil)
+		if loc := w.Header().Get("Location"); w.Code != http.StatusFound || !strings.HasPrefix(loc, "https://cal.example/cb?") || !strings.Contains(loc, "code=") {
+			t.Fatalf("authorize %s: %d %s", client, w.Code, loc)
+		}
 	}
 }
 

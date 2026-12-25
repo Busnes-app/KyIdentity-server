@@ -1,6 +1,6 @@
 # Krotri Account sign-in on iPhone and iPad
 
-**Status:** Approved by the owner on 22 Dec 2026, after the first security reviews (section 10). Added on 23 Dec 2026, after the pull request's security review: step 10's revocation record, leaving marker and crash table. The owner's approval of that addition is pending; the pull request records the answer. Nothing built yet. The real-iPhone checks in section 7 come first and can still stop it.
+**Status:** Approved by the owner on 22 Dec 2026, after the first security reviews (section 10). Added on 23 Dec 2026, after the pull request's security review: step 10's revocation record, leaving marker and crash table. The owner approved that addition on 23 Dec 2026 (01:26 UTC). The `proof` in section 4 was added later on 23 Dec 2026, after the review of KyPost-Server #1002. Built so far: the key confirmation in KyPost-Server #1002. The real-iPhone checks in section 7 come first and can still stop it.
 **Request (owner, 22 Dec 2026):** write the iPhone sign-in design; security review, then owner approval, before any code.
 **Builds on:** [Wave 3 Android](2026-12-10-keyring-wave3-native-design.md) ("W3"), [`docs/KEYRING.md`](../../KEYRING.md), [fast mobile re-sign-in](2026-12-11-fast-mobile-signin-design.md). Their wire formats, lifetimes and owner decisions stay unchanged. This spec lists only what differs on iOS.
 
@@ -120,7 +120,7 @@ Same as W3 section 2.3, with these iOS rules.
 
     A journal that cannot be deleted is reported. If the app dies before the journal is written, the server keeps an unused device until it expires after 14 idle days. It holds no keys and does not affect mail (section 4).
 
-    **Remember whose data is here.** Whenever the pairing goes but mail or keys stay (recovery, or the "other verified `401`" case), keep the account identity, copied from the saved pairing and never from an unfinished attempt. If it is missing, treat the next account as different. Today a missing pairing means "no previous account", so a second person signing in could see the first person's cached mail. A different account must finish `AccountTeardown` first.
+    **Remember whose data is here.** Whenever the pairing goes but mail or keys stay (recovery), keep the account identity, copied from the saved pairing and never from an unfinished attempt. If it is missing, treat the next account as different. Today a missing pairing means "no previous account", so a second person signing in could see the first person's cached mail. A different account must finish `AccountTeardown` first.
 
 **Errors.** Cancel returns quietly to the sign-in screen. `code_expired`, `flow_not_found`, an expired attempt or a failed open shows "Sign-in didn't finish. Try again." and starts over with new secrets. There is no fallback to a weaker method.
 
@@ -148,11 +148,16 @@ KyIdentity keeps a trusted browser's key in that browser's IndexedDB. On the sim
   - `kypost-pgp-keyring-v2` JSON: validate with `parsePgpKeyring` against the fingerprint the server reports.
   - An armored v4 private key, when setup in the browser stopped halfway: do not store it. Show "Finish setting up Krotri Mail in your browser".
 - The opened mail keyring and the 32-byte app key go into the existing `EnrollmentVault` as **one record**. The vault holds a single Keychain item, so a second record would overwrite the first; one record also keeps the two keys from ever disagreeing. It seals with X-Wing under a Secure Enclave ML-KEM-768 key, for this device only, passcode required, and Face ID or passcode on each open. A new record kind (3) uses the vault's existing `material` bytes, so the outer format and its atomic replace stay as they are. The material is one JSON object: `v` = 1, `issuer`, `org_id`, `user_id`, `client_id`, `keyring_version`, `key_version`, `app_key` (32 bytes, base64) and `mail_keyring`. Unknown `v`, missing or extra fields, or a wrong key length means unreadable, which shows the locked screen. The clear header carries the fingerprint, a non-zero generation and `envelopeVersion` 6. Kinds 1 and 2 still open unchanged. Every reader of record kinds must learn kind 3: the parser and `acknowledgement` (which drop the generation and return nothing for unknown kinds today), `enrollmentReportFor`, and `DeviceVaultOpener`, which must take out `mail_keyring`. Device enrollment by QR refuses while a kind 3 record exists, because it would overwrite the app key. The App Store does not install older versions over newer ones, so there is no downgrade path.
-- **Every way out already goes through one deletion**, `EnrollmentVault.destroyReportingFailures()`: unpair and account change (`AccountTeardown`), security wipe, failed-unlock reset and turning on Hostile Location Protection. Using the same record means all of them cover the app key. The verified `401` cases below are new and must call it too. Each also clears the unlocked copy in `EnrollmentSession`. A failed deletion is reported, never shown as success.
+- **Every way out already goes through one deletion**, `EnrollmentVault.destroyReportingFailures()`: unpair and account change (`AccountTeardown`), security wipe, failed-unlock reset and turning on Hostile Location Protection. Using the same record means all of them cover the app key. The confirmed `device_revoked` below is new and goes through it too. Each also clears the unlocked copy in `EnrollmentSession`. A failed deletion is reported, never shown as success.
 - **With Hostile Location Protection on,** Mail stores no key and says so, as device enrollment does today.
 - Locking the app erases the unlocked copies of both keys.
 - No key goes into an App Group, a shared Keychain group, iCloud Keychain or a backup.
-- **Losing access** follows W3 section 4: `device_revoked`, sign-out or an account change wipes everything. `session_expired` keeps keys and asks for sign-in. Any other verified `401` deletes the app key, the opened mail keyring and the credential, but keeps unsent work.
+- **Losing access** follows W3 section 4: sign-out, an account change or a confirmed `device_revoked` wipes everything. Confirmed means that two different routes, both asked again, answer it. Everything else deletes nothing: the app hides mail and contacts, stops its requests, and keeps mail, keys, credential and unsent work.
+  - `session_expired`, or a `401` without a code from both routes: asks for a new sign-in.
+  - `403 org_not_active`: says the organization is not active, and asks again later.
+  - Offline, `429`, `5xx` or a reply that is not the server's: changes nothing.
+
+  *Corrected 23 December 2026.* This said that any other verified `401` deletes the app key, the opened keyring and the credential. A `401` without a code cannot be told from an ended session or a fault on the way, and the owner's rule is that an expired session, an outage or a suspended organization never erases. KyPost-Server `docs/CLIENTS-AND-PUSH.md` and the Android app keep everything too.
 - Signed-in devices last 14 days idle and 30 days at most, as on Android.
 
 **Telling the server the phone has the keys.** Today a phone counts as holding the keys only when it confirms an envelope the server delivered through device enrollment. A phone signed in this way never gets one, so it could never confirm. That would do two things, with no warning:
@@ -163,14 +168,42 @@ KyIdentity keeps a trusted browser's key in that browser's IndexedDB. On the sim
 Android uses the same server routes and has the same gap. The new rule:
 
 - The exchange stores a **native sign-in flag** on the device, kept across later updates. SSO fields cannot be used for this, because QR-paired hosted phones carry them too. Only flagged devices follow this rule; all others keep today's.
-- After saving the keys, the app sends `POST /api/pgp/device/enrollment-state` with `encryptionEnrolled: true`, `envelopeVersion: 6`, the keyring's `materialGeneration`, the account's `fingerprint` (not `fingerprintV6`) and `openpgp: ["v4","v6","rfc9980"]`. It sends it again when the keys change, and retries on failure.
+- After saving the keys, the app sends `POST /api/pgp/device/enrollment-state` with `encryptionEnrolled: true`, `envelopeVersion: 6`, the keyring's `materialGeneration`, the account's `fingerprint` (not `fingerprintV6`), `openpgp: ["v4","v6","rfc9980"]` and `proof`. It sends it again when the keys change, and retries on failure.
+- **`proof` is required.** It is an armored detached signature by the account's v6 key over these UTF-8 bytes, with no newline at the end:
+
+  ```text
+  kypost-signin-keys/v1\n<deviceId>\n<materialGeneration>\n<fingerprint, upper case>
+  ```
+
+  `fingerprint` is the same v4 fingerprint as in the request. A missing or wrong proof gets the usual 409 and changes nothing. The app makes the proof while the keyring is open and stores it beside the record, so a repeated report needs no key and no prompt. The contract is KyPost-Server `docs/E2E_PGP.md`, "Phones that signed in natively".
+- **Fixed test vector:** KyPost-Server `testdata/signin-keys-proof.json`. The server and the app both test it, so neither can change the signed bytes alone. The signing key is the public test key `testdata/openpgp-v6/v6-pqc`; the signature is in that file.
+
+  | Field | Value |
+  |---|---|
+  | `deviceId` | `0f8c2b64-5d1e-4a37-9c02-7b6e3f41d8a5` |
+  | `materialGeneration` | `3` |
+  | `fingerprint` | `242C87753F8721FF347FC8903B3F77503BFA1B97` |
 - For a flagged device the server records and confirms in one update, only if the generation and fingerprint are current, the keyring is version 2 and the stored copy is `keyring/1:`. Bootstrap records nothing: recording a delivery clears the confirmation, so every app start would undo it.
 - `PGPV6Ready` skips a flagged device that is expired or has not confirmed (`EncryptionEnrolled` is false, which also covers "I hold no keys"). Otherwise a phone left on the locked screen would hold the account on the older key for up to 30 days. Such a phone still cannot send encrypted mail until it confirms.
 - A flagged device confirmed at an **older** generation still counts. After a key change, new mail uses the older key until that phone is next opened. That is today's rule for every phone.
 
-A false confirmation exposes nothing: that phone alone fails to read new mail. Before Android uses this, check that every released hosted version reads v6.
+A confirmation also opens that phone's encrypted sends (`/api/mail/send-pgp`). Every other phone first needs a delivery from the owner's browser. A phone signed in this way has none, so without `proof` a stolen device credential could open its sends. Before Android uses this, check that every released hosted version reads v6.
 
 **No key on the account yet.** The OpenPGP bridge in Mail for Apple cannot create the v4 and v6 keys. The first version says "Finish setting up Krotri Mail in your browser" with a link that opens in Safari. It never uploads or replaces a key. Creating keys on the iPhone is a separate change (owner decision 1).
+
+**Built differently (Mail for Apple, 23 Dec 2026).** Where this differs from the text above, this is what the app does:
+
+- Cached mail is always deleted before the pairing, not only when the marker could not be written.
+- Unpair and account change share one kind of owed erase.
+- There is no sign-in journal. The new phone's removal record means "started", the unpair marker means "saving", and the old phone's record means "saved". So if the app dies while it saves a **repeat** sign-in, the phone comes back signed out, with cached mail and the key gone and the contacts kept. The table above kept the old key. The coordinator accepted this on 23 December 2026 under the owner's rule that an expired sign-in never erases, because the signature and the keys verified by QR are kept for the same person. The owner has been told. Where the phone cannot tell whose they are, they go. That is not the normal case after an app update: every save names their owner before it starts, also for data from a build that recorded none.
+  - Nothing the person wrote is lost by it. Unsent contact changes and deletes, the signature and the keys verified by QR exist only on the phone; they stay, and only the same person finds the last two again. Another account's sign-in, or a pairing by QR, erases those two first.
+  - Mail has no outbox and saves no drafts on the phone. A message still being written is lost whenever the app dies, with or without a sign-in. If saving fails while the app keeps running, an open message stays open and can be sent after signing in again.
+  - One exception: if the phone could not open its database and is running without it, unsent contact changes in that file are erased with it, as they are by an unpair.
+- Enrollment by QR code is kept apart from a sign-in in the vault: it refuses to write over sign-in keys, and stops when a key is erased meanwhile.
+- A key that is kept is stored again, because the proof names the phone.
+- A network failure while checking a kept key ends the attempt and leaves the old sign-in as it was.
+- The sheet has a window of its own, so the app's window stays free to show the lock screen.
+- The app sends the proof right after signing in.
 
 ## 5. Server changes
 
@@ -180,7 +213,7 @@ A false confirmation exposes nothing: that phone alone fails to read new mail. B
 |---|---|
 | `platform` on start and exchange | Missing means Android. `ios` selects `/auth/ios/callback`. Any other value is refused with 400. The server picks the callback from `platform` before sealing or opening the flow, and never accepts an address from the app. The seal already binds that address, so a flow started for one platform fails on the other with `flow_not_found`. An older server refuses the unknown field with 400 |
 | Device record | Exchange hard-codes `Platform: "android"` and `Transport: "fcm"`. Without a change an iPhone would be listed as Android and get no notifications. Use `ios` and `apns` |
-| Key confirmation | A native sign-in flag, set by the exchange; one-step confirmation for flagged devices; `PGPV6Ready` skips flagged devices that are expired, unconfirmed or without keys (section 4). SQLite and PostgreSQL. Applies to Android too |
+| Key confirmation | A native sign-in flag, set by the exchange; one-step confirmation for flagged iPhones, with `proof`; `PGPV6Ready` skips flagged devices that are expired, unconfirmed or without keys (section 4). SQLite and PostgreSQL. Android phones get the flag too, but confirm only what a browser delivered |
 | `GET /.well-known/apple-app-site-association` | 200, `application/json`, no redirect: `{"webcredentials":{"apps":["TATYN4X57D.org.kysecurity.mail"]}}`. Built from an allow-list of our app IDs, with no `applinks` section. A staging host lists only the staging app ID |
 | `GET /auth/ios/callback` | The Android fallback page: strict CSP, `no-store`, clears the fragment, says to return to the app. Never reads the code |
 | Readiness | A separate Apple switch (`KY_APPLE_APP_IDS`). `nativeAppLinksReady()` guards six places today. Association files and callbacks check their own platform; start and exchange check the platform in the request. Setup-token sign-in (`withNativeSetupAuth`) and the encrypted address book (`contact_book.go`) serve both, so they need **either** platform ready. An iPhone-only server must work, and neither setting may switch the other's sign-in on |
@@ -209,7 +242,7 @@ Add the `webcredentials:mail.krotri.app` entitlement. Staging needs its own app 
 | Two Krotri apps on one phone | The sheet shares the trusted browser, not app keys. Each app receives only its own |
 | Screenshots or the app switcher | The Emergency Kit may be typed into the sheet. **Unverified** whether Mail's privacy cover hides the sheet; test it |
 | A phone is wiped or unpaired while offline | A revocation record stays until the server removes the device, refuses it, or its 30-day limit passes (step 10). An uninstalled app cannot retry; the 14-day idle and 30-day limits, or the website, end it |
-| A phone claims to hold keys it does not | Only that phone fails to read new mail; the user's other devices are unaffected and nobody else gains access |
+| A phone claims to hold keys it does not | Refused without `proof`, which only a holder of the account's v6 key can make (section 4) |
 | Jailbroken or unlocked-and-compromised phone | Not defended, as on Android |
 
 ## 7. Tests

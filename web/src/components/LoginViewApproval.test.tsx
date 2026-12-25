@@ -1,7 +1,7 @@
 import { isValidElement } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
 
 const hooks = await vi.hoisted(async () => (await import('../hookHarness')).hookHarness());
@@ -22,6 +22,7 @@ vi.mock('../opaque', async () => ({
   opaqueLogin: async (_password: string, start: (ke1: string) => Promise<unknown>) => { await start('ke1'); return 'ke3'; },
 }));
 
+import { ForgotPassword } from './ForgotPassword';
 import { LoginView } from './LoginView';
 
 type Element = ReactElement<Record<string, unknown>>;
@@ -39,6 +40,7 @@ function find(node: ReactNode, match: (el: Element) => boolean): Element | undef
 }
 
 let tree: ReactNode;
+let search = '';
 const onLoginSuccess = vi.fn();
 const html = () => renderToStaticMarkup(tree);
 const settle = () => vi.advanceTimersByTimeAsync(0);
@@ -68,7 +70,7 @@ describe('the sign-in page after a phone approval that could not finish', () => 
 
   beforeEach(async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('window', { location: { search: '', href: '/' } });
+    vi.stubGlobal('window', { location: { search, href: '/' } });
     hooks.reset();
     onLoginSuccess.mockReset();
     requests = [{ digits: '42', challengeId: 'c1', mfaToken: 't1' }, { digits: '77', challengeId: 'c2', mfaToken: 't2' }];
@@ -125,5 +127,87 @@ describe('the sign-in page after a phone approval that could not finish', () => 
     expect(html()).toContain('role="alert"');
     expect(html()).not.toContain('no longer counts');
     expect(html()).not.toContain('id="password"');
+  });
+
+  describe('on the way to an app', () => {
+    beforeAll(() => { search = '?return_to=' + encodeURIComponent('/oauth/authorize?client_id=kypost'); });
+    afterAll(() => { search = ''; });
+
+    it.each([
+      [{ paymentPaused: true, accountHolder: true }, 'You can export your data or settle the payment.'],
+      [{ paymentPaused: true }, 'Ask the person who manages your plan about the payment.'],
+      [{ exportUntil: 4102444800 }, `You can export your data until ${new Date(4102444800_000).toLocaleString()}.`],
+    ])('tells an export-only sign-in why before it goes on (%o)', async (why, text) => {
+      finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { exportOnly: true, ...why } } });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(html()).toContain(text);
+      expect(html()).toContain('This sign-in lasts one hour.');
+      expect(window.location.href).toBe('/');
+      (find(tree, el => el.type === 'button' && el.props.children === 'Continue')!.props.onClick as () => void)();
+      expect(window.location.href).toBe('/oauth/authorize?client_id=kypost');
+      expect(onLoginSuccess).not.toHaveBeenCalled();
+    });
+
+    it('goes straight on for an ordinary sign-in', async () => {
+      finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { restricted: false } } });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(window.location.href).toBe('/oauth/authorize?client_id=kypost');
+    });
+  });
+});
+
+describe('the way to a forgotten password', () => {
+  const link = () => find(tree, el => el.type === 'button' && el.props.children === 'Forgot your password?');
+  const open = async (search: string, hosted: boolean, inUse = false, refusal = new ApiError(404, { error: 'not_found' })) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { location: { search, href: '/' }, PublicKeyCredential: class {} });
+    hooks.reset();
+    apiJson.mockReset().mockImplementation(async (path: string, parse: (value: unknown) => unknown) => {
+      if (path === '/api/auth/hosted-passkey/enabled' && hosted) return parse({ success: true, inUse });
+      throw refusal;
+    });
+    hooks.setRerender(render);
+    render();
+    await settle();
+  };
+  afterEach(() => {
+    hooks.reset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('is the recovery contact on hosted, also when an app sent the person here', async () => {
+    await open('?interaction=i1', true);
+    await type('username', 'ada@example.test');
+    (link()!.props.onClick as () => void)();
+    await settle();
+    expect(find(tree, el => el.type === ForgotPassword)?.props.address).toBe('ada@example.test');
+    (find(tree, el => el.type === ForgotPassword)!.props.onBack as () => void)();
+    await settle();
+    expect(html()).toContain('id="password"');
+  });
+
+  it('leaves out the passkey button until an account signs in with a passkey alone', async () => {
+    const button = () => find(tree, el => el.type === 'button' && el.props.children === 'Sign in with a passkey');
+    await open('', true);
+    expect(link()).toBeDefined();
+    expect(button()).toBeUndefined();
+    await open('', true, true);
+    expect(button()).toBeDefined();
+    // Not knowing is no reason to hide the only way in somebody may have.
+    await open('', false, false, new ApiError(503, { error: 'unavailable' }));
+    expect(button()).toBeDefined();
+    await open('', false);
+    expect(button()).toBeUndefined();
+  });
+
+  it('stays the emailed link on a server without recovery contacts', async () => {
+    await open('?interaction=i1', false);
+    expect(link()).toBeUndefined();
+    await open('', false);
+    (link()!.props.onClick as () => void)();
+    await settle();
+    expect(find(tree, el => el.type === ForgotPassword)).toBeUndefined();
+    expect(html()).toContain('id="forgot-identifier"');
   });
 });

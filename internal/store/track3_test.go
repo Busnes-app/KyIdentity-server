@@ -244,8 +244,22 @@ func TestHolderOrgExportIsolation(t *testing.T) {
 			t.Fatal("export leaked", secret)
 		}
 	}
-	if _, err := o.ExportOrg(context.Background(), "member", &AuditEvent{}); !errors.Is(err, ErrNotFound) {
+	if _, err := o.ExportOrg(context.Background(), "export-member", &AuditEvent{}); !errors.Is(err, ErrNotFound) {
 		t.Fatal("member exported org", err)
+	}
+	if st, err := o.OrgExportStatus(holder); err != nil || st.DeleteAfter == 0 {
+		t.Fatal("holder's export status", st, err)
+	}
+	// Blocked for abuse, the holder exports nothing; staff still can on request.
+	tenancyExec(t, s, `UPDATE orgs SET status_reason='abuse' WHERE id='export'`)
+	if _, err := o.ExportOrg(context.Background(), holder, &AuditEvent{}); !errors.Is(err, ErrNotFound) {
+		t.Fatal("export of an org blocked for abuse", err)
+	}
+	if _, err := o.OrgExportStatus(holder); !errors.Is(err, ErrNotFound) {
+		t.Fatal("export status of an org blocked for abuse", err)
+	}
+	if _, err := o.ExportOrgForStaff(context.Background(), &AuditEvent{Action: "admin.org_exported"}); err != nil {
+		t.Fatal("staff export of an org blocked for abuse", err)
 	}
 }
 

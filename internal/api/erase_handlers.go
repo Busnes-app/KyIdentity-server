@@ -26,7 +26,8 @@ type EraseHandler struct {
 // eraseOperation is the step-up operation the grant must name.
 const eraseOperation = "POST /api/user/erase"
 
-// eraseAddress is what the clicker types: the mailbox address, else the sign-in email.
+// eraseAddress is what the clicker types: the mailbox address, else the sign-in email. Options
+// tells the page and Erase checks it, so the two can't differ.
 func eraseAddress(u *store.User) string {
 	if u.MailboxAddress != "" {
 		return u.MailboxAddress
@@ -34,15 +35,17 @@ func eraseAddress(u *store.User) string {
 	return u.Email
 }
 
-// Options answers whether the button applies, and what it deletes. GET /api/user/erase.
+// Options answers whether the button applies, what it deletes and which address to type. GET /api/user/erase.
 func (h *EraseHandler) Options(w http.ResponseWriter, r *http.Request) {
 	if !h.multiTenant {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 		return
 	}
 	user := GetUserFromContext(r.Context())
+	address := eraseAddress(user)
 	scope, err := orgStore(r).ErasureScope(user.ID)
-	if errors.Is(err, store.ErrErasureRefused) {
+	// Without an address there is nothing to type, and Erase refuses.
+	if errors.Is(err, store.ErrErasureRefused) || (err == nil && address == "") {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 		return
 	}
@@ -51,7 +54,10 @@ func (h *EraseHandler) Options(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, scope)
+	writeJSON(w, http.StatusOK, struct {
+		*store.ErasureScope
+		Address string `json:"address"`
+	}{scope, address})
 }
 
 // Erase is the button. POST /api/user/erase {"address"} with a step-up grant that proved a

@@ -185,8 +185,8 @@ On SIGTERM a replica (`KYIDENTITY_REPLICATED=true`):
 2. keeps serving for 5 s, five one-second probes, so the load balancer takes it out;
 3. closes its listener and lets requests in flight finish, for up to 5 s;
 4. cancels any backup or drill still running;
-5. waits up to 10 s for those and the sync worker to record their outcome and give back
-   their leases.
+5. waits up to 10 s for those, the sync worker and any sign-out it is just telling an app,
+   to record their outcome and give back their leases.
 
 That is 20 s at most. **Give replicas a 30 s grace period** (Compose
 `stop_grace_period: 30s`; Kubernetes' default `terminationGracePeriodSeconds` is 30). A
@@ -439,7 +439,9 @@ end-to-end harness, which reads them at `GET /platform/v1/test/sms/{number}` on 
 listener (`orgs:read`). The sink is refused in the hosted build and for any issuer outside
 `.test`, and it holds texts per replica. Opt-in `twilio` requires the protected
 `KYIDENTITY_VERIFY_FILE` in multi-tenant mode and supports SMS plus a tightly limited Voice
-fallback. Every replica must agree on the loaded service, credentials and country policy.
+fallback, to the countries `voiceCountries` names and to none without it. Every replica must agree on the loaded service, credentials and country policy.
+`KYIDENTITY_RECOVERY_TEXTS_PER_DAY` (1 to 2,000, default 500) limits the texts and calls of all
+customers together per UTC day; with several cells, their numbers must add up to the total.
 Read [Verify recovery configuration and qualification](VERIFY-RECOVERY.md) before enabling
 it: EU numbers are processed in US1 and live delivery remains unproven. `aws` is refused.
 
@@ -511,7 +513,12 @@ shared app policy. An older replica also takes the install-wide lock, so a rolli
 preserves ordering but cannot remove all global contention until every replica is upgraded.
 Reads are unaffected. SQLite still allows one writer at a time.
 
-Connect directly or through session-mode PgBouncer, never a transaction pooler: schema
+Connect directly or through session-mode PgBouncer (`server_reset_query = DISCARD ALL`, its
+default), never a transaction pooler. KyIdentity sets `lock_timeout` (5 s),
+`idle_in_transaction_session_timeout` (30 s), `statement_timeout` and `search_path` if the URL
+names them, and read-only mode for its read pool with a statement on every new connection, so
+PgBouncer needs no entry for them. Any other setting in the URL goes out as a startup parameter,
+which PgBouncer refuses or drops. A transaction pooler can't work: schema
 migrations and the indexes built after them with `CREATE INDEX CONCURRENTLY` (schema
 versions 52 and 58) hold a session advisory lock and session settings on one connection.
 A release refuses to start on a schema newer than it knows ("database schema is version N
@@ -519,6 +526,12 @@ but this binary knows only up to M"). During a rolling upgrade that adds a schem
 an old replica that restarts after the first new one has migrated therefore stays down, so
 keep enough upgraded replicas available before old ones are stopped or rescheduled. To
 roll back, restore the backup taken before the upgrade.
+
+**The release that numbers directory updates by time is an exception: do not roll it out.**
+Stop every old server before the first new one starts, and for a rollback stop every new one
+before the first old one starts. An old server beside a new one also gives up logouts to a busy
+app after five attempts; the new one tries them again. If both ever ran at once, or after a rollback, follow
+[Keeping directory updates in order](RUNBOOKS.md#keeping-directory-updates-in-order).
 
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,
 `deposit` and `restore` act on the Postgres database when the variable is set.
@@ -591,7 +604,9 @@ rises steadily under `other` is a writer that still drains every sign-in. No lab
 The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
 It also reports `kyidentity_directory_refused_removals`, the number of removals a
 connector definitively refused (an operator task, [Runbooks](RUNBOOKS.md)); alert on any
-value above zero.
+value above zero. `kyidentity_alert_recipients` is the number of accounts that get
+[alert mail](AUDIT-AND-ALERTS.md) right now; alert on zero, because then nobody is mailed
+about anything, a held connector included.
 
 ### Backups on Postgres
 

@@ -48,6 +48,26 @@ func migrateVerifyDeliveryPostgres(tx *sql.Tx) error {
 	return err
 }
 
+// migrateRecoverySendCountry adds the column the limit per country counts by. A send of a
+// replica from before it has none and counts only for the limit for everyone together.
+func migrateRecoverySendCountry(tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('recovery_sends') WHERE name='country')`).Scan(&exists); err != nil || exists {
+		return err
+	}
+	_, err := tx.Exec(`ALTER TABLE recovery_sends ADD COLUMN country TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
+func migrateRecoverySendCountryPostgres(tx *sql.Tx) error {
+	// Wait briefly for the lock: sends queue behind a waiting migration. applyMigration retries.
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`ALTER TABLE recovery_sends ADD COLUMN IF NOT EXISTS country TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
 // BeginVerifyAttempt fences the row before network I/O. A crash or unknown result never
 // releases the fence; only an explicit provider refusal permits another budgeted attempt.
 func (s *Store) BeginVerifyAttempt(id string) (string, error) {
@@ -56,12 +76,12 @@ func (s *Store) BeginVerifyAttempt(id string) (string, error) {
 		var m RecoveryMessage
 		var attempts int
 		var reservedAt int64
-		var source, prefix string
-		err := tx.QueryRow(`SELECT o.user_id,o.dest,o.proof_id,o.voice,o.attempts,s.source,s.prefix,s.at FROM recovery_outbox o
+		var source, prefix, country string
+		err := tx.QueryRow(`SELECT o.user_id,o.dest,o.proof_id,o.voice,o.attempts,s.source,s.prefix,s.country,s.at FROM recovery_outbox o
    JOIN recovery_sends s ON s.id=o.id WHERE o.id=? AND o.channel='sms' AND NOT o.notice AND NOT o.attempted AND o.expires_at>?
    AND EXISTS(SELECT 1 FROM recovery_proofs p WHERE p.id=o.proof_id AND p.user_id=o.user_id AND p.org_id=(SELECT org_id FROM users WHERE id=o.user_id) AND p.kind='sms' AND p.expires_at>?
    AND p.attempts<? AND (p.purpose='verify' OR EXISTS(SELECT 1 FROM recovery_contacts c WHERE c.id=p.contact_id AND c.user_id=p.user_id)))`, id, now.Unix(), now.Unix(), RecoveryMaxAttempts).
-			Scan(&m.User, &m.Dest, &m.ProofID, &m.Voice, &attempts, &source, &prefix, &reservedAt)
+			Scan(&m.User, &m.Dest, &m.ProofID, &m.Voice, &attempts, &source, &prefix, &country, &reservedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -70,13 +90,13 @@ func (s *Store) BeginVerifyAttempt(id string) (string, error) {
 		}
 		attempt = id
 		if attempts > 0 || reservedAt/86400 != now.Unix()/86400 {
-			send := RecoverySend{Channel: "sms", User: m.User, Dest: m.Dest, Source: source, Prefix: prefix, Voice: m.Voice, ProofID: m.ProofID}
+			send := RecoverySend{Channel: "sms", User: m.User, Dest: m.Dest, Source: source, Prefix: prefix, Country: country, Voice: m.Voice, ProofID: m.ProofID}
 			var err error
 			send.ID, err = crypto.GenerateRandomHex(16)
 			if err != nil {
 				return err
 			}
-			if err = reserveRecoverySendTx(tx, now, send); err != nil {
+			if err = s.reserveRecoverySendTx(tx, now, send); err != nil {
 				return err
 			}
 			attempt = send.ID
@@ -88,6 +108,48 @@ func (s *Store) BeginVerifyAttempt(id string) (string, error) {
 		return err
 	})
 	return attempt, err
+}
+
+// MoveVerifyAttempt makes an attempt that is fenced but not sent yet count for the current UTC
+// day, when midnight passed since BeginVerifyAttempt. If that day has no room it releases the
+// fence, since nothing was sent, and returns ErrRecoveryBudget. The limits per number, account
+// and source look back a full day, so the reservation still counts there.
+func (s *Store) MoveVerifyAttempt(message, attempt string) error {
+	full := false
+	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		var sent int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=? AND id<>?`, now.Truncate(recoveryDay).Unix(), attempt).Scan(&sent); err != nil {
+			return err
+		}
+		var country string
+		if err := tx.QueryRow(`SELECT country FROM recovery_sends WHERE id=?`, attempt).Scan(&country); err != nil {
+			return err
+		}
+		limit, _ := s.recoveryTextLimit()
+		countryFull, err := s.recoveryCountryFullTx(tx, now, country, attempt)
+		if err != nil {
+			return err
+		}
+		if full = sent >= limit || countryFull; full {
+			if _, err := tx.Exec(`UPDATE recovery_sends SET outcome='' WHERE id=? AND outcome='uncertain'`, attempt); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`UPDATE recovery_outbox SET attempted=FALSE,next_at=? WHERE id=? AND attempted AND attempt_id=?`, now.Add(time.Minute).Unix(), message, attempt)
+			return err
+		}
+		res, err := tx.Exec(`UPDATE recovery_sends SET at=? WHERE id=? AND outcome='uncertain'`, now.Unix(), attempt)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, ErrNotFound)
+		}
+		return nil
+	})
+	if err == nil && full {
+		return ErrRecoveryBudget
+	}
+	return err
 }
 
 // FinishVerifyAttempt retains attribution even after proof revocation or a late response.

@@ -141,7 +141,10 @@ var keyringAccountFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
  AND o.kind IN ('default','customer') AND ` + sessionAuthoritySQL("s")
 
 const keyringBinding = ` AND u.org_id=? AND u.id=? AND s.expires_at>?`
-const activeKeyringSession = ` AND o.status='active' AND NOT s.export_only`
+
+// A session that began as export-only counts as an ordinary one while its org is active
+// (exportOnlyNowSQL).
+const activeKeyringSession = ` AND o.status='active'`
 
 // Bearer and account-holder tokens remain restricted to ordinary users.
 var keyringPrincipalSQL = keyringAccountFrom + ` AND u.role='user'` + keyringBinding + activeKeyringSession
@@ -157,13 +160,20 @@ var calendarAdminSQL = `u.role='admin' AND ` + orgEnrollmentEnabled + activeKeyr
 
 var browserKeyringFrom = keyringAccountFrom + ` AND (u.role='user' OR (` + calendarAdminSQL + `))`
 var browserKeyringWriter = browserKeyringFrom + keyringBinding + activeKeyringSession
-var browserKeyringReader = browserKeyringFrom + keyringBinding + ` AND (o.status='active' AND NOT s.export_only OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
+var browserKeyringReader = browserKeyringFrom + keyringBinding + readingKeyringSession
 
-// Calendar excludes hosted export sessions. Other apps keep their member-only
-// read policy, including delivery of an existing key to an export session.
+// readingKeyringSession also admits a member's export-only session: it reads keys that
+// exist and writes nothing. A dedicated Calendar admin never has one (calendarAdminSQL).
+var readingKeyringSession = ` AND (o.status='active' OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
+
+// exportPrincipalSQL is keyringPrincipalSQL that also admits an export-only session, for a
+// bearer route that only reads.
+var exportPrincipalSQL = keyringAccountFrom + ` AND u.role='user'` + keyringBinding + readingKeyringSession
+
+// Only Calendar's key is open to its dedicated admins (browserKeyringFrom).
 func keyringAppScope(client string) string {
 	if client == "kycalendar" {
-		return ` AND (NOT ` + orgEnrollmentEnabled + ` OR NOT s.export_only)`
+		return ""
 	}
 	return ` AND u.role='user'`
 }
@@ -215,7 +225,7 @@ func (o *OrgStore) keyringTxAs(principal string, p KeyringSession, grant *Keyrin
 			// does: never the password alone, whatever the org's enrollment policy says.
 			res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=?
  AND operation=? AND used_at IS NULL AND expires_at>?
- AND (factor_method IN ('totp','push','webauthn') OR NOT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='`+customerKind+`'))`,
+ AND (factor_method IN ('totp','push','webauthn') OR NOT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='`+customerKind+`')) AND `+grantHasFactorSQL,
 				now, grant.Hash, p.UserID, p.SessionID, grant.Operation, now, o.org)
 			if err := keyringAffected(res, err, ErrKeyringStepUp); err != nil {
 				return err
@@ -332,8 +342,11 @@ func (o *OrgStore) RevokeKeyringWrapper(p KeyringSession, id string, signOutOthe
 		if !signOutOthers || kind != "device" {
 			return nil
 		}
-		n, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, p.UserID, p.SessionID)
+		n, err := revokeSessionsTx(tx, now, logoutBrowserRemoved, keptLinksOf(p.UserID), `user_id=? AND id<>?`, p.UserID, p.SessionID)
 		if err != nil {
+			return err
+		}
+		if err := dropOtherLogoutReasonsTx(tx, p.UserID, p.SessionID); err != nil {
 			return err
 		}
 		setAuditDetails(audit, map[string]any{"sessions_revoked": n})

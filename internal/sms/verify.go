@@ -62,10 +62,9 @@ func (v *Verify) Start(ctx context.Context, code Code) (Verification, error) {
 	if !v.allowed(code.To) || !validCode(code.Value) || (code.Channel != "sms" && code.Channel != "call") {
 		return Verification{}, ErrRefused
 	}
+	// No RiskCheck: it exists to override the service's Fraud Guard, whose default is on, and
+	// a verification sent with it isn't held to the service's country list (Geo permissions).
 	form := url.Values{"To": {code.To}, "Channel": {code.Channel}, "CustomCode": {code.Value}}
-	if code.Channel == "sms" {
-		form.Set("RiskCheck", "enable")
-	}
 	result, err := v.post(ctx, "Verifications", form)
 	if err == nil && (result.Status != "pending" || result.Channel != code.Channel) {
 		err = ErrUncertain

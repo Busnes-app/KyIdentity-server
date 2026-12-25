@@ -45,6 +45,14 @@ server still picks up those legacy filenames through the fallback in `internal/c
 
 ## Before you start
 
+> **A restore can erase people's phones.** It signs everyone out and tells every app so. An app
+> that doesn't know the reason `sign_in_again` yet
+> ([Integration requirements](INTEGRATIONS.md#integration-requirements)) takes that for a
+> revoked session, and its phone app erases its copy of the person's data. What is on the app's
+> server stays, and the phone loads it again after the next sign-in; what the phone had not sent
+> yet is lost. Before you start the restored server, ask people to open their apps and let them
+> finish sending, or accept the loss. A drill that never starts the server tells no app.
+
 - **Pick the capsule and its digest.** In the KyRecovery dashboard, open Capsules, find the
   newest one for service `KySignOn` that is not flagged corrupt, and note its `capsule_id`,
   `created_at` and `digest`. Download it with an operator session
@@ -311,6 +319,18 @@ Stop every KyIdentity replica **and every relying app** before a whole-install r
 Keep customer traffic closed throughout reconciliation. A capsule cannot establish
 which organisations or subjects were cancelled or erased after it was taken.
 
+Before you start, know three things:
+
+- **The server's clock must be right.** Versions sent to the apps after a restore start from
+  the current time. With a clock that is behind, an app can take a new update for an old one.
+- **Apps don't replace their organisation cache on their own yet** (step 2). Until an app does,
+  its organisation polls answer `409 org_resync_required` and it learns of no change, so its
+  stored position has to be reset before you reopen it. Most apps have no setting for that.
+- **An organisation created after the capsule is unknown to the restored server,** and creating
+  it again gives it a new ID. Its data in the apps stays under the old one. Compare billing's
+  list with the restored one, and keep the apps' data of a missing organisation: missing
+  doesn't mean deleted.
+
 On restore, active customer organisations become `suspended` with
 `status_reason: restore_reconciliation`. The platform/staff organisation is unchanged;
 existing suspensions, deletion schedules, erasure requests and deleted tombstones remain.
@@ -318,6 +338,11 @@ Storage reports retain their bytes and sequence numbers, but their grant headroo
 cleared. Snapshot-era billing idempotency answers are removed and queued platform events
 are failed; fresh `org.restore_reconciliation_required` events and per-org audit rows name
 all customer organisations, including deleted ones.
+
+Nobody in a restored customer organisation can sign in before step 4, not even to export. That
+includes an organisation whose plan was paused or whose deletion was scheduled in the capsule:
+it keeps that state, but its members' export stays closed, and the apps read it without
+`export`.
 
 1. Reconcile the restored directory against **live billing and erasure records**, including
    changes after the capsule. Reapply cancellations, erasures, limits, entitlements and
@@ -345,6 +370,13 @@ all customer organisations, including deleted ones.
    restore stay cleared; users sign in again and pending members need fresh invitations.
    An erasure requested by the holder cannot be resumed. Keep cancelled or unconfirmed
    organisations suspended, and retain the audit and billing reconciliation evidence.
+   Where a payment is still open, or the deletion still stands, billing resumes the
+   organisation with the generation and then suspends it or schedules the deletion again.
+   Only then can its members export. An organisation that is never resumed stays closed for
+   exports until it is deleted, also one whose holder requested the erasure.
+   On a server restored by a version that didn't have this yet (before schema version 68), the
+   upgrade closes the exports of every organisation that is suspended or waits for its deletion
+   at that moment, also one confirmed since the restore: resume it in the same way.
 
 ## Step 5: decide what to trust
 
@@ -354,7 +386,8 @@ OAuth clients, paired systems, sessions, and `secret.key`. Anything you revoked 
 after that moment is undone, and a session cookie minted before the capsule still validates
 against the restored server.
 
-1. Revoke sessions. The admin UI's control is per account: the row action on each user in
+1. Revoke sessions. This is a sign-out like any other, so phone apps erase their copy of the
+   data. The admin UI's control is per account: the row action on each user in
    Users, repeated for every user in the list. After hardware loss that is enough. After a
    suspected compromise it is not; rotating `secret.key` (step 3) is what invalidates every
    session and CSRF token at once, including any the list does not show you.

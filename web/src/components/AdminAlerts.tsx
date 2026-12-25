@@ -23,7 +23,7 @@ function delivery(a: Alert): string {
  * trail and connector state; acknowledging is an administrator's act, and recipients
  * are re-checked by the server for the right to read alerts before each message.
  */
-export function AdminAlerts({ access }: { access?: Access }) {
+export function AdminAlerts({ access, onSaved }: { access?: Access; onSaved?: () => void }) {
   const admin = access?.admin === true;
   const [status, setStatus] = useState<(typeof STATUSES)[number]>('open');
   const [offset, setOffset] = useState(0);
@@ -66,6 +66,7 @@ export function AdminAlerts({ access }: { access?: Access }) {
       const stepUpToken = await requestGrant('Changing who is mailed about security alerts and when repeated login failures count.', 'PUT /api/admin/alerts/settings');
       await apiRequest('/api/admin/alerts/settings', { method: 'PUT', stepUpToken, body: JSON.stringify({ loginFailureThreshold: threshold, loginFailureWindowSeconds: windowMinutes * 60, loginSprayAccounts: sprayAccounts, loginSprayWindowSeconds: sprayMinutes * 60, recipients: names }) });
       setNotice('Saved.');
+      onSaved?.();
       await loadSettings();
     } catch (err) { if (!isCancelled(err)) setError(errorMessage(err, 'Could not save alert settings')); } finally { setBusy(false); }
   };

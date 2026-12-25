@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"time"
 )
 
 // Entitlements from the platform API (tenancy build plan 6): billing turns apps on and
@@ -96,7 +97,11 @@ func setOrgAppsTx(tx *sql.Tx, org string, apps map[string]OrgApp) (map[string]bo
 	for _, on := range changed {
 		if !on {
 			// A disabled app keeps no token, code or client session of the org's users.
-			return changed, revokeLostAppAccessTx(tx)
+			if err := revokeLostAppAccessTx(tx); err != nil {
+				return nil, err
+			}
+			// Queued here, not by the worker's next pass: the logouts wait for these updates.
+			return changed, reconcileOrgProvisioningTx(tx, time.Now().UTC(), org)
 		}
 	}
 	return changed, nil

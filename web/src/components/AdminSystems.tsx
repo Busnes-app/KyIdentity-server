@@ -1,6 +1,7 @@
 import { SyncDeliveries } from './SyncDeliveries';
 import { RefusedRemovals } from './RefusedRemovals';
 import { ProvisioningState } from './ProvisioningState';
+import { RecoveryExport } from './RecoveryExport';
 import React, { useEffect, useId, useState } from 'react';
 import { UrlCell } from './UrlCell';
 import type { ADSettingsInput, PairedSystem } from '../types';
@@ -8,7 +9,7 @@ import { apiJson, apiRequest, errorMessage } from '../api';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { Modal } from './Modal';
 import { ActiveDirectoryPanel, ADFields, blankAD, createActiveDirectory } from './ActiveDirectory';
-import { parseCreatedSystem, parsePairedSystems } from '../parsers';
+import { parseAppRecordPage, parseCreatedSystem, parsePairedSystems } from '../parsers';
 import {
   RefreshCw,
   Plus,
@@ -25,8 +26,10 @@ import {
   History,
   Users,
   PlugZap,
+  FileKey,
 } from 'lucide-react';
 import { names } from '../brand';
+import { deletesPeople, resyncApp, resyncDeletes } from '../resend';
 
 const PRESET_METADATA: Record<
   string,
@@ -69,7 +72,15 @@ const PRESET_METADATA: Record<
 /** A legacy or unknown type: delivery pauses until an administrator picks a protocol. */
 const needsReview = (s: PairedSystem) => !['scim', 'active_directory', 'suite_webhook', 'kypost', 'kypasswords', 'kybookmarks', 'kynotes'].includes(s.systemType);
 
-export const AdminSystems: React.FC = () => {
+/** The connections a restored KyPost can ask for signed evidence: its own type, or the webhook linked to its app. */
+export const signsRecovery = (s: PairedSystem, mailSystemId: string) => s.systemType === 'kypost' || s.systemType === 'suite_webhook' && s.id === mailSystemId;
+
+/** Why the server would refuse to sign for this connection whatever is asked; '' when it wouldn't. */
+export const recoveryRefusal = (s: PairedSystem) => s.provisioningHold ? 'held after a restore' : s.status === 'disabled' ? 'connection disabled' : '';
+
+export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false }) => {
+  const [recoverySystem, setRecoverySystem] = useState<PairedSystem | null>(null);
+  const [mailSystemId, setMailSystemId] = useState('');
   const [deliverySystem, setDeliverySystem] = useState<PairedSystem | null>(null);
   const [provisioningSystem, setProvisioningSystem] = useState<PairedSystem | null>(null);
   const [directorySystem, setDirectorySystem] = useState<PairedSystem | null>(null);
@@ -95,18 +106,23 @@ export const AdminSystems: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  // The connections, and for who may sign the one that belongs to the mail app. What loads is shown.
   const fetchSystems = async () => {
-    try {
-      setSystems(await apiJson('/api/admin/systems', parsePairedSystems));
-      setListError(null);
-    } catch (err) {
-      setListError(errorMessage(err, 'Could not load connected services'));
-    }
+    const [list, linked] = await Promise.allSettled([
+      apiJson('/api/admin/systems', parsePairedSystems),
+      canSign ? apiJson('/api/admin/app-registry?q=kypost&limit=100&offset=0', parseAppRecordPage) : null,
+    ]);
+    if (list.status === 'fulfilled') setSystems(list.value);
+    if (linked.status === 'fulfilled') setMailSystemId(linked.value?.items.find(a => a.clientId === 'kypost')?.systemId ?? '');
+    setListError([
+      list.status === 'rejected' && errorMessage(list.reason, 'Could not load connected services'),
+      linked.status === 'rejected' && `Could not load the linked applications: ${errorMessage(linked.reason)}`,
+    ].filter(Boolean).join(' ') || null);
   };
 
   useEffect(() => {
     fetchSystems();
-  }, []);
+  }, [canSign]);
 
   const handleTypeChange = (newType: string) => {
     setSystemType(newType);
@@ -122,7 +138,7 @@ export const AdminSystems: React.FC = () => {
     setFormError(null);
   };
 
-  // Connection changes require operation-bound step-up; resync retains its existing gate.
+  // Connection changes and a resync require operation-bound step-up.
   const { requestGrant, stepUpPrompt } = useStepUp();
 
   const handleCreateSCIMTarget = async (e: React.FormEvent) => {
@@ -192,10 +208,11 @@ export const AdminSystems: React.FC = () => {
 
   const handleTriggerResync = async (s: PairedSystem) => {
     try {
-      await apiRequest(`/api/admin/systems/${s.id}/resync`, { method: 'POST' });
-      alert(`Full account directory resync queued for '${s.name}'`);
+      const n = await resyncApp(s, requestGrant);
+      alert(`Resync queued for '${s.name}': ${n.active} active, ${n.inactive} inactive, ${n.deleted} deleted, ${n.erased} erased.`);
       fetchSystems();
     } catch (err) {
+      if (isCancelled(err)) return;
       alert(errorMessage(err, 'Failed to trigger resync'));
     }
   };
@@ -253,6 +270,7 @@ export const AdminSystems: React.FC = () => {
       <RefusedRemovals />
       {deliverySystem && <SyncDeliveries key={deliverySystem.id} system={deliverySystem} onClose={() => setDeliverySystem(null)} />}
       {directorySystem && <ActiveDirectoryPanel key={directorySystem.id} system={directorySystem} onClose={() => setDirectorySystem(null)} onTest={() => testConnection(directorySystem)} />}
+      {recoverySystem && <RecoveryExport key={recoverySystem.id} system={recoverySystem} onClose={() => setRecoverySystem(null)} />}
       {provisioningSystem && <ProvisioningState key={provisioningSystem.id} system={provisioningSystem} onClose={() => setProvisioningSystem(null)} />}
       <div className="table-card">
         <table className="admin-table systems-table">
@@ -334,6 +352,7 @@ export const AdminSystems: React.FC = () => {
                       onProvisioning={() => setProvisioningSystem(s)}
                       onTest={() => testConnection(s)}
                       onResync={() => handleTriggerResync(s)}
+                      onRecovery={canSign && signsRecovery(s, mailSystemId) ? () => setRecoverySystem(s) : undefined}
                       onDelete={() => handleDeleteSystem(s)}
                     />
                   </td>
@@ -499,10 +518,13 @@ export const SystemRowActions: React.FC<{
   onProvisioning: () => void;
   onTest: () => void;
   onResync: () => void;
+  /** Absent where there is nothing to sign, or nobody who may. */
+  onRecovery?: () => void;
   onDelete: () => void;
-}> = ({ system: s, onConnection, onDeliveries, onProvisioning, onTest, onResync, onDelete }) => {
+}> = ({ system: s, onConnection, onDeliveries, onProvisioning, onTest, onResync, onRecovery, onDelete }) => {
   const menuId = useId();
   const review = needsReview(s);
+  const refusal = recoveryRefusal(s);
   return (
     <div className="row-actions">
       <button type="button" className="icon-btn sm" popoverTarget={menuId} aria-label={`More actions for ${s.name}`}>
@@ -523,9 +545,12 @@ export const SystemRowActions: React.FC<{
         {(s.systemType === 'scim' || s.systemType === 'active_directory') && <button type="button" className="row-action" onClick={onTest}>
           <PlugZap size={15} aria-hidden="true" />Test connection
         </button>}
-        <button type="button" className="row-action" disabled={review} onClick={onResync} title="Re-replicate all accounts via SCIM">
+        <button type="button" className="row-action" disabled={review} onClick={onResync} title={deletesPeople(s) ? resyncDeletes : 'Send every account again'}>
           <Send size={15} aria-hidden="true" />Resync directory
         </button>
+        {onRecovery && <button type="button" className="row-action" disabled={refusal !== ''} onClick={onRecovery}>
+          <FileKey size={15} aria-hidden="true" />{refusal ? `Sign for a recovery: ${refusal}` : 'Sign for a recovery'}
+        </button>}
         <button type="button" className="row-action danger" onClick={onDelete}>
           <Trash2 size={15} aria-hidden="true" />Disconnect
         </button>

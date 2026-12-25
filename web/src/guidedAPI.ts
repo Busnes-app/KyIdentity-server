@@ -28,24 +28,30 @@ export type Setup = {
   factor: boolean;
   sms: boolean;
   voice?: boolean;
+  countries: string[];
   ring: Omit<RingContext, 'keyring_version'>;
 };
+
+/** The holder came back by signing in and must first prove the factor already set up. */
+export type ConfirmFactor = { confirm: 'passkey' | 'kyauth' };
 
 function str(o: Record<string, unknown>, key: string) {
   if (typeof o[key] !== 'string' || !o[key]) throw new Error('The setup response could not be read.');
   return o[key];
 }
 
-export function parseSetup(value: unknown): Setup {
+export function parseSetup(value: unknown): Setup | ConfirmFactor {
+  if (isRecord(value) && value.state === 'confirm_factor' && (value.factor === 'passkey' || value.factor === 'kyauth')) return { confirm: value.factor };
   if (!isRecord(value) || value.state !== 'setting_up' || !isRecord(value.steps)) throw new Error('The setup response could not be read.');
   const s = value.steps;
   return {
     address: str(s, 'address'), recovery: s.recovery === true, factor: s.factor === true, sms: value.sms === true, voice: value.voice === true,
+    countries: Array.isArray(value.countries) ? value.countries.filter((c): c is string => typeof c === 'string') : [],
     ring: { issuer: str(value, 'issuer'), org_id: str(s, 'org_id'), user_id: str(s, 'user_id') },
   };
 }
 
-export async function checkGuidedSetup(): Promise<Setup | 'expired' | 'unavailable'> {
+export async function checkGuidedSetup(): Promise<Setup | ConfirmFactor | 'expired' | 'unavailable'> {
   try {
     return parseSetup(await send('status'));
   } catch (err) {
@@ -60,7 +66,11 @@ async function step(path: string, body: object) {
 }
 
 export const guided = {
-  sendCode: (kind: 'email' | 'sms', contact: string, delivery: 'sms' | 'call' = 'sms') => step('recovery/start', { kind, contact, delivery }),
+  /** Resolves to whether this number may be called instead. */
+  sendCode: async (kind: 'email' | 'sms', contact: string, delivery: 'sms' | 'call' = 'sms') => {
+    const v = await send('recovery/start', { kind, contact, delivery });
+    return isRecord(v) && v.call === true;
+  },
   verifyCode: (code: string) => step('recovery/verify', { code }),
   passkeyBegin: async () => parseBeginRegistration(await send('passkey/begin', {})),
   passkeyFinish: (r: FinishRegistration) => step('passkey/finish', r),

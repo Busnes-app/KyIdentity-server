@@ -18,7 +18,12 @@ the `kydrive` client. Access tokens last 15 minutes, so the KyDrive server keeps
 the record with refresh tokens: on by default for a confidential `kydrive` in hosted
 installs, and turned on by an administrator in KyDrive's sign-in policy otherwise
 ([refresh-tokens-and-reauth.md](refresh-tokens-and-reauth.md), including what happens
-when two refreshes race). The token must be signed, unrevoked and not export-only. Inside
+when two refreshes race). The token must be signed and unrevoked. An export-only sign-in may
+`GET` the record, which the export of encrypted folders needs, and is refused everywhere
+else (`401`). It gets no refresh token, so its KyDrive access token lasts as long as its
+session: one hour at most and never past the deletion date, for these reads and userinfo
+only. The ID token still lasts 15 minutes. Signing out of KyIdentity, a block for abuse and
+a passed deletion date each stop these reads at once; a plan that is active again doesn't. Inside
 the store transaction KyIdentity checks again, as for `GET /api/keyring/app`:
 
 - the issued token;
@@ -48,7 +53,7 @@ The message is `kyidentity-seen-heads-request-v1` followed by these fields, each
 8. the hex SHA-256 of the bearer token.
 
 Each header must appear exactly once. Every failure before the account check is the same
-`401 invalid_token`.
+`401 invalid_token`, except that a valid token of another app gets `403 access_denied`.
 
 The device key is taken on first use. It binds a request to one token and stops replay.
 **It does not stop a token thief**, who can make a key of their own. The record key
@@ -226,15 +231,22 @@ clears or moves a hold, so devices that follow the protocol fail closed.
 
 | Limit | Value |
 |---|---|
-| Sealed entry | 2 MiB (base64) |
+| Sealed entry | 2 MiB (base64); the append's body has 16 KiB more for the rest |
 | Entries per log | 1,024 (the client rolls over at 512) |
 | Retained sealed bytes per account | 512 MiB |
 | Live device pins | 64 |
 | Device rows, including unlinked counters | 256 |
 | Cancellation reserve, past the retained bytes | 4 MiB (`evidence`), then 4 MiB + 16 KiB more (`hold`) |
 
-Hitting any of these limits returns `409 seen_heads_full` with `"scope": "account"`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. The live-pin and device-row limits apply to the pin route only, never to an append. Rate limits apply per IP and
-per account.
+Hitting any of these limits returns `409 seen_heads_full` with `"scope": "account"`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. The live-pin and device-row limits apply to the pin route only, never to an append. A call with a
+token KyIdentity signed for KyDrive counts against its account, also when that token has been
+revoked or the device proof is wrong, and once it is proven against KyDrive as a whole, a much
+higher limit. Every other call counts against its address: one with no token, a forged or
+expired one, or another app's. In front of both, each address has a limit for a flood of calls,
+high enough for one KyDrive server to carry 5,000 people. An address that sent 30 tokens which
+turned out not to be KyDrive's (then one a second) gets `429` for any token KyIdentity has not
+seen valid before, until it stops; calls with tokens that were valid before go on. A refused call gets `429`; nothing
+was stored, so it can be sent again a little later.
 
 **The cancellation reserve.** When KyDrive cancels a write but its evidence append is
 refused as full, another device could accept the cancelled write once space is freed. So

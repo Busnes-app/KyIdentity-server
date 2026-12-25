@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
@@ -63,14 +64,12 @@ const (
 	recoveryDay         = 24 * time.Hour
 )
 
-// Send caps per rolling day (owner decision 4, 30 Nov 2026). SMS requests stop at
-// smsRequestCap so post-reset notices keep their own share of the 100 a UTC day.
+// Send caps per rolling day (owner decision 4, 30 Nov 2026). Texts and calls of everyone
+// together stop at Store.recoveryTexts a UTC day.
 const (
 	sendsPerDest    = 3
 	sendsPerSource  = 10
 	sendsPerAccount = 3
-	smsDailyCap     = 100
-	smsRequestCap   = 90
 	// ponytail: email shares the destination, account and source caps; its global bound is
 	// a fixed daily count. Make it configurable when hosted mail volume needs it.
 	emailDailyCap = 2000
@@ -84,6 +83,8 @@ type RecoverySend struct {
 	Notice                                  bool
 	Voice                                   bool
 	ProofID                                 string
+	// Country is a text's or call's destination country, empty for email.
+	Country string
 }
 
 // RecoveryProof is a pending verification, a reset proof or a reset ticket. Proof is the
@@ -108,7 +109,46 @@ type RecoveryContact struct {
 	ID, Kind, Sealed string
 }
 
-func reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
+// SetRecoveryTextLimit sets how many recovery texts and calls the install sends a UTC day,
+// all customers together. Call it before the store serves a request.
+func (s *Store) SetRecoveryTextLimit(n int) { s.recoveryTexts = n }
+
+// recoveryTextLimit is that limit, and the count at which operators are told: 90 % of it.
+func (s *Store) recoveryTextLimit() (limit, alertAt int) {
+	limit = s.recoveryTexts
+	if limit == 0 {
+		limit = config.DefaultRecoveryTextsPerDay
+	}
+	return limit, (limit*9 + 9) / 10
+}
+
+// SetRecoveryCountryLimit sets how many of those one country gets, so that one expensive
+// country can't use up the day for all. The US has only the limit for everyone together.
+func (s *Store) SetRecoveryCountryLimit(n int) { s.recoveryCountry = n }
+
+// recoveryCountryLimit is that limit, and the count at which operators are told.
+func (s *Store) recoveryCountryLimit() (limit, alertAt int) {
+	limit = s.recoveryCountry
+	if limit == 0 {
+		limit = config.DefaultRecoveryCountryPerDay
+	}
+	return limit, (limit*9 + 9) / 10
+}
+
+// recoveryCountryFullTx reports whether a country has used up its texts and calls of the UTC
+// day, not counting the reservation except. One without a country is an older server's, which
+// doesn't say where it went: it counts for every country but the US.
+func (s *Store) recoveryCountryFullTx(tx *sql.Tx, now time.Time, country, except string) (bool, error) {
+	if country == "" || country == "US" {
+		return false, nil
+	}
+	var n int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=? AND country IN (?,'') AND id<>?`, now.Truncate(recoveryDay).Unix(), country, except).Scan(&n)
+	limit, _ := s.recoveryCountryLimit()
+	return n >= limit, err
+}
+
+func (s *Store) reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 	day := now.Add(-recoveryDay).Unix()
 	utcDay := now.Truncate(recoveryDay).Unix()
 	count := func(where string, args ...any) (int, error) {
@@ -116,18 +156,20 @@ func reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 		err := tx.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE channel=? AND `+where, append([]any{send.Channel}, args...)...).Scan(&n)
 		return n, err
 	}
-	global, limit := emailDailyCap, emailDailyCap
+	limit := emailDailyCap
 	if send.Channel == "sms" {
-		global, limit = smsDailyCap, smsRequestCap
-		if send.Notice {
-			limit = smsDailyCap
-		}
+		limit, _ = s.recoveryTextLimit()
 	}
 	n, err := count(`at>=?`, utcDay)
 	if err != nil {
 		return err
 	}
-	if n >= min(global, limit) {
+	if n >= limit {
+		return ErrRecoveryBudget
+	}
+	if full, err := s.recoveryCountryFullTx(tx, now, send.Country, ""); err != nil {
+		return err
+	} else if full {
 		return ErrRecoveryBudget
 	}
 	if !send.Notice {
@@ -170,8 +212,8 @@ func reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 			}
 		}
 	}
-	_, err = tx.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,voice,proof_id) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		send.ID, send.Channel, send.User, send.Dest, send.Source, send.Prefix, send.Notice, now.Unix(), send.Voice, send.ProofID)
+	_, err = tx.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,voice,proof_id,country) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		send.ID, send.Channel, send.User, send.Dest, send.Source, send.Prefix, send.Notice, now.Unix(), send.Voice, send.ProofID, send.Country)
 	return err
 }
 
@@ -184,11 +226,11 @@ func queueRecoveryMessageTx(tx *sql.Tx, now time.Time, m RecoveryMessage) error 
 // putRecoveryProofTx reserves the send, replaces the holder's earlier proofs of the same
 // purpose and queues the message, in the caller's transaction. A resend is a new proof
 // with its own expiry; it never extends an earlier one.
-func putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
+func (s *Store) putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
 	send.User, m.User = p.User, p.User
 	send.ID, send.ProofID, m.ProofID = m.ID, p.ID, p.ID
 	send.Voice = m.Voice
-	if err := reserveRecoverySendTx(tx, now, send); err != nil {
+	if err := s.reserveRecoverySendTx(tx, now, send); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE user_id=? AND purpose=?`, p.User, p.Purpose); err != nil {
@@ -222,12 +264,12 @@ func insertRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof) error {
 
 // StartGuidedRecoveryTx issues a verification code for a pending contact. It runs inside
 // ApplyGuidedSetupStep, so the holder and setup credential are already checked.
-func StartGuidedRecoveryTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
+func (s *Store) StartGuidedRecoveryTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
 	if err := guidedOpenTx(tx, OrgID{id: p.Org}, p.User, "guided_recovery_verified_at"); err != nil {
 		return err
 	}
 	p.Purpose = "verify"
-	return putRecoveryProofTx(tx, now, p, send, m)
+	return s.putRecoveryProofTx(tx, now, p, send, m)
 }
 
 // liveProofTx is the holder's live proof of purpose that still has attempts left.
@@ -313,9 +355,9 @@ func VerifyGuidedRecoveryTx(tx *sql.Tx, now time.Time, org OrgID, user string, c
 		map[string]any{"kind": p.Kind}, now)
 }
 
-// recoveryHolder is a completed guided holder who can recover sign-in.
-const recoveryHolder = `hosted_guided AND NOT pending AND status='active' AND role='user' AND NOT locally_disabled AND (ends_at IS NULL OR ends_at>unixepoch())
- AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=users.org_id AND o.kind='customer' AND o.status='active' AND o.status_reason=''
+// recoveryHolder is a completed guided holder who can recover sign-in, if only to export.
+var recoveryHolder = `hosted_guided AND NOT pending AND status='active' AND role='user' AND NOT locally_disabled AND (ends_at IS NULL OR ends_at>unixepoch())
+ AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=users.org_id AND o.kind='customer' AND (o.status='active' AND o.status_reason='' OR ` + orgExportSQL("o") + `)
  AND o.account_holder_user_id=users.id AND o.onboarding_completed_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id))`
 
 // recoveryWrite is a write transaction under the global writer lock: the send budgets are
@@ -347,7 +389,7 @@ func (s *Store) StartRecoveryReset(address, digest string, p RecoveryProof, send
 			return err
 		}
 		p.Purpose, p.Digest = "reset", ""
-		if err := putRecoveryProofTx(tx, now, p, send, m); err != nil {
+		if err := s.putRecoveryProofTx(tx, now, p, send, m); err != nil {
 			if errors.Is(err, ErrRecoveryBudget) {
 				return nil
 			}
@@ -357,6 +399,41 @@ func (s *Store) StartRecoveryReset(address, digest string, p RecoveryProof, send
 		return nil
 	})
 	return issued, err
+}
+
+// StartMemberReset queues the ordinary reset link for somebody without a recovery contact, an
+// invited member: raw goes to userID's own verified address, which must still be email. The
+// link, its send budgets (as for a recovery contact) and its message commit together; m
+// builds the message for the address the link was issued for. ErrRecoveryBudget is a spent
+// budget; ErrNotFound, ErrAddressChanged and ErrEmailUnsettled an account that gets no link.
+func (s *Store) StartMemberReset(org OrgID, userID, email, raw string, ttl time.Duration, send RecoverySend, m func(recipient string) (RecoveryMessage, error), audit *AuditEvent) error {
+	expected, err := canonicalAccountRecipient(email)
+	if err != nil {
+		return ErrAddressChanged
+	}
+	s.prepareAuditForWrite(audit)
+	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		recipient, err := issueAccountTokenTx(tx, org.id, userID, "reset", "email", raw, ttl, func(email string) bool { return email == expected }, true)
+		if err != nil {
+			return err
+		}
+		msg, err := m(recipient)
+		if err != nil {
+			return err
+		}
+		msg.User, send.User, send.ID = userID, userID, msg.ID
+		if err := s.reserveRecoverySendTx(tx, now, send); err != nil {
+			return err
+		}
+		// The replaced link's message must not go out after this one.
+		if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND NOT notice`, userID); err != nil {
+			return err
+		}
+		if err := queueRecoveryMessageTx(tx, now, msg); err != nil {
+			return err
+		}
+		return recordAuditInOrgTx(tx, org.id, audit)
+	})
 }
 
 func recoveryHolderAs(alias string) string {
@@ -509,7 +586,7 @@ func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record
 		if err := putOpaqueRecordTx(tx, org, user, version, next, record, now); err != nil {
 			return err
 		}
-		if err := revokeUserAccessTx(tx, user, now); err != nil {
+		if err := revokeUserAccessTx(tx, user, logoutPasswordReset, now); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM login_failures WHERE user_id=?`, user); err != nil {
@@ -602,7 +679,7 @@ func (s *Store) ReserveRecoveryNotice(m RecoveryMessage) error {
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM recovery_sends WHERE id=?)`, m.ID).Scan(&held); err != nil || held {
 			return err
 		}
-		return reserveRecoverySendTx(tx, now, RecoverySend{ID: m.ID, Channel: m.Channel, User: m.User, Dest: m.Dest, Notice: true})
+		return s.reserveRecoverySendTx(tx, now, RecoverySend{ID: m.ID, Channel: m.Channel, User: m.User, Dest: m.Dest, Notice: true})
 	})
 }
 

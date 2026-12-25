@@ -198,6 +198,10 @@ func main() {
 	}
 	// A crash mid-backup leaves a plaintext snapshot under the data directory.
 	backup.SweepScratch(cfg.DataDir)
+	dbStore.SetRecoveryTextLimit(cfg.RecoveryTextsPerDay)
+	if cfg.Verify != nil {
+		dbStore.SetRecoveryCountryLimit(cfg.Verify.CountryPerDay)
+	}
 	// The environment seeds session limits until an administrator stores their own.
 	if err := dbStore.LoadSessionLimits(store.SessionLimits{Absolute: int64(cfg.SessionTTL / time.Second), Idle: int64(cfg.SessionIdleTTL / time.Second)}); err != nil {
 		log.Fatalf("Session limits: %v", err)
@@ -335,8 +339,8 @@ func main() {
 	work, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
 
-	waitSync := startSyncWorker(ctx, syncEngine)
-	go oauthEngine.StartLogoutWorker(ctx)
+	waitSync := startWorker(ctx, syncEngine.StartWorker)
+	waitLogouts := startWorker(ctx, oauthEngine.StartLogoutWorker)
 
 	// Background housekeeping.
 	go func() {
@@ -443,7 +447,9 @@ func main() {
 	<-sigChan
 
 	gracefulStop(shutdownPlan(cfg.Replicated), server, cancel, cancelWork, map[string]func(context.Context) bool{
-		"the sync worker (an attempt it began stays fenced for operator recovery)": waitSync,
+		"the sync worker (an attempt it began stays fenced for operator recovery)":     waitSync,
+		"the logout worker (an attempt it began is tried again once its lease lapses)": waitLogouts,
+		"password reset requests already answered":                                     server.WaitResets,
 		"the scheduled backup": func(done context.Context) bool {
 			select {
 			case <-backupDone:
@@ -458,7 +464,7 @@ func main() {
 
 // The shutdown budget. A replica keeps serving with /readyz at 503 for readinessDrainDelay,
 // five one-second proxy probes, so it leaves rotation before its listener closes; then the
-// listener drains for httpShutdownTimeout; then deposits, drills and the sync worker get the
+// listener drains for httpShutdownTimeout; then deposits, drills, the sync and the logout worker get the
 // work wait to record outcomes and give back leases. Replicated: 5+5+10 = 20 s, inside the
 // 30 s grace period the replica docs require. One server has no drain: 5+3 = 8 s, inside
 // Docker's default 10 s. TestShutdownBudgetFitsTheGracePeriods holds them there.
@@ -526,14 +532,14 @@ func gracefulStop(plan stopPlan, srv stopper, stopWorkers, cancelWork func(), wa
 	wg.Wait()
 }
 
-// startSyncWorker runs the sync dispatcher. The returned wait blocks until it has
-// returned or done ends, so shutdown does not exit between a delivery's fence and
-// its recorded outcome.
-func startSyncWorker(ctx context.Context, e *sync.Engine) (wait func(context.Context) bool) {
+// startWorker runs a delivery worker until ctx ends. The returned wait blocks until it has
+// returned or done ends, so shutdown does not exit between an attempt and its recorded
+// outcome.
+func startWorker(ctx context.Context, run func(context.Context)) (wait func(context.Context) bool) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		e.StartWorker(ctx)
+		run(ctx)
 	}()
 	return func(done context.Context) bool {
 		select {
@@ -1357,8 +1363,12 @@ func purgeExpired(s *store.Store, now time.Time) error {
 		{"forward-auth codes and sessions", s.DeleteExpiredForwardRows},
 		{"delivered sync events", func() error { return s.DeleteDeliveredSyncEvents(now.Add(-7 * 24 * time.Hour)) }},
 		{"logout deliveries", func() error { return s.Platform().DeleteLogoutDeliveriesOlderThan(now.Add(-7 * 24 * time.Hour)) }},
+		{"old untold logouts", func() error { return s.Platform().GiveUpOldLogouts(now) }},
+		{"failed logouts", func() error { return s.Platform().RequeueFailedLogouts() }},
+		{"app session links", func() error { return s.Platform().DeleteExpiredAppSessionLinks(now) }},
 		{"audit events", func() error { return s.DeleteAuditEventsOlderThan(now.Add(-auditRetention)) }},
 		{"alerts", func() error { return s.DeleteAlertsOlderThan(now.Add(-auditRetention)) }},
+		{"held notices", func() error { return s.DeleteHeldNoticesOlderThan(now.Add(-30 * 24 * time.Hour)) }},
 		{"platform API answers", func() error { return s.Platform().DeleteExpiredPlatformRequests(now) }},
 		{"delivered platform events", func() error { return s.Platform().DeleteDeliveredPlatformEvents(now.Add(-7 * 24 * time.Hour)) }},
 		{"orphaned launcher icons", func() error { _, err := s.DeleteOrphanedLauncherIcons(time.Hour); return err }},

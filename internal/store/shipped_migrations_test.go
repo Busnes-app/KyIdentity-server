@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/sha256"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 var updateShipped = flag.Bool("update-shipped", false, "write testdata/shipped-migrations.txt from this build; run it only on origin/master")
@@ -17,11 +19,22 @@ var updateShipped = flag.Bool("update-shipped", false, "write testdata/shipped-m
 const shippedMigrationsFile = "testdata/shipped-migrations.txt"
 
 // schemaText is the database's schema as text: SQLite's stored DDL, or Postgres's
-// columns, constraints, indexes, views, trigger definitions and function bodies.
+// columns, constraints, indexes, views, trigger definitions and function bodies. It waits
+// for the indexes built outside the migrations: a transaction open in another test process
+// moves them to the background (startPostgresOnlineIndexRetry).
 func schemaText(t *testing.T, s *Store) string {
 	t.Helper()
 	qs := []string{`SELECT type||' '||name||' '||coalesce(sql,'') FROM sqlite_schema WHERE name<>'sqlite_sequence' ORDER BY type,name`}
 	if s.postgres {
+		for end := time.Now().Add(2 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
+			err := s.ensurePostgresOnlineIndexes()
+			if err == nil {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatal("online indexes: ", err)
+			}
+		}
 		in := `IN (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace)`
 		qs = []string{
 			`SELECT table_name||' '||column_name||' '||data_type||' '||is_nullable||' '||coalesce(column_default,'') FROM information_schema.columns WHERE table_schema=current_schema() ORDER BY 1`,
@@ -49,7 +62,7 @@ func schemaText(t *testing.T, s *Store) string {
 			}
 			b.WriteString(line + "\n")
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -95,6 +108,8 @@ func sortedTableSQL(def string) string {
 // is the hash of the schema after one shipped version on one backend, as origin/master
 // built it; every build must build the same. A version not listed has not shipped.
 // After a version merges, append its line (the failure log of this test prints it).
+// Every lower version must have merged by then: a version that merges later still runs earlier
+// in a new database, and changes the hashes after it.
 func TestShippedMigrationsUnchanged(t *testing.T) {
 	backend := "sqlite"
 	if testDatabaseURL() != "" {
@@ -156,6 +171,39 @@ func TestShippedMigrationsUnchanged(t *testing.T) {
 		defer f.Close()
 		if _, err := f.WriteString(out.String()); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// Version 63 shipped before 61 and 62. A database that has it still gets them, and ends as a
+// new one does. A build that knows 63 but not the others compares only the highest version, so
+// it starts on the result: docs/UPGRADES-AND-RECOVERY.md says to stop every older replica first.
+func TestVersions61And62FollowVersion63(t *testing.T) {
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	open := func(path string, known []migration) (schema string, late int) {
+		t.Helper()
+		migrations = known
+		s, err := New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		return schemaText(t, s), count(t, s, `SELECT COUNT(*) FROM schema_migrations WHERE version IN (61,62)`)
+	}
+	dir := t.TempDir()
+	fresh, _ := open(filepath.Join(dir, "fresh.db"), saved)
+	for from := 61; from <= 62; from++ {
+		between := slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= from && m.version <= 62 })
+		path := filepath.Join(dir, strconv.Itoa(from)+".db")
+		if _, late := open(path, between); late != from-61 {
+			t.Fatalf("a build without versions %d to 62 has %d of them", from, late)
+		}
+		if upgraded, late := open(path, saved); late != 2 || upgraded != fresh {
+			t.Fatalf("versions %d to 62 after 63: %d present, same schema as a new database: %v", from, late, upgraded == fresh)
+		}
+		if after, _ := open(path, between); after != fresh {
+			t.Fatalf("the build without versions %d to 62 changed the schema", from)
 		}
 	}
 }
