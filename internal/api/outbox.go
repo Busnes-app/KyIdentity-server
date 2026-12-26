@@ -2,17 +2,14 @@ package api
 
 import (
 	"context"
-	"errors"
 	"log"
 	"sync"
 )
 
 // A send can wait tens of seconds for a slow relay or provider: at most outboxSending of them
-// run at once in a server, and outboxTotal counts those that wait too. The last in line then
+// run at once in a server, and outboxTotal counts those that wait or are being prepared too. The last in line then
 // still goes out before a code in it expires (10 minutes).
 const outboxSending, outboxTotal = 8, 64
-
-var errOutboxFull = errors.New("too many messages are waiting to be sent")
 
 // outbox sends what a request started, after its answer and outside database admission.
 type outbox struct {
@@ -32,41 +29,37 @@ type outgoing struct {
 
 // goSend runs prepare on its own goroutine under the request's place, as goDB does. The message
 // it returns, if any, is sent after the place was given back; done has a place again. With too
-// many waiting the message isn't sent and done hears errOutboxFull. Nothing here reaches the
-// answer.
+// many waiting prepare doesn't run: a link nobody gets must not replace the one they have.
+// Nothing here reaches the answer.
 func (o *outbox) goSend(ctx context.Context, prepare func() *outgoing) {
+	select {
+	case o.total <- struct{}{}:
+	default:
+		log.Print("outbox: full, a message was not prepared or sent")
+		return
+	}
 	permit, _ := ctx.Value(dbPermitKey{}).(*dbPermit)
 	o.background.Add(1)
+	leave := func() { <-o.total; o.background.Done() }
 	goDB(ctx, func() {
 		m := prepare()
 		if m == nil {
-			o.background.Done()
-			return
-		}
-		done := func(err error) {
-			if m.done != nil {
-				m.done(err)
-			}
-		}
-		select {
-		case o.total <- struct{}{}:
-		default:
-			defer o.background.Done()
-			log.Print("outbox: full, a message was not sent")
-			done(errOutboxFull)
+			leave()
 			return
 		}
 		go func() { // goDB gives the place back now
-			defer o.background.Done()
-			defer func() { <-o.total }()
+			defer leave()
 			o.sending <- struct{}{}
 			err := m.send()
 			<-o.sending
-			if permit != nil && m.done != nil {
+			if m.done == nil {
+				return
+			}
+			if permit != nil {
 				permit.active <- struct{}{}
 				defer func() { <-permit.active }()
 			}
-			done(err)
+			m.done(err)
 		}()
 	})
 }
