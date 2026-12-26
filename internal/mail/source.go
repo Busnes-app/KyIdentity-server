@@ -27,11 +27,11 @@ func RuntimeSource(s store.Settings, key []byte, hosted bool, deployment string,
 }
 
 // DeploymentEmail builds the Twilio Email sender, or nil when the deployment has none.
-func DeploymentEmail(c *config.EmailConfig) (*TwilioEmail, error) {
+func DeploymentEmail(c *config.EmailConfig, issuer string) (*TwilioEmail, error) {
 	if c == nil {
 		return nil, nil
 	}
-	return NewTwilioEmail(c.KeySID, c.Secret(), c.From, nil)
+	return NewTwilioEmail(c.KeySID, c.Secret(), c.From, issuer, nil)
 }
 
 func ParseHostedSMTP(raw string) (*Settings, error) {

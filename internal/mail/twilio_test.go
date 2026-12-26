@@ -78,7 +78,7 @@ func TestTwilioEmailNativeSubmissionAndPoll(t *testing.T) {
 	}))
 	defer server.Close()
 	target, _ := url.Parse(server.URL)
-	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", emailTestTransport{target})
+	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", "https://id.example.test", emailTestTransport{target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestTwilioEmailAmbiguousAndRefusedSubmissionsNeverRetry(t *testing.T) {
 			}))
 			defer server.Close()
 			target, _ := url.Parse(server.URL)
-			sender, _ := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", emailTestTransport{target})
+			sender, _ := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", "https://id.example.test", emailTestTransport{target})
 			_, err := sender.Submit(t.Context(), Delivery{ID: "d", To: "contact@elsewhere.test", Subject: "Recovery", Body: "code"})
 			expected := ErrEmailUncertain
 			if status == 400 || status == 429 {
@@ -140,7 +140,7 @@ func TestRuntimeSourceSendsThroughTwilioEmail(t *testing.T) {
 	}))
 	defer server.Close()
 	target, _ := url.Parse(server.URL)
-	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", emailTestTransport{target})
+	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", "https://id.example.test", emailTestTransport{target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestTwilioEmailContentTemplatesHaveDefaults(t *testing.T) {
 	}))
 	defer server.Close()
 	target, _ := url.Parse(server.URL)
-	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", emailTestTransport{target})
+	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", "https://id.example.test", emailTestTransport{target})
 	if err != nil {
 		t.Fatal(err)
 	}

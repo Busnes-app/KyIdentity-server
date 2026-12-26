@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{{.Subject}}</title>
+<style>
+:root { color-scheme: light dark; }
+@media (prefers-color-scheme: dark) {
+  .bg { background-color: {{.Dark.Bg}} !important; }
+  .panel { background-color: {{.Dark.Panel}} !important; border-color: {{.Dark.Line}} !important; }
+  .ink { color: {{.Dark.Ink}} !important; }
+  .strong { color: {{.Dark.Strong}} !important; }
+  .link { color: {{.Dark.Accent}} !important; }
+  .code { background-color: {{.Dark.Soft}} !important; color: {{.Dark.Strong}} !important; }
+  .button { background-color: {{.Dark.Accent}} !important; color: {{.Dark.ButtonText}} !important; }
+}
+</style>
+</head>
+<body class="bg" style="margin:0;padding:0;background-color:{{$.Light.Bg}};">
+<table role="presentation" class="bg" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:{{$.Light.Bg}};">
+<tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:560px;table-layout:fixed;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+<tr><td class="strong" style="padding:0 4px 12px;font-size:16px;line-height:24px;font-weight:700;color:{{$.Light.Strong}};">{{.Name}}</td></tr>
+<tr><td class="panel" style="padding:28px 24px 12px;background-color:{{$.Light.Panel}};border:1px solid {{$.Light.Line}};border-radius:10px;overflow-wrap:anywhere;word-break:break-word;">
+<h1 class="strong" style="margin:0 0 16px;font-size:22px;line-height:30px;font-weight:700;color:{{$.Light.Strong}};">{{.Subject}}</h1>
+{{- range .Paragraphs}}
+{{- if .Code}}
+<p class="code" style="margin:0 0 16px;padding:16px 8px;background-color:{{$.Light.Soft}};border-radius:8px;text-align:center;font-size:32px;line-height:40px;font-weight:700;letter-spacing:4px;color:{{$.Light.Strong}};-webkit-user-select:all;user-select:all;">{{.Code}}</p>
+{{- end}}
+{{- if .Button}}
+<p style="margin:0 0 12px;"><a class="button" href="{{.Button}}" style="display:inline-block;padding:12px 24px;background-color:{{$.Light.Accent}};border-radius:8px;font-size:16px;line-height:24px;font-weight:600;color:{{$.Light.ButtonText}};text-decoration:none;">Open link</a></p>
+<p style="margin:0 0 16px;font-size:13px;line-height:20px;"><a class="link" href="{{.Button}}" style="color:{{$.Light.Accent}};word-break:break-all;">{{.Button}}</a></p>
+{{- else if .Token}}
+<p class="code" style="margin:0 0 16px;padding:12px;background-color:{{$.Light.Soft}};border-radius:8px;font-family:Consolas,Menlo,monospace;font-size:15px;line-height:24px;word-break:break-all;color:{{$.Light.Strong}};-webkit-user-select:all;user-select:all;">{{.Token}}</p>
+{{- else}}
+<p class="ink" style="margin:0 0 16px;font-size:16px;line-height:25px;color:{{$.Light.Ink}};">{{range .Parts}}{{if .Break}}<br>{{else if .URL}}<a class="link" href="{{.URL}}" style="color:{{$.Light.Accent}};word-break:break-all;">{{.URL}}</a>{{else}}{{.Text}}{{end}}{{end}}</p>
+{{- end}}
+{{- end}}
+</td></tr>
+<tr><td class="ink" style="padding:16px 4px 0;font-size:13px;line-height:20px;color:{{$.Light.Ink}};">{{.Footer}}</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

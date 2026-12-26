@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"html"
 	"io"
 	"log"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 )
 
@@ -61,20 +61,30 @@ func submitOnce(d DeliverySender, to, subject, body string) error {
 type TwilioEmail struct {
 	key, secret string
 	from        *netmail.Address
+	origin      string
 	client      *http.Client
 }
 
-func NewTwilioEmail(key, secret, from string, transport http.RoundTripper) (*TwilioEmail, error) {
+// NewTwilioEmail: origin is this server's own address, the only one a message links to.
+func NewTwilioEmail(key, secret, from, origin string, transport http.RoundTripper) (*TwilioEmail, error) {
 	address, err := netmail.ParseAddress(from)
 	if err != nil || strings.ContainsAny(from, "\r\n") || address.Name == "" || !emailKeyID.MatchString(key) || len(secret) < 16 || len(secret) > 256 || strings.ContainsAny(secret, "\r\n\x00") {
 		return nil, errors.New("email: invalid deployment configuration")
 	}
-	return &TwilioEmail{key: key, secret: secret, from: address, client: &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &TwilioEmail{key: key, secret: secret, from: address, origin: origin, client: &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func (t *TwilioEmail) Submit(ctx context.Context, d Delivery) (Submission, error) {
 	to, err := netmail.ParseAddress(d.To)
 	if err != nil || to.Name != "" || strings.ContainsAny(d.To+d.Subject, "\r\n") || !emailDeliveryID.MatchString(d.ID) || len(d.Body) > 256<<10 {
+		return Submission{}, ErrEmailRefused
+	}
+	brand := kyMail
+	if config.HostedBuild {
+		brand = krotriMail
+	}
+	page, err := mailHTML(brand, t.origin, d.Subject, d.Body)
+	if err != nil {
 		return Submission{}, ErrEmailRefused
 	}
 	type address struct {
@@ -88,7 +98,7 @@ func (t *TwilioEmail) Submit(ctx context.Context, d Delivery) (Submission, error
 		Content map[string]string `json:"content"`
 		Tags    map[string]string `json:"tags"`
 	}{
-		From: address{Address: t.from.Address, Name: t.from.Name}, To: []address{{Address: to.Address, Variables: map[string]string{"ky_subject": d.Subject, "ky_text": d.Body, "ky_html": "<pre>" + html.EscapeString(d.Body) + "</pre>"}}}, Content: map[string]string{"subject": "{{ ky_subject | default: '' }}", "text": "{{ ky_text | default: '' }}", "html": "{{ ky_html | default: '' }}"}, Tags: map[string]string{"ky_delivery": d.ID},
+		From: address{Address: t.from.Address, Name: t.from.Name}, To: []address{{Address: to.Address, Variables: map[string]string{"ky_subject": d.Subject, "ky_text": d.Body, "ky_html": page}}}, Content: map[string]string{"subject": "{{ ky_subject | default: '' }}", "text": "{{ ky_text | default: '' }}", "html": "{{ ky_html | default: '' }}"}, Tags: map[string]string{"ky_delivery": d.ID},
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {

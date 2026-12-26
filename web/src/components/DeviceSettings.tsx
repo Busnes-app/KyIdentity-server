@@ -32,6 +32,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { names } from '../brand';
+import { pairedSince } from '../pairing';
 
 /** Which account-security change the step-up prompt is currently gating. */
 type PendingAction = 'totp' | 'recovery-codes' | 'passkey-enroll' | 'passkey-delete';
@@ -199,12 +200,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
       try {
         const nextDevices = await apiJson('/api/user/devices', parseDevices);
         setDevices(nextDevices);
-        const paired = nextDevices.some((dev) => {
-          if (!pairDeviceIdsBefore.has(dev.id) && dev.pushToken) return true;
-          const seenAt = new Date(dev.lastSeenAt || dev.createdAt).getTime();
-          return Boolean(dev.pushToken) && Number.isFinite(seenAt) && seenAt >= pairStartedAt - 2000;
-        });
-        if (paired) {
+        if (pairedSince(nextDevices, pairDeviceIdsBefore, pairStartedAt)) {
           closePairModal();
           onUserUpdate();
         }
