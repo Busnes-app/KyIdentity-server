@@ -62,6 +62,12 @@ type Alert struct {
 	Delivery       AlertDelivery `json:"delivery"`
 }
 
+// What a delivery that was not tried stores as its error.
+const (
+	alertHeldBack = "held back: the recipient's email is not settled"
+	alertNoReader = "recipient may no longer read alerts"
+)
+
 // AlertDelivery summarises the mail queued for one alert; LastError is the latest send
 // failure (or, failing that, skip reason) so a broken relay stays visible on the inbox.
 type AlertDelivery struct {
@@ -890,9 +896,9 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		}
 		if !ok || unsettled {
 			if ok {
-				_, err = tx.Exec(`UPDATE alert_deliveries SET last_error='held back: the recipient''s email is not settled', next_attempt_at=?, lease_until_ms=0, updated_at=? WHERE id=?`, now.Add(heldMailWait), now, d.id)
+				_, err = tx.Exec(`UPDATE alert_deliveries SET last_error=?, next_attempt_at=?, lease_until_ms=0, updated_at=? WHERE id=?`, alertHeldBack, now.Add(heldMailWait), now, d.id)
 			} else {
-				_, err = tx.Exec(`UPDATE alert_deliveries SET status='skipped', last_error='recipient may no longer read alerts', updated_at=? WHERE id=?`, now, d.id)
+				_, err = tx.Exec(`UPDATE alert_deliveries SET status='skipped', last_error=?, updated_at=? WHERE id=?`, alertNoReader, now, d.id)
 			}
 			if err == nil {
 				err = tx.Commit()

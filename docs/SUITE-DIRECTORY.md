@@ -484,7 +484,8 @@ second `emails` entry:
   another account has it or an administrator's is managed here: the refused value stays as it was
   (`emailKept`, `usernameKept`, `displayNameKept`). An upstream may repeat that,
   and its update that enables the account again is treated the same way. The next one that only
-  changes the email gets the `409`.
+  changes the email gets the `409`. A deleted account that can still be restored keeps all three
+  whatever the upstream sends, and only its active flag changes.
   Whenever another email was named and the present one stays, for whatever reason the change was
   refused (another account has the email, the account is an administrator's, or something else in
   the same request can't be applied), and whether or not KyPost has the account, it
