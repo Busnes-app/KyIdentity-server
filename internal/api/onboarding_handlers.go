@@ -67,11 +67,12 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 	// The sink is decided on the address read in the issuing transaction, not on u: a
 	// change to a real address in between falls back to mail and returns no token.
 	var raw, recipient string
+	ordinaryOnly := !accessFromContext(r.Context()).Admin // permRecovery, again under the lock
 	var settings *mail.Settings
 	var err error
 	if send && kind == "activation" && h.activationSink && isTestAddress(u.Email) {
 		pending := h.audit.Prepare("admin.account_link_issued", actor.ID, actor.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind, "delivery": "sink"})
-		raw, err = org.IssueManualTokenIf(u.ID, kind, ttl, pending.Row, isTestAddress)
+		raw, err = org.IssueManualTokenIf(u.ID, kind, ttl, pending.Row, ordinaryOnly, isTestAddress)
 		if err == nil {
 			pending.Committed()
 			return map[string]any{"kind": kind, "delivery": "sink", "expiresAt": time.Now().UTC().Add(ttl), "link": h.link(kind, raw)}, nil // the link rides a header, see AdminIssueLink
@@ -106,7 +107,7 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 	if send {
 		raw, recipient, err = org.IssueAccountTokenToEmail(u.ID, kind, ttl, pending.Row)
 	} else {
-		raw, err = org.IssueAccountToken(u.ID, kind, "manual", ttl, pending.Row)
+		raw, err = org.IssueManualTokenIf(u.ID, kind, ttl, pending.Row, ordinaryOnly, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -161,6 +162,8 @@ func (h *OnboardingHandler) AdminIssueLink(kind string) http.HandlerFunc {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		out, err := h.issue(r, admin, u, kind, req.Send || staffCustomerOrg(r))
 		switch {
+		case errors.Is(err, store.ErrAdminAccount):
+			writeForbidden(w)
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, `{"error":"link_not_applicable","error_description":"Activation links are for pending accounts and reset links for active ones"}`, http.StatusConflict)
 		case errors.Is(err, store.ErrEmailUnsettled):
