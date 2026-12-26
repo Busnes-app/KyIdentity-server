@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -360,7 +359,7 @@ func (g guidedHandler) recoveryVerify(w http.ResponseWriter, r *http.Request, se
 		}, g.s.openContact)
 	}, nil)
 	if ok {
-		goDB(r.Context(), func() { g.s.reportVerifiedCode(context.Background(), proved, req.Code) })
+		g.s.onboarding.outbox.goSend(r.Context(), func() *outgoing { return g.s.verifiedCodeReport(proved, req.Code) })
 	}
 }
 
