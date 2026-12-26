@@ -48,11 +48,14 @@ func TestUpgradeCopiesAuditFacts(t *testing.T) {
 	f.auditRow(org, "auth.password_reset", f.holder.ID, "success", "{}", now.Add(-auditFactsKept-time.Hour))
 	f.auditRow(org, logoutGivenUpAction, home, "failure", `{"clientId":"app","app":"First","count":2,"reason":"r"}`, now.Add(-3*time.Hour))
 	f.auditRow(org, logoutGivenUpAction, "gone", "failure", `{"clientId":"app","app":"Second","count":1,"reason":"r"}`, now.Add(-2*time.Hour))
-	f.auditRow(org, logoutGivenUpAction, home, "failure", `not json`, now)
+	f.auditRow(org, logoutGivenUpAction, "unread", "failure", `not json`, now)
 	f.auditRow(nil, logoutGivenUpAction, home, "failure", `{"clientId":"app","app":"Platform","count":1,"reason":"r"}`, now)
 
-	f.ok(f.s.migrate())
-	f.ok(f.s.copyAuditFacts(now)) // every later start
+	f.ok(f.s.migrate()) // the first start after the upgrade copies them
+	if n := count(t, f.s, `SELECT (SELECT COUNT(*) FROM password_resets)*10+(SELECT COUNT(*) FROM logouts_given_up)`); n != 13 {
+		t.Fatalf("the upgrade itself left %d, want 1 reset and 3 given-up sign-outs", n)
+	}
+	f.ok(f.s.migrate()) // every later start changes nothing
 	mustExec(t, f.s, `DELETE FROM audit_events`)
 
 	if got := resetAt(t, f.s, home); !got.Equal(last) {
@@ -75,7 +78,7 @@ func TestUpgradeCopiesAuditFacts(t *testing.T) {
 	if notice, err = f.s.DefaultOrg().RecoveryNotice(home); err != nil || notice != "" {
 		t.Fatalf("another organisation reads %q, %v", notice, err)
 	}
-	for user, want := range map[string]LogoutGivenUp{home: {"First", 2, now.Add(-3 * time.Hour)}, "gone": {"Second", 1, now.Add(-2 * time.Hour)}} {
+	for user, want := range map[string]LogoutGivenUp{home: {"First", 2, now.Add(-3 * time.Hour)}, "gone": {"Second", 1, now.Add(-2 * time.Hour)}, "unread": {"unknown app", 1, now}} {
 		got, err := f.o.logoutsGivenUp(user)
 		f.ok(err)
 		if len(got) != 1 || got[0].App != want.App || got[0].Count != want.Count || !got[0].At.Equal(want.At) {
@@ -203,7 +206,8 @@ func TestAuditRowsEndOnlyOnceTheirFactsAreKept(t *testing.T) {
 	}
 	got, err := f.o.logoutsGivenUp(user)
 	f.ok(err)
-	if len(got) != 1 || got[0].App != "App" || got[0].Count != 3 || !got[0].At.Equal(at) {
+	slices.SortFunc(got, func(a, b LogoutGivenUp) int { return strings.Compare(a.App, b.App) })
+	if len(got) != 2 || got[0].App != "App" || got[0].Count != 3 || !got[0].At.Equal(at) || got[1].App != "unknown app" || got[1].Count != 1 {
 		t.Fatalf("given up: %+v", got)
 	}
 
@@ -218,20 +222,29 @@ func TestAuditRowsEndOnlyOnceTheirFactsAreKept(t *testing.T) {
 	}
 }
 
-// Rows that can't be copied neither end the copy early nor repeat it for ever.
+// More rows than one transaction takes are all copied, resets too, and nothing is left to do.
 func TestAuditFactsAreCopiedInBatches(t *testing.T) {
 	t.Parallel()
 	f := newReasonFixture(t)
 	now := time.Now().UTC()
-	const rows = 2*auditFactsBatch + 1
-	mustExec(t, f.s, `INSERT INTO audit_events(org_id,id,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at)
+	const people = 2*auditFactsBatch + 1
+	mustExec(t, f.s, `UPDATE orgs SET max_seats=? WHERE id=?`, people+10, f.holder.orgID)
+	mustExec(t, f.s, `INSERT INTO users(id,org_id,username,display_name,email,password_hash,role,status,created_at,updated_at)
  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
- SELECT ?,'row-'||(10000+i),?,?,'user','','','failure',CASE WHEN i<=? THEN 'not json' ELSE '{"app":"App","count":1}' END,? FROM n`,
-		rows, f.holder.orgID, logoutGivenUpAction, f.member.ID, auditFactsBatch, now)
-	for range 2 {
-		f.ok(f.s.copyAuditFacts(now))
-		if n := count(t, f.s, `SELECT COUNT(*) FROM logouts_given_up`); n != rows-auditFactsBatch {
-			t.Fatalf("%d facts, want %d", n, rows-auditFactsBatch)
+ SELECT 'many-'||i,?,'many-'||i,'M','many-'||i||'@example.test','','user','active',?,? FROM n`, people, f.holder.orgID, now, now)
+	for action, outcome := range map[string]string{"auth.password_reset": "success", logoutGivenUpAction: "failure"} {
+		mustExec(t, f.s, `INSERT INTO audit_events(org_id,id,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at)
+ SELECT org_id,?||id,?,id,'user','','',?,CASE WHEN id<'many-5' THEN 'not json' ELSE '{"app":"App","count":1}' END,? FROM users WHERE id LIKE 'many-%'`, action, action, outcome, now)
+	}
+	f.ok(f.s.copyAuditFacts(now))
+	for _, table := range []string{"password_resets", "logouts_given_up"} {
+		if n := count(t, f.s, `SELECT COUNT(*) FROM `+table); n != people {
+			t.Fatalf("%d rows in %s, want %d", n, table, people)
+		}
+	}
+	for _, from := range []string{resetFactsSQL, givenUpFactsSQL, givenUpErasedSQL} {
+		if work, err := f.s.hasWork(`SELECT EXISTS(SELECT 1`+from+`)`, now.Add(-auditFactsKept)); err != nil || work {
+			t.Fatalf("work left: %v, %v", work, err)
 		}
 	}
 }
@@ -258,5 +271,8 @@ func TestLogoutGivenUpAfterErasureNamesNobody(t *testing.T) {
 	f.ok(f.s.copyAuditFacts(now))
 	if n := count(t, f.s, `SELECT COUNT(*) FROM logouts_given_up`); n != 0 {
 		t.Fatalf("%d facts name the erased person", n)
+	}
+	if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE action=? AND target_id=?`, logoutGivenUpAction, f.member.ID); n != 0 {
+		t.Fatalf("%d audit rows of an earlier release name the erased person", n)
 	}
 }

@@ -923,7 +923,8 @@ func (s *Store) reconcileOnStart(known int) error {
 	if err := s.reconcileSyncEvents(known >= 41); err != nil {
 		return err
 	}
-	// Facts an earlier release wrote only to the audit trail.
+	// Facts an earlier release wrote only to the audit trail. known is the newest version of
+	// this binary, not of the database before the start: only a test with a shorter list is below.
 	if known >= auditFactsVersion {
 		if err := s.copyAuditFacts(time.Now().UTC()); err != nil {
 			return err
