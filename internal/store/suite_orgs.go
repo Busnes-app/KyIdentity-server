@@ -60,8 +60,9 @@ func replayOrgExportFeedTx(tx *sql.Tx) error {
 	return err
 }
 
-// exportEndDueSQL: the org's deletion date has passed and the apps haven't been told.
-const exportEndDueSQL = `status='deletion_scheduled' AND delete_after<=unixepoch() AND export_ended_for IS DISTINCT FROM delete_after`
+// exportEndDueSQL: the org's deletion date has passed and the apps haven't been told. A held
+// org's export is closed already, and its date moves when the hold ends.
+const exportEndDueSQL = `status='deletion_scheduled' AND restore_hold='' AND delete_after<=unixepoch() AND export_ended_for IS DISTINCT FROM delete_after`
 
 // EndDueExports gives every org whose deletion date has passed a new revision, once per
 // date. orgExportSQL closes the export by the clock alone, and the apps only read orgs whose
