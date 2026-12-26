@@ -396,13 +396,21 @@ func canonicalJSON(v any) string {
 	return string(b)
 }
 
-// mailInvite mails an activation link. A failure is audited; the invite can be sent again.
+// memberAddressNotice tells an invited member of a customer org that the account holder,
+// whoever holds the account later, can read their sign-in email (owner, 25 Dec 2026).
+const memberAddressNotice = "The person who manages your organization's account can see this email address.\r\n\r\n"
+
 // inviteMailBody is the multi-tenant activation mail (PlatformActivationTTL).
 func inviteMailBody(issuer string, inv *store.Invite) string {
+	notice := ""
+	if inv.Member {
+		notice = memberAddressNotice
+	}
 	return "Hello " + inv.Name + ",\r\n\r\nAn account for " + inv.Email + " was created for you. Open this link within 7 days to choose a password:\r\n\r\n" +
-		issuer + "/activate?token=" + inv.Raw + "\r\n\r\nIf you did not expect this, ignore this message.\r\n"
+		issuer + "/activate?token=" + inv.Raw + "\r\n\r\n" + notice + "If you did not expect this, ignore this message.\r\n"
 }
 
+// mailInvite mails an activation link. A failure is audited; the invite can be sent again.
 func (h *PlatformHandler) mailInvite(r *http.Request, send func(to, subject, body string) error, inv *store.Invite) {
 	if h.sinkRecipient(inv) {
 		h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.activation_link_captured", "success", map[string]any{"user_id": inv.UserID})

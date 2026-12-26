@@ -239,10 +239,9 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 	if primaryAllocated && verified == nil {
 		verified = &now
 		source = "suite_allocation"
-	} else if source == "suite_allocation" && old != "" && old != addr {
-		// Only the old binding proves this primary, which stays: nothing else could confirm it.
-		// Independent email or installer verification survives a binding change. For an older
-		// writer SQL revokes the proof.
+	} else if old != "" && old != addr && (source == "suite_allocation" || deliveryMailbox(u.Email) == old) {
+		// The primary address stays, whatever confirmed it: the person would go on signing in
+		// with a mailbox that is no longer theirs.
 		return nil, false, ErrMailboxSignsIn
 	}
 	if _, err := tx.Exec(`UPDATE users SET mailbox_address=?, email_verified_at=?, email_verified_source=?, updated_at=? WHERE org_id=? AND id=?`, addr, verified, source, now, org, userID); err != nil {
