@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"strings"
 )
 
@@ -65,11 +66,25 @@ func (o *OrgStore) namePeople(ctx context.Context, events []AuditEvent) error {
 	return rows.Err()
 }
 
+// alertNamesTitles are the alert rules whose text named people before 5c4d7559, each with the
+// title its alerts get at the upgrade. A stored text doesn't show which release wrote it.
+var alertNamesTitles = map[string]string{
+	"privilege_change":      "Privileges changed",
+	"recovery_use":          "Recovery used",
+	"push_fatigue":          "Unanswered sign-in pushes",
+	"mfa_reset_approved":    "Customer MFA reset approved",
+	"connector_credentials": "Connector credentials changed",
+	"access_removal_failed": "Scheduled access removal failed",
+	"login_failures":        "Repeated login failures",
+}
+
+const alertNamesSummary = "See the audit log for who and when."
+
 // auditNamesPage bounds the rows migrateAuditNames holds at once.
 const auditNamesPage = 500
 
-// migrateAuditNames (schema version 70) takes the names of people out of rows written by
-// earlier releases. The rows stay, with the IDs they always had.
+// migrateAuditNames (schema version 70) takes the names of people out of the audit rows
+// and alerts written by earlier releases. Both stay, with the IDs they always had.
 func migrateAuditNames(tx *sql.Tx) error {
 	labels := make([]string, 0, len(systemActorIDs))
 	for label := range systemActorIDs {
@@ -77,6 +92,14 @@ func migrateAuditNames(tx *sql.Tx) error {
 	}
 	fixed, list := inListSQL("actor_username", labels)
 	if _, err := tx.Exec(`UPDATE audit_events SET actor_username='' WHERE actor_username<>'' AND NOT (`+fixed+`)`, list); err != nil {
+		return err
+	}
+	for rule, title := range alertNamesTitles {
+		if _, err := tx.Exec(`UPDATE alerts SET title=?,summary=? WHERE rule=?`, title, alertNamesSummary, rule); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE alerts SET acknowledged_by=NULL WHERE acknowledged_by IS NOT NULL AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=alerts.acknowledged_by)`); err != nil {
 		return err
 	}
 	for after := ""; ; {
@@ -122,6 +145,10 @@ func migrateAuditNames(tx *sql.Tx) error {
 	}
 }
 
+// auditExportFilterKeys are what the filter of an export's row may hold (ExportAuditEvents):
+// earlier releases kept what was typed.
+var auditExportFilterKeys = map[string]bool{"actorFiltered": true, "targetFiltered": true, "targetTypeFiltered": true, "actionFiltered": true, "outcome": true, "from": true, "to": true}
+
 // withoutNames drops the fields earlier releases kept a person's name or address in, and
 // reports whether there was one. Everything else keeps its exact value.
 func withoutNames(action, details string) (string, bool, error) {
@@ -145,12 +172,11 @@ func withoutNames(action, details string) (string, bool, error) {
 		delete(d, "recipients") // IDs since this version
 	}
 	changed := len(d) != n
-	if strings.HasPrefix(action, "admin.audit_export") { // the filter as it was typed
+	if strings.HasPrefix(action, "admin.audit_export") {
 		var filter map[string]json.RawMessage
 		if json.Unmarshal(d["filter"], &filter) == nil {
 			f := len(filter)
-			delete(filter, "actor")
-			delete(filter, "target")
+			maps.DeleteFunc(filter, func(key string, _ json.RawMessage) bool { return !auditExportFilterKeys[key] })
 			if len(filter) != f {
 				b, err := json.Marshal(filter)
 				if err != nil {

@@ -10,6 +10,9 @@ An event names people by ID only. The page shows the username the account has no
 event's target; once the account is gone, the ID is what remains. Exports carry the IDs.
 Events from before schema version 70 lost the usernames, device names and mail addresses
 they held at the upgrade. Every event stays, with its time, action, IDs and outcome.
+Events recorded before the version of 12 December 2026 also hold the caller's IP address
+and user agent. The upgrade leaves those, because they are evidence; they go when the event
+is deleted after 180 days.
 
 The audit log page filters by actor (id or username), target id, action prefix (for
 example `oauth.` covers every OAuth event), outcome and a time range entered in the
@@ -77,8 +80,8 @@ re-alerted.
 Repeats fold into one open alert per rule and subject with a count; an acknowledged
 alert reopens on the next occurrence rather than hiding it; an outage stays one alert
 for its whole duration, resolves itself when deliveries succeed again, and a later
-failure opens a fresh one. Alert text names the account, connector or app and nothing
-else: the audit details behind it, and any recovery code or credential, never reach the
+failure opens a fresh one. Alert text names the account (by ID), connector or app and nothing
+else (alerts from before schema version 70 got a general text at the upgrade): the audit details behind it, and any recovery code or credential, never reach the
 alert, the mail or the page. Recipients (`PUT /api/admin/alerts/settings`, administrators
 with step-up, usernames on the wire) must be administrators or auditors when configured
 and are checked again before each message; anyone who has since lost that access is
