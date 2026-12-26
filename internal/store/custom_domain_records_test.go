@@ -409,6 +409,90 @@ func TestDomainRotationRequests(t *testing.T) {
 	}
 }
 
+// Reports and requests that arrive together, as from several replicas, are decided one after
+// the other: the highest report_seq stays, and one request opens.
+func TestDomainRecordsConcurrentWrites(t *testing.T) {
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	org, h := f.org("cust_race")
+	f.served()
+	d := f.bound(org, h, "acme.com")
+	rev, label := f.revision(d.ID), testLabel("a")
+	if err := f.s.SetDomainDKIMLabel(ctx, "kypost", d.ID, rev, label); err != nil {
+		t.Fatal(err)
+	}
+	const writers = 8
+	together := func(write func(i int) error) []error {
+		errs, start := make([]error, writers), make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range writers {
+			wg.Go(func() {
+				<-start
+				errs[i] = write(i)
+			})
+		}
+		close(start)
+		wg.Wait()
+		return errs
+	}
+	now := time.Now()
+	for round := range int64(10) {
+		seq := func(i int) int64 { return round*writers + int64(writers-i) }
+		for i, err := range together(func(i int) error {
+			return f.s.SetDomainMailStatus(ctx, "kypost", d.ID, readyReport("acme.com", label, rev, seq(i), now))
+		}) {
+			var stale StaleReportError
+			if err != nil && (!errors.As(err, &stale) || int64(stale) <= seq(i)) {
+				t.Fatalf("round %d, report %d: %v", round, seq(i), err)
+			}
+		}
+		var raw string
+		if err := f.s.rdb.QueryRow(`SELECT mail_status FROM org_domains WHERE id=?`, d.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if m, ok := parseMailStatus(raw); !ok || m.ReportSeq != (round+1)*writers {
+			t.Fatalf("round %d stored %s", round, raw)
+		}
+
+		opened := 0
+		for _, err := range together(func(int) error {
+			return f.s.RequestDomainRotation(ctx, org, h.ID, d.ID, &AuditEvent{ActorID: h.ID})
+		}) {
+			if err == nil {
+				opened++
+			} else if !errors.Is(err, ErrRotationOpen) {
+				t.Fatal(err)
+			}
+		}
+		rows, err := f.s.Platform().DomainRotations("kypost", "")
+		if err != nil || opened != 1 || len(rows) != 1 {
+			t.Fatalf("round %d: %d requests opened, listed %+v (%v)", round, opened, rows, err)
+		}
+		outcomes := []string{"started", "refused"}
+		answered := 0
+		for _, err := range together(func(i int) error {
+			return f.s.AnswerDomainRotation(ctx, "kypost", d.ID, rows[0].Request, outcomes[i%2])
+		}) {
+			if err == nil {
+				answered++
+			} else if !errors.Is(err, ErrRotationClosed) {
+				t.Fatal(err)
+			}
+		}
+		if answered != writers/2 {
+			t.Fatalf("round %d: %d answers accepted", round, answered)
+		}
+		if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE action=?`, "custom_domain.rotation_answered"); n != int(round)+1 {
+			t.Fatalf("round %d: %d answers recorded", round, n)
+		}
+	}
+}
+
+// Migration 72 changes a table that the feeds and the holder's page read.
+func TestPostgresDomainDKIMRecordsMigrationDoesNotHoldUpReads(t *testing.T) {
+	migrationDoesNotHoldUpSignIns(t, 72, "org_domains")
+}
+
 // The migration drops version 1 reports, and running it again changes nothing else.
 func TestDomainDKIMRecordsMigrationClearsOldReports(t *testing.T) {
 	f := newDomainFixture(t)
