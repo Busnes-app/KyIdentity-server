@@ -54,6 +54,10 @@ type Server struct {
 	powAdmission *dbAdmission
 	purge        purgeQueue
 	mux          *http.ServeMux
+	// answerMinimum is the least time a route that takes a name needs for its answer
+	// (holdAnswers); answers counts them, lateAnswers those that took longer.
+	answerMinimum        time.Duration
+	answers, lateAnswers atomic.Uint64
 	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
 	pow *auth.PoW
 	// sweptAt is when refreshSpray last left no expired sign-in handle behind (unix ns):
@@ -119,6 +123,7 @@ func NewServer(
 		admission:   newDBAdmission(admissionLimit),
 		hosted:      config.HostedBuild,
 	}
+	srv.answerMinimum = answerMinimum
 	srv.purge = newPurgeQueue(srv.admission)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
@@ -182,7 +187,7 @@ func NewServer(
 	srv.mux = mux
 
 	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux))))), mux, requestDeadline)
+	handler := withDeadline(srv.holdAnswers(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux)))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
@@ -302,18 +307,18 @@ func (s *Server) routes() *http.ServeMux {
 	pow := s.requirePoW
 	// OPAQUE sign-in: the password never reaches the server (no /api/auth/login).
 	prover := s.prover()
-	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) })))))
+	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.loginGate(preAuth(pow("login", "username")(evenAnswer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) }))))))
 	// Its own bucket, sized for an office's 9 am: a finish spends a handle only start mints.
 	// The shared bucket is spent with the handle (RateLimitWithWrite, TakeOpaqueLogin).
-	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimitWithWrite("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) }))))
+	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimitWithWrite("login_finish", 300, 5)(preAuth(evenAnswer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) })))))
 	// The self-hosted legacy upgrade (design §4.3): 404 unless the window is open.
-	mux.Handle("POST /api/auth/opaque/legacy/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyFinish(w, r, prover) }))))
+	mux.Handle("POST /api/auth/opaque/legacy/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(evenAnswer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyFinish(w, r, prover) })))))
 	mux.Handle("POST /api/auth/opaque/legacy/upgrade", s.middleware.RateLimit("legacy_upgrade", 10, 0.2)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyUpgrade(w, r, prover) }))))
 	mux.Handle("POST /api/auth/opaque/legacy/verify", s.middleware.RateLimit("legacy_verify", 10, 0.2)(preAuth(http.HandlerFunc(authH.LegacyVerify))))
 	s.addOpaqueRegisterRoutes(mux, preAuth, s.opaqueAuthorities(onboardH))
-	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
-	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))
-	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(http.HandlerFunc(onboardH.Forgot))))
+	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(evenAnswer(http.HandlerFunc(onboardH.ResendActivation)))))
+	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(evenAnswer(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer)))))
+	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(evenAnswer(http.HandlerFunc(onboardH.Forgot)))))
 	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
 	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(pow("recovery", "")(http.HandlerFunc(authH.VerifyRecoveryCode))))
 	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitExemptible("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
@@ -338,10 +343,10 @@ func (s *Server) routes() *http.ServeMux {
 		passkeyRoute("enroll/begin", webauthnH.beginHostedPasskey)
 		// Hosted sign-up: the finish activates the account, so it costs a proof; passkey sign-in does not.
 		passkeyRoute("enroll/finish", pow("hosted_signup", "")(http.HandlerFunc(webauthnH.activateHostedPasskey)).ServeHTTP)
-		passkeyRoute("login/begin", webauthnH.beginHostedPasskeyLogin)
-		passkeyRoute("login/finish", func(w http.ResponseWriter, r *http.Request) {
+		passkeyRoute("login/begin", evenAnswer(http.HandlerFunc(webauthnH.beginHostedPasskeyLogin)).ServeHTTP)
+		passkeyRoute("login/finish", evenAnswer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			webauthnH.finishHostedPasskeyLogin(w, r, authH)
-		})
+		})).ServeHTTP)
 	}
 
 	// Native device routes authenticate with a short-lived pairing token or enrolled device key.

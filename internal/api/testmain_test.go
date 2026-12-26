@@ -20,6 +20,7 @@ func TestMain(m *testing.M) {
 		SaltLength:  16,
 		KeyLength:   32,
 	}
+	answerMinimum = 0 // TestAnswersToANameTakeAtLeastTheMinimum and its neighbours set their own
 	os.Exit(m.Run())
 }
 

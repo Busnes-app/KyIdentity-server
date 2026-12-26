@@ -243,10 +243,10 @@ func (s *Server) addRecoveryRoutes(mux *http.ServeMux, preAuth func(http.Handler
 		mux.Handle("POST /api/auth/recovery/"+path, s.middleware.RateLimit("recovery_"+strings.ReplaceAll(path, "/", "_"), 10, 0.1)(preAuth(h)))
 	}
 	mux.Handle("GET /api/auth/recovery/options", s.middleware.RateLimit("recovery_options", 30, 0.5)(http.HandlerFunc(s.recoveryOptions)))
-	route("start", pow("forgot", "address")(http.HandlerFunc(s.recoveryStart)))
-	route("redeem", pow("recovery", "")(http.HandlerFunc(s.recoveryRedeem)))
-	route("passkey/begin", http.HandlerFunc(wh.beginRecoveryPasskey))
-	route("passkey/finish", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { wh.finishRecoveryPasskey(w, r) }))
+	route("start", pow("forgot", "address")(evenAnswer(http.HandlerFunc(s.recoveryStart))))
+	route("redeem", pow("recovery", "")(evenAnswer(http.HandlerFunc(s.recoveryRedeem))))
+	route("passkey/begin", evenAnswer(http.HandlerFunc(wh.beginRecoveryPasskey)))
+	route("passkey/finish", evenAnswer(http.HandlerFunc(wh.finishRecoveryPasskey)))
 }
 
 // recoveryStartMessage answers every start alike, so it never says whether the account exists
