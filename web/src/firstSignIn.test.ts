@@ -77,6 +77,19 @@ describe('useFirstSignIn', () => {
     expect(first.initial).toEqual({ username: 'mia', password: '' });
   });
 
+  it('does not use the password when its time ran out during an open passkey prompt', async () => {
+    first.signedIn(account({}), typed);
+    await settle();
+    // The prompt opened on this render and calls its restart when it ends.
+    const opened = first;
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    expect(opened.held).toEqual(typed);
+    expect(await opened.restart(account({}))).toBe(true);
+    await settle();
+    expect(first.initial).toEqual({ username: 'mia', password: '' });
+    expect(JSON.stringify(hooks.state())).not.toContain(typed.password);
+  });
+
   it('drops the filled-in password of a sign-in left standing for ten minutes', async () => {
     first.activated(typed);
     await settle();

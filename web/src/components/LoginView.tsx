@@ -456,7 +456,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
     <AuthFrame>
       <div className="ky-auth-step" aria-busy="true">
         <h2>Signing you in</h2>
-        <p role="status" className="ky-auth-note">This takes a moment.</p>
+        <p role="status" className="ky-auth-note">Account: <strong>{username}</strong>. This takes a moment.</p>
         <PoWCheck state={loginPoW.state} onRetry={loginPoW.retry} action="sign in" />
       </div>
     </AuthFrame>

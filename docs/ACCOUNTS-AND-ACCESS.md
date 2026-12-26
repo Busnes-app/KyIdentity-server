@@ -135,7 +135,7 @@ operator's enrollment policies decide.
 
 <a id="first-sign-in-of-an-invited-member"></a>**First sign-in of an invited member.** After
 the activation form the page signs in with the password just chosen. If a policy asks for a
-second factor, it shows one page, *Add a second factor*, with only the permitted methods,
+second factor, it shows one page, *Add a second factor*, naming the account, with only the permitted methods,
 then ends that restricted session and signs in again with the password and the new factor.
 The restricted session itself never gains access: the apps open only through that second,
 complete sign-in. While a grace period runs, the step can be put off with *Not now*. The

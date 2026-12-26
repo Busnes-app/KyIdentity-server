@@ -74,6 +74,7 @@ describe('the sign-in right after an activation', () => {
     const onLoginSuccess = vi.fn();
     show(() => LoginView({ onLoginSuccess, initial: typed }));
     expect(html()).toContain('Signing you in');
+    expect(html()).toContain('<strong>mia</strong>');
     expect(html()).not.toContain('id="password"');
     await settle();
     expect(typedInto).toEqual([typed.password]);

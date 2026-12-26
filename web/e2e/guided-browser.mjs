@@ -427,6 +427,7 @@ for (const hosted of [false, true]) {
   check(`${brand}: the activation token left the address bar`, await m.evaluate(`location.href === location.origin + '/'`));
   const reach = await m.evaluate(`fetch('/api/user/applications').then((r) => r.status)`);
   check(`${brand}: before the second factor the session opens nothing`, reach === 403, String(reach));
+  check(`${brand}: the page names the account`, await m.evaluate(m.text('You are signed in as')));
   await m.capture(`${brand}-10-factor`);
   await m.click('Use a passkey');
   await m.waitFor(m.text('Continue with passkey'), 'the sign-in with the new passkey', 120_000);

@@ -180,6 +180,7 @@ export const SecondFactorSetup: React.FC<{
           {allowed('totp') && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void totp()}>Use a code app</button>}
           {!usable && <p role="alert">This browser cannot use passkeys, and your organisation asks for one. Open this page in a browser with passkey support.</p>}
           {onSkip && <button type="button" className="ky-auth-link" disabled={busy} onClick={onSkip}>Not now</button>}
+          <p className="ky-auth-note">You are signed in as <strong>{user.username}</strong>.</p>
           <button type="button" className="ky-auth-link" disabled={busy} onClick={onSignOut}>Sign out</button>
         </>}
 

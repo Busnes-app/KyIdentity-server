@@ -97,6 +97,7 @@ describe('setting up the first second factor', () => {
   it('offers only what the policy permits and this browser can do', () => {
     start(['webauthn', 'totp']);
     expect(html()).toContain('Add a second factor');
+    expect(html()).toContain('You are signed in as <strong>mia</strong>');
     expect(button('Use a passkey')).toBeDefined();
     expect(button('Use a code app')).toBeDefined();
     expect(html()).not.toContain('Use Ky');
