@@ -270,7 +270,7 @@ func TestCustomDomainFeedOmitsPendingProofsAndContestedClaims(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.s.SetClientRegionOrigins("kypost", map[string]string{"local": "https://mail.test"}, &AuditEvent{
+	if err := f.s.SetClientRegionOrigins("kypost", map[string]string{"local": "https://mail.test", "us-east-2": "https://mail.test"}, &AuditEvent{
 		ID: "region-audit-1", ActorID: f.admin.ID, ActorUsername: f.admin.Username, Action: "admin.client_updated", Outcome: "success", CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ func TestCustomDomainFeedOmitsPendingProofsAndContestedClaims(t *testing.T) {
 	if rows[0].Proof != "" || rows[0].ProofName != "" {
 		t.Fatalf("pending row exposed proof: %+v", rows[0])
 	}
-	st := DomainMailStatus{DKIMTokens: []string{"abc"}, Identity: "pending", DKIM: "pending", MailFrom: "not_started"}
+	st := readyReport("acme.com", testLabel("a"), rows[0].Revision, 1, time.Now())
 	if err := f.s.SetDomainMailStatus(ctx, "kypost", da.ID, st); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("mail status on pending claim: %v, want ErrNotFound", err)
 	}
