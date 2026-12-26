@@ -149,9 +149,11 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 		if rr := staffRequest(t, srv, "POST", checkRecords, c, "", "", false); rr.Code != http.StatusNotFound {
 			t.Fatalf("records check by somebody else: %d %s", rr.Code, rr.Body)
 		}
-		srv.middleware.rateLimitersMutex.Lock()
-		clear(srv.middleware.rateLimiters)
-		srv.middleware.rateLimitersMutex.Unlock()
+		// Their refused checks use up their own budget, never the holder's.
+		for range 60 {
+			staffRequest(t, srv, "POST", checkRecords+"x", c, "", "", false)
+			staffRequest(t, srv, "POST", "/api/user/org-domains/"+id+"/verify", c, "", "", false)
+		}
 	}
 	rr = staffRequest(t, srv, "POST", checkRecords, hc, "", "", false)
 	if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), `{"kind":"ownership","status":"ok"}`) || !strings.Contains(rr.Body.String(), `"checked_at":`) {
