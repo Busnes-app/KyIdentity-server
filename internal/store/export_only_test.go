@@ -58,6 +58,8 @@ func TestExportOnlySessions(t *testing.T) {
 		{"operator", `status='suspended',status_reason='operator'`, false},
 		{"operatorgoing", `status='deletion_scheduled',status_reason='operator',delete_after=` + later, false},
 		{"held", `status='suspended',status_reason='restore_reconciliation'`, false},
+		{"heldunpaid", `status='suspended',status_reason='payment',restore_hold='g'`, false},
+		{"heldgoing", `status='deletion_scheduled',restore_hold='g',delete_after=` + later, false},
 		{"due", `status='deletion_scheduled',delete_after=` + past, false},
 	} {
 		erasureOrg(t, s, c.org, members)
@@ -192,122 +194,16 @@ func TestEndReasonOfAnUnfinishedSetup(t *testing.T) {
 	}
 }
 
-// After a restore an org is open for exports again only once it was opened with the present
-// restore generation, whatever the backup said about it. The apps are told both times.
-func TestRestoredOrgsExportOnlyOnceConfirmed(t *testing.T) {
-	t.Parallel()
-	s, cleanup := setupTestStore(t)
-	defer cleanup()
-	platformTestTokenRow(t, s)
-	if err := s.CreateOAuthClient(&OAuthClient{ID: "kydrive", ClientName: "d", ClientType: "confidential", RedirectURIsJSON: `["https://drive.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+// liftBlock is staff lifting a block for abuse (staff_blocks.go).
+func liftBlock(t *testing.T, s *Store, org, to string) {
+	t.Helper()
+	o, err := s.Platform().PlatformOrg(org)
+	if err != nil {
 		t.Fatal(err)
 	}
-	p := s.Platform()
-	const paused, going = `status='suspended',status_reason='payment'`, `status='deletion_scheduled',delete_after=4102444800`
-	states := map[string]string{"paused": paused, "going": going, "running": `status='active'`}
-	for org, state := range states {
-		erasureOrg(t, s, org, map[string]string{"kid": "active"})
-		tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE,`+state+` WHERE id='`+org+`'`)
-	}
-	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
+	if _, err := s.Platform().LiftOrgBlock(OrgID{id: org}, OrgBlockLift{OrgRevision: o.OrgRevision, Status: to}, &AuditEvent{ID: uuid.NewString(), ActorID: "staff"}); err != nil {
 		t.Fatal(err)
 	}
-	check := func(when string, open map[string]bool, since int64) {
-		t.Helper()
-		listed, err := p.SuiteOrgs("kydrive", since, "", 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		feed := map[string]bool{}
-		for _, o := range listed {
-			feed[o.ID] = o.Export
-		}
-		if !reflect.DeepEqual(feed, open) {
-			t.Errorf("%s: the feed says %v, want %v", when, feed, open)
-		}
-		for org, may := range open {
-			for _, user := range []string{org + "-holder", org + "-kid"} {
-				if _, err := newSessionFor(s, user); (err == nil) != may || !may && !errors.Is(err, ErrOrgSuspended) {
-					t.Errorf("%s: %s signs in: %v, may export %v", when, user, err, may)
-				}
-			}
-			if _, err := s.Org(OrgID{org}).IssueAccountToken(org+"-kid", "reset", "manual", time.Hour, nil); (err == nil) != may {
-				t.Errorf("%s: %s: reset link: %v, may export %v", when, org, err, may)
-			}
-		}
-	}
-	newest := func() (n int64) {
-		t.Helper()
-		if err := s.db.QueryRow(`SELECT MAX(revision) FROM orgs`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	since, restored := newest(), time.Now().UTC()
-	if _, err := s.ApplyRestoredState(restored, nil); err != nil {
-		t.Fatal(err)
-	}
-	check("restored", map[string]bool{"paused": false, "going": false, "running": false}, since)
-	generation, err := p.OrgRestoreGeneration()
-	if err != nil || generation == "" {
-		t.Fatal(generation, err)
-	}
-	billing := int64(1)
-	write := func(fn func(tx *sql.Tx, now time.Time) (*PlatformOrg, error)) error {
-		billing++
-		_, err := lifecycle(s, uuid.NewString(), fn)
-		return err
-	}
-	suspend := func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
-		return p.SuspendOrg(tx, now, testCaller, "paused", "payment", billing)
-	}
-	schedule := func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
-		return p.ScheduleDeletion(tx, now, testCaller, "going", 30, billing)
-	}
-	resume := func(org string, generation ...string) error {
-		return write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
-			return p.ResumeOrg(tx, now, testCaller, org, billing, generation...)
-		})
-	}
-	// Billing's writes that don't name the restore confirm nothing.
-	since = newest()
-	if err := write(suspend); err != nil {
-		t.Fatal(err)
-	}
-	if err := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
-		return p.ScheduleDeletion(tx, now, testCaller, "running", 30, billing)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, org := range []string{"paused", "going", "running"} {
-		for _, old := range [][]string{nil, {"an-older-restore"}} {
-			if err := resume(org, old...); !errors.Is(err, ErrRestoreReconciliation) {
-				t.Errorf("%s resumed naming %v: %v", org, old, err)
-			}
-		}
-	}
-	check("not confirmed", map[string]bool{"paused": false, "running": false}, since)
-	// Confirmed, and then paused or on its way out again.
-	since = newest()
-	for _, org := range []string{"paused", "going"} {
-		if err := resume(org, generation); err != nil {
-			t.Fatal(org, err)
-		}
-	}
-	if err := errors.Join(write(suspend), write(schedule)); err != nil {
-		t.Fatal(err)
-	}
-	check("confirmed", map[string]bool{"paused": true, "going": true}, since)
-	// The same restore marker again changes nothing. The next restore starts over.
-	if _, err := s.ApplyRestoredState(restored, nil); err != nil {
-		t.Fatal(err)
-	}
-	check("the same restore again", map[string]bool{"paused": true, "going": true}, since)
-	since = newest()
-	if _, err := s.ApplyRestoredState(restored.Add(time.Second), nil); err != nil {
-		t.Fatal(err)
-	}
-	check("restored again", map[string]bool{"paused": false, "going": false, "running": false}, since)
 }
 
 // An app reads only the orgs whose revision rose, so each change of export brings one.
@@ -335,6 +231,9 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 	resume := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ResumeOrg(tx, now, testCaller, org.ID, billing)
 	})
+	unblock := func(to string) func() error {
+		return func() error { liftBlock(t, s, org.ID, to); return nil }
+	}
 	schedule := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ScheduleDeletion(tx, now, testCaller, org.ID, 30, billing)
 	})
@@ -355,9 +254,10 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 		{"paid again", resume, org.ID, false},
 		{"paused once more", suspend("payment"), org.ID, true},
 		{"blocked for abuse", suspend("abuse"), org.ID, false},
-		{"unblocked", resume, org.ID, false},
+		{"unblocked", unblock("active"), org.ID, false},
 		{"deletion scheduled", schedule, org.ID, true},
 		{"blocked while it waits", suspend("abuse"), org.ID, false},
+		{"unblocked while it waits", unblock("deletion_scheduled"), org.ID, true},
 		{"deletion cancelled", resume, org.ID, false},
 		{"deletion scheduled again", schedule, org.ID, true},
 		{"the date comes", dateComes, org.ID, false},
@@ -477,8 +377,10 @@ func TestClosedDeletionTurnsAppsOffInTheFeed(t *testing.T) {
 	check("blocked for abuse", "suspended", true, false)
 	schedule()
 	check("blocked, then scheduled", "deletion_scheduled", false, false)
+	liftBlock(t, s, org.ID, "deletion_scheduled")
+	check("the block lifted", "deletion_scheduled", true, true)
 	resume()
-	check("the block lifted", "active", true, false)
+	check("the deletion taken back", "active", true, false)
 	suspend("abuse")
 	schedule()
 	deleteAfter(1000000000)

@@ -107,14 +107,14 @@ func TestRestoreCustomerReconciliation(t *testing.T) {
 			if replay.CeilingBytes != 123 {
 				t.Fatal("replay restored headroom", replay)
 			}
-			if _, err := s.Platform().ResumeOrgForStaff(org, o.OrgRevision, &AuditEvent{ActorID: "staff"}); !errors.Is(err, ErrRestoreReconciliation) {
+			if _, err := s.Platform().SettleRestore(org, RestoreSettlement{OrgRevision: o.OrgRevision, Status: "active"}, &AuditEvent{ActorID: "staff"}); !errors.Is(err, ErrRestoreReconciliation) {
 				t.Fatal("stale resume admitted", err)
 			}
 			generation, err := s.Platform().OrgRestoreGeneration()
 			if err != nil {
 				t.Fatal(err)
 			}
-			resumed, err := s.Platform().ResumeOrgForStaff(org, o.OrgRevision, &AuditEvent{ActorID: "staff"}, generation)
+			resumed, err := s.Platform().SettleRestore(org, RestoreSettlement{OrgRevision: o.OrgRevision, RestoreGeneration: generation, Status: "active"}, &AuditEvent{ActorID: "staff"})
 			if err != nil || resumed.Status != "active" || resumed.Revision != o.Revision || resumed.OrgRevision <= o.OrgRevision {
 				t.Fatal(resumed, err)
 			}

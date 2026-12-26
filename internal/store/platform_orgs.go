@@ -151,7 +151,9 @@ type ReportedStorage struct {
 
 // PlatformOrg is GET /platform/v1/orgs/{id}: no user's name or email.
 type PlatformOrg struct {
-	RestoreGeneration       string                     `json:"restore_generation,omitempty"`
+	RestoreGeneration string `json:"restore_generation,omitempty"`
+	// RestoreHold is the restore that still holds the organisation (restore_holds.go).
+	RestoreHold             string                     `json:"restore_hold,omitempty"`
 	StorageUsage            map[string]ReportedStorage `json:"storage_usage"`
 	UsedBytes               int64                      `json:"used_bytes"`
 	ID                      string                     `json:"id"`
@@ -187,13 +189,13 @@ var platformOrgColumns = `o.id,o.name,o.status,o.status_reason,o.home_region,o.p
  COALESCE(o.account_holder_user_id,''),
  EXISTS(SELECT 1 FROM users u WHERE u.id=o.account_holder_user_id AND NOT u.pending),
  o.delete_after,o.storage_bytes,o.storage_per_seat_bytes,o.storage_over_since,
- (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id),o.onboarding_deadline,o.onboarding_completed_at,o.first_payment_completed_at`
+ (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id),o.onboarding_deadline,o.onboarding_completed_at,o.first_payment_completed_at,o.restore_hold`
 
 func scanPlatformOrg(r interface{ Scan(...any) error }) (*PlatformOrg, error) {
 	var o PlatformOrg
 	var del, over sql.NullInt64
 	if err := r.Scan(&o.ID, &o.Name, &o.Status, &o.StatusReason, &o.HomeRegion, &o.Plan, &o.BillingRef, &o.Revision, &o.OrgRevision, &o.MaxSeats,
-		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt, &o.onboardingDeadline, &o.OnboardingCompletedAt, &o.FirstPaymentCompletedAt); err != nil {
+		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt, &o.onboardingDeadline, &o.OnboardingCompletedAt, &o.FirstPaymentCompletedAt, &o.RestoreHold); err != nil {
 		return nil, err
 	}
 	if del.Valid {
@@ -715,20 +717,17 @@ func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, 
 
 // ResumeOrg makes a suspended org, or one scheduled for deletion before delete_after,
 // active again. Sessions do not come back; pending members need a new invite.
-func (p *PlatformStore) ResumeOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64, generation ...string) (*PlatformOrg, error) {
-	var current string
-	if err := tx.QueryRow(`SELECT COALESCE((SELECT value FROM system_settings WHERE key=?),'')`, RestoreGenerationSetting).Scan(&current); err != nil {
-		return nil, err
-	}
-	if current != "" && (len(generation) != 1 || generation[0] != current) {
-		return nil, ErrRestoreReconciliation
-	}
-
+// It lifts only what the platform closed itself: a block for abuse or by an operator, and any
+// reason added later, are staff's to lift.
+func (p *PlatformStore) ResumeOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64) (*PlatformOrg, error) {
 	o, err := lifecycleOrgTx(tx, id, revision)
 	if err != nil {
 		return nil, err
 	}
 	if o.Status != "suspended" && !(o.Status == "deletion_scheduled" && o.DeleteAfter != nil && *o.DeleteAfter > now.Unix()) {
+		return nil, ErrOrgState
+	}
+	if o.StatusReason != "" && o.StatusReason != "payment" {
 		return nil, ErrOrgState
 	}
 	return p.setOrgStatusTx(tx, now, c, o, "active", "", nil, "org.resumed", revision)
@@ -751,25 +750,40 @@ func (p *PlatformStore) ScheduleDeletion(tx *sql.Tx, now time.Time, c PlatformCa
 	return p.setOrgStatusTx(tx, now, c, o, "deletion_scheduled", o.StatusReason, &after, "org.deletion_scheduled", revision)
 }
 
-func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCaller, o *PlatformOrg, status, reason string, deleteAfter *int64, event string, revision int64) (*PlatformOrg, error) {
-	// Only opening it, which names the present restore (ResumeOrg), ends a restore's hold.
-	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,hosted_expiry_at=NULL,restore_hold=CASE WHEN ?='active' THEN '' ELSE restore_hold END,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
-		status, reason, deleteAfter, status, now, o.ID); err != nil {
-		return nil, erasureError(err)
+// applyOrgStatusTx makes an organisation what the caller decided, and queues event unless it
+// is empty. A trial's end (ResumeHostedOrg) stays tied to the date of a deletion that stays.
+func applyOrgStatusTx(tx *sql.Tx, now time.Time, o *PlatformOrg, status, reason string, deleteAfter *int64, event string) error {
+	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,
+ hosted_expiry_at=CASE WHEN hosted_expiry_at IS NOT NULL AND status='deletion_scheduled' AND ?='deletion_scheduled' THEN CAST(? AS BIGINT) END,
+ revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, status, reason, deleteAfter, status, deleteAfter, now, o.ID); err != nil {
+		return erasureError(err)
 	}
 	if status != "active" {
 		if err := endOrgAccessTx(tx, o.ID, now); err != nil {
-			return nil, err
+			return err
 		}
 	} else if err := endExportCodesTx(tx, o.ID); err != nil {
-		return nil, err
+		return err
 	}
-	if err := queuePlatformEventTx(tx, o.ID, event, "", "", now); err != nil {
+	if event == "" {
+		return nil
+	}
+	return queuePlatformEventTx(tx, o.ID, event, "", "", now)
+}
+
+func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCaller, o *PlatformOrg, status, reason string, deleteAfter *int64, event string, revision int64) (*PlatformOrg, error) {
+	// The end of a hold leaves a scheduled deletion as it was: billing takes this event as a new
+	// cancellation, so it hears nothing and sees restore_hold gone.
+	told := event
+	if o.RestoreHold != "" && status == "deletion_scheduled" {
+		told = ""
+	}
+	if err := applyOrgStatusTx(tx, now, o, status, reason, deleteAfter, told); err != nil {
 		return nil, err
 	}
 	action := "platform." + strings.TrimPrefix(event, "org.")
 	details := map[string]any{"from": o.Status, "to": status, "reason": reason, "revision": revision}
-	if event == "org.resumed" && o.RestoreGeneration != "" {
+	if (event == "org.resumed" || o.RestoreHold != "") && o.RestoreGeneration != "" {
 		details["restore_generation"] = o.RestoreGeneration
 	}
 	if err := orgAuditTx(tx, o.ID, c.audit(action, o.ID, "org", now), details, now); err != nil {
@@ -837,50 +851,4 @@ func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller
 		return nil, err
 	}
 	return platformOrgTx(tx, id)
-}
-
-// ResumeOrgForStaff resumes a customer org suspended after a restore. It refuses orgs
-// held for any other reason (including payment, abuse, deletion_scheduled or deleted),
-// requires a non-empty matching restore generation, and uses the org's own revision as
-// its concurrency token so billing_revision stays billing's alone.
-func (p *PlatformStore) ResumeOrgForStaff(org OrgID, expectedRevision int64, audit *AuditEvent, generation ...string) (*PlatformOrg, error) {
-	tx, err := p.s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	now := time.Now().UTC()
-	var current string
-	if err := tx.QueryRow(`SELECT COALESCE((SELECT value FROM system_settings WHERE key=?),'')`, RestoreGenerationSetting).Scan(&current); err != nil {
-		return nil, err
-	}
-	o, err := platformOrgTx(tx, org.id)
-	if err != nil {
-		return nil, err
-	}
-	if o.Status == "deleted" || o.Status != "suspended" || o.StatusReason != restoreOrgReason {
-		return nil, ErrOrgState
-	}
-	if current == "" || len(generation) != 1 || generation[0] != current {
-		return nil, ErrRestoreReconciliation
-	}
-	if expectedRevision != o.OrgRevision {
-		return nil, &StaleRevisionError{Current: o.OrgRevision}
-	}
-	c := PlatformCaller{TokenID: audit.ActorID, IP: audit.IPAddress, UserAgent: audit.UserAgent, ActorUsername: audit.ActorUsername}
-	if _, err := tx.Exec(`UPDATE orgs SET status='active',status_reason='',restore_hold='',delete_after=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, o.ID); err != nil {
-		return nil, erasureError(err)
-	}
-	if err := queuePlatformEventTx(tx, o.ID, "org.resumed", "", "", now); err != nil {
-		return nil, err
-	}
-	details := map[string]any{"from": o.Status, "to": "active", "reason": "", "org_revision": o.OrgRevision, "restore_generation": current}
-	if err := orgAuditTx(tx, o.ID, c.audit("platform.resumed", o.ID, "org", now), details, now); err != nil {
-		return nil, err
-	}
-	out, err := platformOrgTx(tx, o.ID)
-	if err != nil {
-		return nil, err
-	}
-	return out, tx.Commit()
 }

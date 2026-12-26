@@ -12,12 +12,11 @@ import (
 const restoreOrgReason = "restore_reconciliation"
 const RestoreGenerationSetting = "org_restore_generation"
 
-// The database itself keeps an organisation that a restore holds closed: orgs.restore_hold is
-// that restore, and only opening the organisation with its generation takes it off.
+// The database itself keeps an organisation that a restore holds closed (restore_holds.go).
 const restoreHoldCheck = `CHECK (restore_hold='' OR status<>'active')`
 
 // holdEarlierRestoreTx holds what isn't open after a restore by an earlier release. Which of
-// these billing has confirmed since isn't recorded, so all stay closed for exports.
+// these billing has confirmed since isn't recorded, so staff decide on each.
 func holdEarlierRestoreTx(tx *sql.Tx) error {
 	_, err := tx.Exec(`UPDATE orgs SET restore_hold=(SELECT value FROM system_settings WHERE key=?)
  WHERE kind='customer' AND status IN ('suspended','deletion_scheduled') AND EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value<>'')`,
@@ -26,8 +25,8 @@ func holdEarlierRestoreTx(tx *sql.Tx) error {
 }
 
 // A capsule cannot tell us about cancellations or erasures after it was taken. Billing
-// must reconcile against its live ledger before any restored customer is admitted, if only
-// to export: every organisation that isn't deleted gets this restore's hold.
+// must reconcile against its live ledger before any restored customer is admitted, so every
+// organisation that isn't deleted gets this restore's hold (restore_holds.go).
 func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, error) {
 	var multi bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value='multi')`, TenancySetting).Scan(&multi); err != nil || !multi {
@@ -91,8 +90,9 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 				return 0, err
 			}
 			held++
-		} else if status != "deleted" { // raiseFeedRevisionsTx gives each its new number
-			if _, err := tx.Exec(`UPDATE orgs SET restore_hold=?,updated_at=? WHERE id=?`, generation, now, id); err != nil {
+		} else if status != "deleted" {
+			// raiseFeedRevisionsTx gives it a new revision below.
+			if _, err := tx.Exec(`UPDATE orgs SET restore_hold=? WHERE id=?`, generation, id); err != nil {
 				return 0, err
 			}
 		}
