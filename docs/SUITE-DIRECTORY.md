@@ -720,6 +720,17 @@ new revision with unchanged content. If old and new Identity replicas overlap, K
 must take a fresh snapshot after every serving replica publishes the fields, since an
 old replica can return the new revision with the old response shape.
 
+KyPost entries of customer organisations also carry `account_holder`: the `sub` of the
+organisation's current account holder, the same `sub` as in the ID token and `externalId`
+in SCIM. KyPost needs it for custom domains: `postmaster@` and `abuse@` reach this person
+until the organisation creates them, and this person assigns the addresses. The field is
+absent when there is no account holder, and always for a deleted organisation and the staff
+organisation; then nobody counts as the holder. No other app gets it. The entry can arrive
+before the directory update for a new holder, so a `sub` KyPost doesn't know yet is not an
+error. A change of the holder takes a new `revision`. Schema version 74 gives every
+organisation with a holder that KyPost is told about one new `revision`; other apps may see
+it with unchanged content.
+
 #### External mail after first payment (hosted only)
 
 KyPost entries additionally carry `external_send` (`none`, `ramp`, or `plan`) and,
