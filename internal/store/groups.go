@@ -336,7 +336,7 @@ func applyGroupMembersTx(tx *sql.Tx, org, groupID string, users []string, member
 	}
 	if member {
 		longer := slices.DeleteFunc(slices.Clone(changed), func(id string) bool { return shorter[id] })
-		if err = checkStaffGroupTx(tx, org, groupID, longer...); err != nil {
+		if err = groupJoinedTx(tx, org, groupID, longer...); err != nil {
 			return "", nil, err
 		}
 	}
