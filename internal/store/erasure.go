@@ -327,7 +327,7 @@ func (s *Store) eraseUserTx(tx *sql.Tx, org string, u *User, audit *AuditEvent, 
 }
 
 // personKeys are the audit detail keys whose values name a person.
-var personKeys = map[string]bool{"member": true, "members": true, "user": true, "users": true, "userId": true, "userIds": true,
+var personKeys = map[string]bool{"member": true, "members": true, "user": true, "users": true, "userId": true, "userIds": true, "user_id": true,
 	"username": true, "usernames": true, "email": true, "emails": true, "recipients": true, "principalId": true}
 
 // deleteAuditNamingTx deletes the org's audit rows whose details name one of names under a
