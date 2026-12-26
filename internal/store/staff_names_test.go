@@ -217,8 +217,11 @@ type staffRights struct {
 func staffRightsFixture(t *testing.T, kind string) (staffRights, *User, *User) {
 	t.Helper()
 	s, _, app, _ := rolesFixture(t)
-	org, boss := nameTestOrg(t, s, kind, "old_boss")
-	o := s.Org(org)
+	o, boss := s.DefaultOrg(), (*User)(nil)
+	if kind != "" { // "" is a single-tenant install
+		org, u := nameTestOrg(t, s, kind, "old_boss")
+		o, boss = s.Org(org), u
+	}
 	staff := &User{ID: uuid.NewString(), Username: "carol", Email: "carol@outside.example", DisplayName: "Carol", Role: "user", Status: "active"}
 	if err := o.CreateUser(staff); err != nil {
 		t.Fatal(err)
@@ -308,6 +311,61 @@ func TestStaffRightsNeedAStaffName(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandedOutLinksEndWithAdministratorRights(t *testing.T) {
+	t.Parallel()
+	for way := range (staffRights{admin: &AppRole{}}).give(&User{}) {
+		for _, kind := range []string{"", customerKind} {
+			for _, link := range []string{"reset", "activation"} {
+				t.Run(way+" "+kind+" "+link, func(t *testing.T) {
+					t.Parallel()
+					f, _, carol := staffRightsFixture(t, kind)
+					if link == "activation" {
+						if _, err := f.s.db.Exec(`UPDATE users SET pending=TRUE,status='disabled' WHERE id=?`, carol.ID); err != nil {
+							t.Fatal(err)
+						}
+					}
+					raw, err := f.o.IssueAccountToken(carol.ID, link, "manual", time.Hour, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					live := func(want bool) {
+						t.Helper()
+						if ok, err := f.s.AccountTokenLive(raw, link); err != nil || ok != want {
+							t.Fatalf("live %v, want %v: %v", ok, want, err)
+						}
+					}
+					if err := f.o.SetGroupMembership("readers", carol.ID, true, nil); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.o.SetAppRoleAssignment(f.app.ID, f.member.ID, "users", carol.ID, true, nil); err != nil {
+						t.Fatal(err)
+					}
+					live(true)
+					if err := f.give(carol)[way](); kind == customerKind && errors.Is(err, ErrStaffOnly) {
+						return // no such rights there
+					} else if err != nil {
+						t.Fatal(err)
+					}
+					live(false)
+				})
+			}
+		}
+	}
+	t.Run("a mailed link stays", func(t *testing.T) {
+		f, _, carol := staffRightsFixture(t, "")
+		raw, _, err := f.o.IssueAccountTokenToEmail(carol.ID, "reset", time.Hour, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.give(carol)["app role"](); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := f.s.AccountTokenLive(raw, "reset"); err != nil || !ok {
+			t.Fatalf("live %v: %v", ok, err)
+		}
+	})
 }
 
 func TestStaffRightsWithAnOlderName(t *testing.T) {
