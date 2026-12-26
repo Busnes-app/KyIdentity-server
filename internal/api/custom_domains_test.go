@@ -172,6 +172,88 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 	_ = staffOrg
 }
 
+func TestCustomDomainRotateKeyOverHTTP(t *testing.T) {
+	t.Parallel()
+	srv, db, orgA, orgB, cleanup := multiSuite(t)
+	defer cleanup()
+	if err := db.SetClientRegionOrigins("kypost", map[string]string{"local": "https://mail.example.test"}, regionAudit()); err != nil {
+		t.Fatal(err)
+	}
+	session := func(org store.OrgID, holds bool) (string, string) {
+		u := newOrgUser(t, db, org, "user")
+		if holds {
+			if err := store.SetAccountHolderForTest(db, org, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetOrgPlanForTest(db, org, "family"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return u.ID, newSession(t, db, u, time.Now().UTC().Add(time.Hour))
+	}
+	holderID, holder := session(orgB, true)
+	_, member := session(orgB, false)
+	_, other := session(orgA, true)
+	setSwitch := func(v string) {
+		if err := db.SetSetting(store.CustomDomainsSetting, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setSwitch("true")
+	d, err := db.AddOrgDomain(context.Background(), orgB.String(), holderID, "b-post.com", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(context.Context, string) ([]string, dnscheck.Result) {
+		return []string{d.RecordText}, dnscheck.Found
+	}
+	rotate := func(what, id, cookie string, stepUp bool, code int, answer string) {
+		t.Helper()
+		rr := staffRequest(t, srv, "POST", "/api/user/org-domains/"+id+"/rotate-key", cookie, "", "", stepUp)
+		if rr.Code != code || !strings.Contains(rr.Body.String(), answer) {
+			t.Fatalf("%s: %d %s, want %d %s", what, rr.Code, rr.Body, code, answer)
+		}
+	}
+	suite := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/suite/v1/org-domains/"+path, strings.NewReader(body))
+		req.SetBasicAuth("kypost", "post-secret")
+		rr := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rr, req)
+		return rr
+	}
+	rotate("pending domain", d.ID, holder, true, http.StatusConflict, "rotation_unavailable")
+	if _, _, err := db.VerifyOrgDomain(context.Background(), orgB.String(), holderID, d.ID, lookup, nil); err != nil {
+		t.Fatal(err)
+	}
+	rotate("no label", d.ID, holder, true, http.StatusConflict, "rotation_unavailable")
+	feed, err := db.Platform().SuiteDomains("kypost", orgB.String(), 0, "", 10)
+	if err != nil || len(feed) != 1 {
+		t.Fatalf("feed: %v %v", feed, err)
+	}
+	if rr := suite("PUT", d.ID+"/dkim-label", fmt.Sprintf(`{"binding_revision":%d,"label":%q}`, feed[0].Revision, strings.Repeat("a", 52))); rr.Code != http.StatusNoContent {
+		t.Fatalf("label: %d %s", rr.Code, rr.Body)
+	}
+	// More refused tries than the holder's own budget: they must not use it up.
+	for range 6 {
+		staffRequest(t, srv, "POST", "/api/user/org-domains/"+d.ID+"/rotate-key", member, "", "", true)
+	}
+	setSwitch("false")
+	rotate("feature off", d.ID, holder, true, http.StatusNotFound, "not_found")
+	setSwitch("true")
+	rotate("no step-up", d.ID, holder, false, http.StatusForbidden, "step_up_required")
+	rotate("another organisation", d.ID, other, true, http.StatusNotFound, "not_found")
+	if rr := suite("GET", "rotations", ""); !strings.Contains(rr.Body.String(), `"rotations":[]`) {
+		t.Fatalf("a refused request reached KyPost: %s", rr.Body)
+	}
+	rotate("holder", d.ID, holder, true, http.StatusNoContent, "")
+	rotate("second request", d.ID, holder, true, http.StatusConflict, "rotation_open")
+	rotate("unknown domain", d.ID+"x", other, true, http.StatusNotFound, "not_found")
+	if rr := suite("GET", "rotations?cell=local", ""); !strings.Contains(rr.Body.String(), d.ID) {
+		t.Fatalf("KyPost does not see the request: %s", rr.Body)
+	}
+	rotate("over the budget", d.ID, holder, true, http.StatusTooManyRequests, "rate_limit_exceeded")
+}
+
 func TestCustomDomainFeedOverHTTP(t *testing.T) {
 	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
@@ -245,12 +327,45 @@ func TestCustomDomainFeedOverHTTP(t *testing.T) {
 	if rr := call("GET", "/api/suite/v1/org-domains?org_id=not-a-uuid", "kypost", ""); rr.Code != http.StatusBadRequest {
 		t.Fatalf("bad org_id: %d", rr.Code)
 	}
-	status := `{"dkim_tokens":["abc123","def456","ghi789"],"identity":"pending","dkim":"pending","mail_from":"not_started","receiving_ready":true}`
-	if rr := call("PUT", "/api/suite/v1/org-domains/"+idB+"/mail-status", "kypost", `{"dkim_tokens":["../x"],"identity":"pending","dkim":"pending","mail_from":"pending","receiving_ready":false}`); rr.Code != http.StatusBadRequest {
-		t.Fatalf("bad token accepted: %d", rr.Code)
+	at := "/api/suite/v1/org-domains/" + idB
+	label, now := strings.Repeat("a", 52), time.Now().Unix()
+	report := func(seq int) string {
+		return customDomainReport("b-post.com", label, got.Revision, seq, now)
 	}
-	if rr := call("PUT", "/api/suite/v1/org-domains/"+idB+"/mail-status", "kypost", status); rr.Code != http.StatusNoContent {
-		t.Fatalf("report: %d %s", rr.Code, rr.Body)
+	status := report(1)
+	expect := func(what, method, path, body string, code int, answer string) {
+		t.Helper()
+		if rr := call(method, path, "kypost", body); rr.Code != code || !strings.Contains(rr.Body.String(), answer) {
+			t.Fatalf("%s: %d %s, want %d %s", what, rr.Code, rr.Body, code, answer)
+		}
+	}
+	setLabel := fmt.Sprintf(`{"binding_revision":%d,"label":%q}`, got.Revision, label)
+	expect("report before a label", "PUT", at+"/mail-status", status, http.StatusConflict, "label_missing")
+	expect("bad label", "PUT", at+"/dkim-label", `{"binding_revision":1,"label":"x"}`, http.StatusBadRequest, "invalid_request")
+	expect("stale label", "PUT", at+"/dkim-label", fmt.Sprintf(`{"binding_revision":%d,"label":%q}`, got.Revision+1, label), http.StatusConflict, "stale_binding")
+	expect("label", "PUT", at+"/dkim-label", setLabel, http.StatusNoContent, "")
+	expect("label again", "PUT", at+"/dkim-label", setLabel, http.StatusNoContent, "")
+	expect("another label", "PUT", at+"/dkim-label", strings.Replace(setLabel, "aaa", "bbb", 1), http.StatusConflict, "label_conflict")
+	expect("label in the feed", "GET", "/api/suite/v1/org-domains", "", http.StatusOK, `"dkim_label":"`+label+`"`)
+	for what, body := range map[string]string{
+		"version 1":     `{"dkim_tokens":["abc123","def456","ghi789"],"identity":"success","dkim":"success","mail_from":"success","receiving_ready":true}`,
+		"unknown field": strings.Replace(status, `{`, `{"private_key":"x",`, 1),
+		"oversized":     strings.Replace(status, `{`, `{"signing":"`+strings.Repeat("x", 9000)+`",`, 1),
+		"no receiving":  strings.Replace(status, `"receiving_ready":true,`, "", 1),
+		"empty":         `{}`,
+	} {
+		expect(what, "PUT", at+"/mail-status", body, http.StatusBadRequest, "")
+	}
+	expect("report", "PUT", at+"/mail-status", report(2), http.StatusNoContent, "")
+	expect("report again", "PUT", at+"/mail-status", report(2), http.StatusNoContent, "")
+	expect("older report", "PUT", at+"/mail-status", status, http.StatusConflict, `"report_seq":2`)
+	expect("rotations", "GET", "/api/suite/v1/org-domains/rotations?cell=local", "", http.StatusOK, `"rotations":[]`)
+	expect("bad cell", "GET", "/api/suite/v1/org-domains/rotations?cell=A!", "", http.StatusBadRequest, "invalid_request")
+	expect("unknown request", "POST", at+"/rotation", `{"request_id":"x","outcome":"started"}`, http.StatusNotFound, "not_found")
+	for _, c := range [][2]string{{"PUT", at + "/dkim-label"}, {"PUT", at + "/mail-status"}, {"POST", at + "/rotation"}, {"GET", "/api/suite/v1/org-domains/rotations"}} {
+		if rr := call(c[0], c[1], "kycalendar", "{}"); rr.Code != http.StatusNotFound {
+			t.Fatalf("kycalendar: %s %s: %d", c[0], c[1], rr.Code)
+		}
 	}
 	if rr := call("POST", "/api/suite/v1/org-domains/"+idB+"/miss", "kypost", ""); rr.Code != http.StatusNoContent {
 		t.Fatalf("miss: %d %s", rr.Code, rr.Body)
@@ -332,6 +447,17 @@ func TestCustomDomainFeedOverHTTP(t *testing.T) {
 	if rr := call("PUT", "/api/suite/v1/org-domains/"+pend.ID+"/mail-status", "kypost", status); rr.Code != http.StatusNotFound {
 		t.Fatalf("mail-status on pending claim: %d %s", rr.Code, rr.Body)
 	}
+}
+
+// customDomainReport is a version 2 report with no active key yet.
+func customDomainReport(domain, label string, revision int64, seq int, at int64) string {
+	records := []string{}
+	for _, sel := range []string{"k1", "k2", "k3"} {
+		records = append(records, fmt.Sprintf(`{"selector":%q,"state":"removable","key_generation":0,"record_name":"%s._domainkey.%s","record_type":"CNAME","record_value":"%s.%s.dkim.krotrimail.com","public_key":null,"delegation_check":"missing","key_check":"standby","checked_at":%d}`,
+			sel, sel, domain, sel, label, at))
+	}
+	return fmt.Sprintf(`{"version":2,"binding_revision":%d,"report_seq":%d,"key_generation":0,"checked_at":%d,"signing":"preparing","receiving_ready":true,"records":[%s]}`,
+		revision, seq, at, strings.Join(records, ","))
 }
 
 // A reset never goes to an address on a domain a customer org has bound.

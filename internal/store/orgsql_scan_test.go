@@ -221,6 +221,7 @@ var orgSQLAllowlist = map[string]string{
 	"migrateStorageFencePostgres":                   "migration: adds the shrink fence columns to org_storage for every org",
 	"migrateCustomDomainFeedPostgres":               "migration: adds the feed revision column",
 	"customDomainFeedDDL":                           "migration: feed revision backfill and index",
+	"domainDKIMRecordsDDL":                          "migration: clears version 1 mail reports and adds the rotation columns for every org",
 	"refusedIndex":                                  "migration: the refused-delivery index over every org",
 	"orgRequirementsSQL":                            "migration: org-bound policy scopes through enrollmentScopesSQL",
 	"OrgStore.AcknowledgeAlert":                     "fragment: alertVisibleSQL binds the org (a.org_id=?)",
