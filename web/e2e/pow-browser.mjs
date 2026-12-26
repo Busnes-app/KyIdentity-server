@@ -56,9 +56,11 @@ async function startServer(name, env) {
   await p.type('#confirm-password', password);
   await p.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'the activation check', 120_000);
   await p.evaluate(`document.querySelector('form button[type=submit]').click()`);
-  await p.waitFor(`/Your account is ready/.test(document.body.innerText)`, 'the activation', 60_000);
+  // Nothing more to set up without a policy, so the same page signs in and opens the account.
+  await p.waitFor(`!!document.querySelector('.ky-sidebar')`, 'the sign-in after the activation', 120_000);
   check(`${name}: the activation link set the password in the browser (OPAQUE), and no request carried it`,
     p.all().some((r) => r.url.endsWith('/api/auth/opaque/register/finish') && r.status === 200) && !p.leaked(password));
+  await p.forgetCookies(); // the pages below begin signed out
   await p.close();
   return { origin, password };
 }
@@ -161,8 +163,9 @@ async function openPage(origin, { rewrite, media, scripts = true, path = '/' } =
     const { data } = await page('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(shots, name), Buffer.from(data, 'base64'));
   };
+  const forgetCookies = () => page('Network.clearBrowserCookies');
   const close = () => send('Target.closeTarget', { targetId });
-  return { evaluate, waitFor, type, challenges, logins, finishes, leaked, all, screenshot, close, workers: () => workers };
+  return { forgetCookies, evaluate, waitFor, type, challenges, logins, finishes, leaked, all, screenshot, close, workers: () => workers };
 }
 
 const proofHeader = (r) => r && Object.entries(r.headers).find(([k]) => k.toLowerCase() === 'kyidentity-pow');

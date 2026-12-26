@@ -277,6 +277,24 @@ func TestGuidedBrowserFixture(t *testing.T) {
 		ps.srv.audit.Observe("auth.password_reset", u.ID, u.Username, u.ID, "user", "", "", "success", nil)
 		w.WriteHeader(http.StatusNoContent)
 	}))
+	// The holder, once set up, invites a member; the answer is the link the member's mail carries.
+	mux.HandleFunc("POST /__fixture/invite", fixture(func(w http.ResponseWriter, _ *http.Request) {
+		holder, err := ps.db.GetUserByUsername(address)
+		if err != nil || holder == nil {
+			stepUpInternalError(w)
+			return
+		}
+		id, member := org["id"].(string), "member@example.test"
+		ps.holderToken(id, holder)
+		ps.noMail = false // an invitation needs a relay; this one keeps the mail for activationLink
+		body := `{"email":"` + member + `","name":"Invited Member"}`
+		if code, _, raw := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+id+"/members", "guided-invite", body); code != http.StatusCreated {
+			t.Errorf("invite = %d %s", code, raw)
+			stepUpInternalError(w)
+			return
+		}
+		writePlatformJSON(w, http.StatusOK, map[string]string{"address": member, "link": origin + "/activate?token=" + ps.activationLink(member)})
+	}))
 	// A first sign-in to an app, by somebody without a keyring yet. The app is a callback here
 	// that trades the code and keeps what the ID token says of the keyring.
 	callback := origin + "/first-app/callback"

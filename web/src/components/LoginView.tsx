@@ -10,6 +10,7 @@ import { hostedPasskeyLogin } from '../hostedPasskey';
 import { usePoW } from '../pow';
 import { opaqueLogin, parseKSF, parseLegacySalt } from '../opaque';
 import { parseRegistration } from './AccountLinkView';
+import type { Credentials } from './SecondFactorSetup';
 
 // 64 zero bytes: a KE3 that never verifies, sent when the envelope did not open.
 const WRONG_PASSWORD_KE3 = 'A'.repeat(86);
@@ -36,7 +37,10 @@ import { names, profile, suite } from '../brand';
 import { ForgotPassword } from './ForgotPassword';
 
 interface LoginViewProps {
-  onLoginSuccess: (user: User) => void;
+  /** credentials: what was typed, when a password was, for an account that must go on to set up a second factor. */
+  onLoginSuccess: (user: User, credentials?: Credentials) => void;
+  /** Signs in with these at once; if that fails, the ordinary form shows why. Without a password it only fills in the name. */
+  initial?: Credentials;
 }
 
 /**
@@ -60,10 +64,10 @@ export function pushFinishProblem(err: unknown): { again: boolean; message: stri
     : { again: false, message: errorMessage(err, 'Could not finish signing in. Please sign in again.') };
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
+export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial }) => {
   const interaction = new URLSearchParams(window.location.search).get('interaction');
   const [interactionDetails, setInteractionDetails] = useState<{ appName: string; username: string; requiresMFA: boolean; requiresPasskey: boolean } | null>(null);
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(initial?.username ?? '');
   useEffect(() => {
     if (!interaction) return;
     let active = true;
@@ -74,8 +78,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       .catch(err => { if (active) setError(errorMessage(err, 'Could not load sign-in request')); });
     return () => { active = false; };
   }, [interaction]);
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState(initial?.password ?? '');
   const [loading, setLoading] = useState(false);
+  const [starting, setStarting] = useState(Boolean(initial?.password));
   const [authorizationRestarted, setAuthorizationRestarted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // An export-only sign-in is told why before it goes on to the app.
@@ -144,7 +149,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username || !password || loginPoW.blocked) return;
+    await signIn();
+  };
 
+  const signIn = async () => {
     setLoading(true);
     setError(null);
 
@@ -188,8 +196,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       setError(errorMessage(err, 'Authentication failed'));
     } finally {
       setLoading(false);
+      setStarting(false);
     }
   };
+
+  // The proof of work is waited for, however long a busy server makes it.
+  useEffect(() => {
+    if (!initial?.password) return;
+    const timer = setTimeout(() => void signIn(), 0);
+    return () => clearTimeout(timer);
+  }, []);
 
   const handleLegacyCodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -237,7 +253,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       setError('The server reported a successful sign-in but returned no account');
       return;
     }
-    if (user.enrollment?.restricted || user.passwordChangeRequired) { window.location.href = '/'; return; }
+    if (user.enrollment?.restricted) {
+      // Only setting up a second factor is open to this session; the app shows that at once.
+      window.history.replaceState(null, '', '/');
+      onLoginSuccess(user, password ? { username: user.username, password } : undefined);
+      return;
+    }
+    if (user.passwordChangeRequired) { window.location.href = '/'; return; }
     if (restartAuthorization) {
       setMfaRequired(false);
       setAuthorizationRestarted(true);
@@ -254,7 +276,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     } else if (returnTo) {
       window.location.href = returnTo;
     } else {
-      onLoginSuccess(user);
+      onLoginSuccess(user, password ? { username: user.username, password } : undefined);
     }
   };
 
@@ -426,6 +448,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
   const canUseWebauthn = mfaMethods.includes('webauthn') && isPasskeySupported();
   const spinner = <RefreshCw className="spin" size={16} aria-hidden="true" />;
+
+  if (starting) return (
+    <AuthFrame>
+      <div className="ky-auth-step" aria-busy="true">
+        <h2>Signing you in</h2>
+        <p role="status" className="ky-auth-note">This takes a moment.</p>
+        <PoWCheck state={loginPoW.state} onRetry={loginPoW.retry} action="sign in" />
+      </div>
+    </AuthFrame>
+  );
 
   if (authorizationRestarted) return (
     <AuthFrame>

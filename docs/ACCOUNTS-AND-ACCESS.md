@@ -120,8 +120,9 @@ cancel an invitation, use the account's Revoke Sessions action (or delete it); s
 password on a pending account also retires its activation link. Opening a link only shows the form; submitting it
 spends the token and sets the password in one transaction, so a mail scanner that
 follows the link changes nothing. Activation makes the account active and, when the link
-was mailed, records the address as verified; the first sign-in then goes through any
-required factor enrollment before app access. Only the link activates a pending
+was mailed, records the address as verified; the page then signs the person in, leads
+them through any required factor enrollment and signs them in again with that factor,
+which opens their apps ([First sign-in](#first-sign-in-of-an-invited-member)). Only the link activates a pending
 account: an administrator never sets a password, and flipping its status alone is refused.
 
 **Hosted accounts hold a second factor (owner, 10 Dec 2026).** On the hosted (multi-tenant)
@@ -131,6 +132,17 @@ signs in only to the enrollment session, so a new account enrolls before it reac
 dashboard or any app. Recovery codes never count as the factor. Keyring changes there
 need a step-up that proved the factor. A self-hosted install has no such rule: its
 operator's enrollment policies decide.
+
+<a id="first-sign-in-of-an-invited-member"></a>**First sign-in of an invited member.** After
+the activation form the page signs in with the password just chosen. If a policy asks for a
+second factor, it shows one page, *Add a second factor*, with only the permitted methods,
+then ends that restricted session and signs in again with the password and the new factor.
+The restricted session itself never gains access: the apps open only through that second,
+complete sign-in. While a grace period runs, the step can be put off with *Not now*. The
+browser keeps the typed password in memory only, for at most ten minutes, and drops it on
+any sign-out it did not make itself; after that the page asks for it again. A link opened
+beside a live session signs nobody in and ends on *Your account is ready*. The same page
+serves every later sign-in that a policy restricts.
 
 **Given passwords (data from before OPAQUE).** A password the account's owner did not choose,
 which an earlier release let a bootstrap setting or an administrator set, must be replaced

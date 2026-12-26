@@ -118,7 +118,7 @@ describe('the sign-in page after a phone approval that could not finish', () => 
     expect(html()).not.toContain('no longer counts');
     await vi.advanceTimersByTimeAsync(2000);
     expect(polled.at(-1)).toEqual({ mfaToken: 't2', challengeId: 'c2' });
-    expect(onLoginSuccess).toHaveBeenCalledWith({ id: 'u1', username: 'alice' });
+    expect(onLoginSuccess).toHaveBeenCalledWith({ id: 'u1', username: 'alice' }, { username: 'alice', password: 'a password' });
   });
 
   it('keeps the page and names the problem when the server failed', async () => {
