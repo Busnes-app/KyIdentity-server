@@ -188,7 +188,7 @@ type Config struct {
 	// has a live redemption path (multi-tenant only; requires platform listener and portal client).
 	TerminationGrantsEnabled bool
 	// EraseEarlierDeletions is KYIDENTITY_ERASE_EARLIER_DELETIONS (default false): also erase the
-	// data of people deleted before schema version 70. Only a hosted server has any.
+	// data of people deleted before schema version 71. Only a hosted server has any.
 	EraseEarlierDeletions bool
 	// OrgOfficeNetworks is KYIDENTITY_ORG_OFFICE_NETWORKS (on/off, default off): customer
 	// office networks (docs/OFFICE-NETWORKS.md), multi-tenant only. Off is the kill switch:

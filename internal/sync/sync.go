@@ -47,7 +47,7 @@ func (e *Engine) SetIssuerURL(u string) { e.issuerURL = u }
 // SetMultiTenant turns on org_id in signed suite webhook bodies. Call it before the worker.
 func (e *Engine) SetMultiTenant(on bool) { e.multiTenant = on }
 
-// SetEraseEarlierDeletions allows the erasure of people deleted before schema version 70. Call it
+// SetEraseEarlierDeletions allows the erasure of people deleted before schema version 71. Call it
 // before the worker.
 func (e *Engine) SetEraseEarlierDeletions(on bool) { e.eraseEarlier = on }
 
