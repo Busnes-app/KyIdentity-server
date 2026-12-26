@@ -127,12 +127,17 @@ const staffRightsSQL = `(` + adminRightsSQL + `
 // HasAdminRights reports whether one of the org's accounts has administrator rights here, or
 // with apps also in an app, directly or through a group.
 func (o *OrgStore) HasAdminRights(userID string, apps bool) (bool, error) {
+	return hasAdminRights(o.s.db, o.org, userID, apps)
+}
+
+func hasAdminRights(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, org, userID string, apps bool) (has bool, err error) {
 	rights := adminRightsSQL
 	if apps {
 		rights = staffRightsSQL
 	}
-	var has bool
-	err := o.s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users u WHERE u.org_id=? AND u.id=? AND `+rights+`)`, o.org, userID).Scan(&has)
+	err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM users u WHERE u.org_id=? AND u.id=? AND `+rights+`)`, org, userID).Scan(&has)
 	return has, err
 }
 
