@@ -45,7 +45,7 @@ func TestRecoveryEmailTwilioFencedOnce(t *testing.T) {
 	}))
 	defer server.Close()
 	target, _ := url.Parse(server.URL)
-	email, err := mail.NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", twilioFake{target})
+	email, err := mail.NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", "https://id.example.test", twilioFake{target})
 	if err != nil {
 		t.Fatal(err)
 	}

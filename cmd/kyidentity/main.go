@@ -157,7 +157,7 @@ func main() {
 	if _, err := kymail.ParseHostedSMTP(cfg.HostedSMTP); err != nil {
 		log.Fatalf("Refusing to start: %s: %v", config.HostedSMTPFileEnv, err)
 	}
-	email, err := kymail.DeploymentEmail(cfg.Email)
+	email, err := kymail.DeploymentEmail(cfg.Email, cfg.IssuerURL)
 	if err != nil {
 		log.Fatalf("Refusing to start: Twilio Email: %v", err)
 	}
