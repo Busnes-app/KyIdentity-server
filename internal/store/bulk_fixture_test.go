@@ -31,7 +31,7 @@ func newBulkFixture(t *testing.T, plain int) *bulkFixture {
 	t.Helper()
 	f := &bulkFixture{reasonFixture: newReasonFixture(t), people: map[string]string{}, names: map[string]string{}}
 	f.names[f.org.ID], f.names[f.holder.ID], f.names[f.member.ID] = "<org>", "<holder>", "<member>"
-	tenancyExec(t, f.s, `UPDATE orgs SET max_seats=1000 WHERE id='`+f.org.ID+`'`)
+	tenancyExec(t, f.s, `UPDATE orgs SET max_seats=250 WHERE id='`+f.org.ID+`'`)
 	f.ok(f.o.CreateGroup(&Group{ID: "team", Name: "Team"}, nil))
 	f.pair("suite_webhook")
 	seedLogoutClient(t, f.s, "kydrive", "https://drive.example/bc") // gets the markers

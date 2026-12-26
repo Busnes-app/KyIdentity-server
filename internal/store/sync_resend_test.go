@@ -1350,3 +1350,32 @@ func TestUpdateOfADeletedPersonIsForgotten(t *testing.T) {
 		}
 	}
 }
+
+// A reset that waits for the person's lock ends the sign-in made meanwhile too, so its event
+// says a time that isn't before that sign-in: an app keeps only what is newer.
+func TestEventTimeIsReadUnderThePersonsLock(t *testing.T) {
+	t.Parallel()
+	s, _, u := resendFixture(t, "kynotes")
+	deliverAll(t, s)
+	tx, err := s.beginUserWrite(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	done := make(chan error, 1)
+	go func() { done <- s.DefaultOrg().ResetUserMFA(u.ID, nil) }()
+	// The event's time has whole seconds. A slow scheduler can only make this pass
+	// vacuously, never fail correct code.
+	time.Sleep(1100 * time.Millisecond)
+	signedIn := time.Now().Unix()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	events := deliverAll(t, s)
+	if len(events) != 1 || events[0].EventType != "user.mfa_reset" || eventTime(t, events[0]) < signedIn {
+		t.Fatalf("a sign-in at %d, then %+v", signedIn, events)
+	}
+}
