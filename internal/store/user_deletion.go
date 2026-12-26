@@ -101,10 +101,13 @@ func eraseNoSooner(table, now string) string {
 
 // earlier_deletions are the people earlier releases deleted on a hosted server: their accounts
 // are gone, but the apps were only told to close them and still hold their data.
+// The two last indexes serve the erasure of many people at once and the loss of an app.
 func earlierDeletionsSQL(num string) string {
 	return `CREATE TABLE IF NOT EXISTS earlier_deletions (subject TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id),
  erase_after ` + num + ` NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_users_erase_after ON users(org_id, erase_after) WHERE erase_after IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sync_events_delivered ON account_sync_events(org_id, user_id) WHERE status='delivered';
+CREATE INDEX IF NOT EXISTS idx_oidc_client_sessions_user ON oidc_client_sessions(client_id, user_id);
 `
 }
 
