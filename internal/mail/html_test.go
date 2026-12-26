@@ -70,6 +70,11 @@ func TestMailHTMLLinks(t *testing.T) {
 	if got := mailLinks(page); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("links %q, want %q", got, want)
 	}
+	// A link opens directly, without the mail provider's click tracking, only with this attribute before href.
+	// The page has all three kinds: the button, its written address and a link in a sentence.
+	if tags, direct := len(regexp.MustCompile(`<a\b`).FindAllString(page, -1)), strings.Count(page, "<a clicktracking=off "); tags != len(want) || direct != tags {
+		t.Errorf("%d of %d link tags start with clicktracking=off, want %d", direct, tags, len(want))
+	}
 	if !strings.Contains(visible(page), "Sign in at "+testOrigin+"/recover#token=a-b_c, then go on.") {
 		t.Error("text around a link changed")
 	}
