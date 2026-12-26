@@ -71,7 +71,7 @@ export function OrgLimits({ onResumed }: { onResumed: () => void }) {
       <form onSubmit={e => void save(e)}>
         {(['max_seats', 'storage_bytes', 'storage_per_seat_bytes'] as const).map(key => <div className="form-group" key={key}>
           <label className="form-label" htmlFor={`org-${key}`}>{key === 'max_seats' ? 'Maximum seats' : key === 'storage_bytes' ? 'Base storage (bytes)' : 'Storage per seat (bytes)'}</label>
-          <input className="form-input" id={`org-${key}`} type="number" required min={key === 'max_seats' ? 1 : 0} max={key === 'max_seats' ? 1000 : key === 'storage_bytes' ? 2 ** 50 : 2 ** 44} step="1" disabled={busy} value={Number.isNaN(data[key]) ? '' : data[key]} onChange={e => { setData({ ...data, [key]: e.target.valueAsNumber }); setAck(false); }} />
+          <input className="form-input" id={`org-${key}`} type="number" required min={key === 'max_seats' ? 1 : 0} max={key === 'max_seats' ? 250 : key === 'storage_bytes' ? 2 ** 50 : 2 ** 44} step="1" disabled={busy} value={Number.isNaN(data[key]) ? '' : data[key]} onChange={e => { setData({ ...data, [key]: e.target.valueAsNumber }); setAck(false); }} />
         </div>)}
         {needsAck && <div className="alert-box" role="alert"><label><input type="checkbox" checked={ack} disabled={busy} onChange={e => setAck(e.target.checked)} /> The account holder acknowledges that usage exceeds the new pool. After 7 days, apps refuse additions; reads, exports and deletion remain available.</label></div>}
         <button className="primary-btn" disabled={busy || needsAck && !ack}>Save seats and storage</button>
