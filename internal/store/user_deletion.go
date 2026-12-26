@@ -65,7 +65,7 @@ func migrateUserDeletion(tx *sql.Tx) error {
 	if _, err := tx.Exec(b.String()); err != nil {
 		return err
 	}
-	return fillEarlierDeletions(tx)
+	return cleanAndFillTx(tx)
 }
 
 func migrateUserDeletionPostgres(tx *sql.Tx) error {
@@ -88,7 +88,7 @@ CREATE TRIGGER orgs_resumed_erasures AFTER UPDATE OF status ON orgs FOR EACH ROW
 	if _, err := tx.Exec(b.String()); err != nil {
 		return err
 	}
-	return fillEarlierDeletions(tx)
+	return cleanAndFillTx(tx)
 }
 
 const orgResumed = `NEW.status='active' AND OLD.status<>'active'`
@@ -117,6 +117,17 @@ func userDeletionTriggers() []tenancyTrigger {
 		{"earlier_deletions_org_exists", "BEFORE INSERT", "earlier_deletions", tenancyRefusals("")["org_missing"], msgOrgMissing},
 		{"earlier_deletions_org_immutable", "BEFORE UPDATE OF org_id", "earlier_deletions", tenancyRefusals("")["org_changed"], msgOrgChanged},
 	}
+}
+
+// cleanAndFillTx is the part of the migration that changes rows.
+func cleanAndFillTx(tx *sql.Tx) error {
+	if err := cleanStaffText(tx); err != nil {
+		return err
+	}
+	if err := cleanLoginAlertKeys(tx); err != nil {
+		return err
+	}
+	return fillEarlierDeletions(tx)
 }
 
 func fillEarlierDeletions(tx *sql.Tx) error {

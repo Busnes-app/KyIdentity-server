@@ -99,7 +99,7 @@ func TestAuditNamesLeaveOldAlerts(t *testing.T) {
 	seen := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	insert := func(rule, by string) {
 		t.Helper()
-		if _, err := s.db.Exec(`INSERT INTO alerts(org_id,id,rule,key,severity,title,summary,status,count,first_seen,last_seen,acknowledged_by) VALUES(?,?,?,'k1','warning','About leaver','boss did it to leaver.','open',3,?,?,?)`,
+		if _, err := s.db.Exec(`INSERT INTO alerts(org_id,id,rule,key,severity,title,summary,status,count,first_seen,last_seen,acknowledged_by) VALUES(?,?,?,'0f8fad5b-d9cb-469f-a165-70867728950e','warning','About leaver','boss did it to leaver.','open',3,?,?,?)`,
 			DefaultOrgID, "al-"+rule, rule, seen, seen, by); err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +129,7 @@ func TestAuditNamesLeaveOldAlerts(t *testing.T) {
 		if fixed := alertNamesTitles[a.Rule]; fixed != "" {
 			title, summary, by = fixed, alertNamesSummary, ""
 		}
-		if a.ID != "al-"+a.Rule || a.Key != "k1" || a.Count != 3 || !a.FirstSeen.Equal(seen) || !a.LastSeen.Equal(seen) || a.Delivery.Pending != 1 {
+		if a.ID != "al-"+a.Rule || a.Key != "0f8fad5b-d9cb-469f-a165-70867728950e" || a.Count != 3 || !a.FirstSeen.Equal(seen) || !a.LastSeen.Equal(seen) || a.Delivery.Pending != 1 {
 			t.Errorf("%s changed: %+v", key, a)
 		}
 		if a.Title != title || a.Summary != summary || a.AcknowledgedBy != by {
