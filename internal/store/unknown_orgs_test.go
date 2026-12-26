@@ -91,21 +91,25 @@ func TestUnknownOrgsAreListedForStaff(t *testing.T) {
 
 func second[A, B any](_ A, b B) B { return b }
 
-// An app can't fill the database with invented IDs.
+// An app can't fill the database with invented IDs, not with several reports at once either.
 func TestUnknownOrgsAreBounded(t *testing.T) {
 	t.Parallel()
 	f := newHoldsFixture(t)
 	poolFixtureApps(t, f.s, OrgLimits{MaxSeats: 5, StorageBytes: MinPoolBytes}, "kydrive")
 	now := time.Now().UTC()
-	for range 3 {
+	errs := make(chan error)
+	for range 6 {
 		var in []StorageReport
 		var out []StorageResult
-		for range 500 {
+		for range 250 {
 			id := uuid.NewString()
 			in, out = append(in, StorageReport{OrgID: id}), append(out, StorageResult{OrgID: id, Result: "unknown_org"})
 		}
-		if err := f.s.Platform().NoteUnknownOrgs(context.Background(), "kydrive", in, out, now); err != nil {
-			t.Fatal(err)
+		go func() { errs <- f.s.Platform().NoteUnknownOrgs(context.Background(), "kydrive", in, out, now) }()
+	}
+	for range 6 {
+		if err := <-errs; err != nil {
+			t.Error(err)
 		}
 	}
 	holds, err := f.s.Platform().RestoreHolds()

@@ -41,6 +41,17 @@ func TestSuiteStorage(t *testing.T) {
 	if code != http.StatusOK || body != want {
 		t.Fatalf("report: %d %s\nwant %s", code, body, want)
 	}
+	// Noted for staff after the answer: what the directory doesn't have, not another app's org.
+	lost := uuid.NewString()
+	if code, body := suiteStoragePost(t, srv, "kypost", "post-secret", fmt.Sprintf(`{"reports":[{"org_id":%q,"used_bytes":3,"seq":1,"want_bytes":0},{"org_id":%q,"used_bytes":1,"seq":2,"want_bytes":0}]}`, lost, orgA)); code != http.StatusOK || strings.Count(body, `"result":"unknown_org"`) != 2 {
+		t.Fatalf("unknown: %d %s", code, body)
+	}
+	if !srv.WaitResets(t.Context()) {
+		t.Fatal("the note never ended")
+	}
+	if holds, err := db.Platform().RestoreHolds(); err != nil || holds.Unknown != 1 || holds.UnknownOrgs[0].ID != lost || holds.UnknownOrgs[0].UsedBytes != 3 {
+		t.Fatalf("noted: %+v %v", holds, err)
+	}
 	// The listing carries the pool on the poll apps already make.
 	if code, body := suiteBody(t, srv, "/api/suite/orgs", ""); code != http.StatusOK || !strings.Contains(body, fmt.Sprintf(`"storage":{"pool_bytes":%d,"over_since":null}`, 20*gib)) {
 		t.Fatalf("orgs: %d %s", code, body)

@@ -15,7 +15,8 @@ import (
 const (
 	// UnknownOrgLife is how long an organisation no app reports any more stays on the list.
 	UnknownOrgLife = 90 * 24 * time.Hour
-	// maxUnknownOrgs bounds the rows one app can cause.
+	// maxUnknownOrgs bounds the rows one app can cause. The writer lock keeps the count exact:
+	// NoteUnknownOrgs must not run under an org's or a person's lock.
 	maxUnknownOrgs = 1000
 	// unknownOrgPause is the time between two writes about one organisation of one app.
 	unknownOrgPause = time.Hour
