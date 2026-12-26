@@ -52,28 +52,34 @@ func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(to, s
 			return
 		}
 		writeGroupJSON(w, map[string]bool{"success": true})
-		goDB(r.Context(), func() {
-			h.sendTerminationGrant(strings.ToLower(strings.TrimSpace(req.Email)), ip, ua, loadMailer())
+		h.outbox.goSend(r.Context(), func() *outgoing {
+			return h.terminationGrantMail(strings.ToLower(strings.TrimSpace(req.Email)), ip, ua, loadMailer())
 		})
 	}
 }
 
-func (h *OnboardingHandler) sendTerminationGrant(email, ip, ua string, send func(to, subject, body string) error) {
+// terminationGrantMail issues a code to the holder with that address and returns the mail with it.
+func (h *OnboardingHandler) terminationGrantMail(email, ip, ua string, send func(to, subject, body string) error) *outgoing {
 	if send == nil || !h.terminationGrantsEnabled || h.portalClient == "" {
-		return
+		return nil
 	}
 	allow := func(id string) bool { return h.middleware.allowRateLimit("termination_holder:"+id, 3, 3.0/3600) }
 	grant, err := h.store.Platform().IssueTerminationGrant(email, ip, ua, allow)
 	if err != nil {
 		log.Printf("termination grant: issuance failed: %v", err)
-		return
+		return nil
 	}
 	if grant == nil {
-		return
+		return nil
 	}
 	body := "This code immediately deletes your organisation and its data. It cannot sign you in.\r\n\r\nEnter it only in the billing portal if you asked to terminate your organisation. It expires in 10 minutes.\r\n\r\n" + grant.Raw + "\r\n"
-	if err := send(grant.Email, "Code to delete your organisation", body); err != nil {
-		h.audit.Observe("account.termination_grant_delivery", "", "", grant.UserID, "user", ip, ua, "failure", nil)
+	return &outgoing{
+		send: func() error { return send(grant.Email, "Code to delete your organisation", body) },
+		done: func(err error) {
+			if err != nil {
+				h.audit.Observe("account.termination_grant_delivery", "", "", grant.UserID, "user", ip, ua, "failure", nil)
+			}
+		},
 	}
 }
 
