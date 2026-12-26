@@ -199,7 +199,7 @@ bounds mailbox addresses (below), and a domain a mailbox address uses cannot be 
 
 KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy. The local bootstrap command retains the built-in operator labels for the staff administrator; that exception is not available to API writes.
 
-User names that start with `adm_` belong to the platform's staff. A customer's name that starts with it, or looks the same (other capitals, look-alike letters), is refused without exceptions. A refused address gets the answer of a taken one; other names get `409 name_unavailable`, like every reserved name:
+User names that start with `adm_` belong to the platform's staff. A customer's name that starts with it, or looks the same (other capitals, look-alike letters), is refused without exceptions. An address with a control character, or one that changes the direction of the text, is not valid. A refused address gets the answer of a taken one; other names get `409 name_unavailable`, like every reserved name:
 
 | Claim | Refused |
 |---|---|
@@ -463,8 +463,8 @@ second `emails` entry:
   record of the member, also a disabled one or one who lost the app, and also after that connector
   was deleted or changed to another type (kept until the account is deleted), KyIdentity answers a change
   with `409 mail_address_in_use`. Setting the first address and correcting one before that
-  works, unless the member signs in with that address and nothing else confirms it
-  (`409 mailbox_signs_in`): the sign-in address stays and would turn unverified. The runbook says how to settle a change from before schema version 66.
+  works, unless the member signs in with that address, whatever confirmed it
+  (`409 mailbox_signs_in`): the sign-in address stays, and its mail would no longer reach them. The runbook says how to settle a change from before schema version 66.
 - KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
   its connector has a record of the account, a new email is refused with `mail_address_in_use`
   until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
