@@ -94,6 +94,7 @@ var migrations = []migration{
 	{version: 69, name: "deleted_accounts", up: migrateDeletedAccounts, pgUp: migrateDeletedAccountsPostgres},
 	{version: 70, name: "audit_names", up: migrateAuditNames},
 	{version: 71, name: "user_deletion", up: migrateUserDeletion, pgUp: migrateUserDeletionPostgres},
+	{version: auditFactsVersion, name: "audit_facts", up: migrateAuditFacts, pgUp: migrateAuditFactsPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
@@ -834,7 +835,7 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration %d %s: %w", m.version, m.name, err)
 		}
 	}
-	return s.reconcileOnStart(known >= 41)
+	return s.reconcileOnStart(known)
 }
 
 func pgSchemaV1Tx(tx *sql.Tx) error {
@@ -916,10 +917,16 @@ func (s *Store) applyMigrationOnce(m migration) error {
 // reconcileOnStart is the data repair every start runs, whatever the schema version. It
 // is not a migration: it corrects rows that can go wrong while the server runs, so it
 // must keep running after version 1 is recorded.
-func (s *Store) reconcileOnStart(withRefused bool) error {
+func (s *Store) reconcileOnStart(known int) error {
 	// Events whose connector is gone are dropped; exhausted or refused legacy pending rows fail.
-	if err := s.reconcileSyncEvents(withRefused); err != nil {
+	if err := s.reconcileSyncEvents(known >= 41); err != nil {
 		return err
+	}
+	// Facts an earlier release wrote only to the audit trail.
+	if known >= auditFactsVersion {
+		if err := s.copyAuditFacts(time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 	tx, err := s.db.Begin()
 	if err != nil {

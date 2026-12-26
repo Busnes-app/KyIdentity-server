@@ -276,6 +276,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.DeleteExpiredKeyringTransfers":           "platform: sweeps only tombstones past their expiry across orgs",
 	"Store.DeleteAlertsOlderThan":                   "platform: the alert worker over every org; each alert carries its org_id",
 	"Store.DeleteAuditEventsOlderThan":              "platform: audit retention over every org",
+	"Store.DeleteOldAuditFacts":                     "platform: housekeeping over every org",
 	"Store.DeleteDeliveredSyncEvents":               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.DeletePairedSystem":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.DeleteSCIMLink":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

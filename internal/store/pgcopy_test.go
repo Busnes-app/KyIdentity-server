@@ -213,6 +213,8 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO org_office_network_requests (network_id,support_ref,requested_by,staff_actor,staff_approver,holder_confirmed_at) VALUES('copy-office','TICKET-1',?,'staff-1','staff-2',?)`, []any{userID, time.Unix(1700000001, 0).UTC()}},
 		{`INSERT INTO retired_mailbox_addresses (hash,retired_at,user_id) VALUES('copy-address',1700000000,?)`, []any{userID}},
 		{`INSERT INTO mail_users (user_id) VALUES(?)`, []any{userID}},
+		{`INSERT INTO password_resets (user_id,reset_at) VALUES(?,?)`, []any{userID, time.Unix(1700000000, 0).UTC()}},
+		{`INSERT INTO logouts_given_up (id,org_id,user_id,app,deliveries,given_up_at) VALUES('copy-given-up',?,?,'client',2,?)`, []any{DefaultOrgID, userID, time.Unix(1700000000, 0).UTC()}},
 		{`INSERT INTO deleted_accounts (user_id,org_id) VALUES('copy-deleted',?)`, []any{DefaultOrgID}},
 		{`INSERT INTO held_notices (id,user_id,subject,body,held_at,next_attempt_at) VALUES('copy-notice',?,'Subject','Body',1700000000,1700000000)`, []any{userID}},
 		{`INSERT INTO earlier_deletions (subject,org_id,erase_after) VALUES('copy-earlier',?,1700000000)`, []any{DefaultOrgID}},

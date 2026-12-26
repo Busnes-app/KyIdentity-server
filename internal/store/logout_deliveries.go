@@ -406,7 +406,7 @@ const logoutGiveUpBatch = 200
 // GiveUpOldLogouts removes the deliveries an app didn't take within logoutWaitLimit: nothing
 // from before the logout is left there to end. One audit row per person and app says that the
 // app was never told, in the person's organisation, or on the platform once that is deleted.
-// UserOffboarding reads it, so that the missing delivery isn't taken for a delivered one.
+// A live organisation keeps the same in logouts_given_up for UserOffboarding, so that the missing delivery isn't taken for a delivered one.
 func (p *PlatformStore) GiveUpOldLogouts(now time.Time) error {
 	for {
 		if n, err := p.giveUpOldLogouts(now); err != nil || n < logoutGiveUpBatch {
@@ -461,8 +461,15 @@ func (p *PlatformStore) giveUpOldLogouts(now time.Time) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if err := recordAuditInOrgTx(tx, g.org, &AuditEvent{ID: uuid.NewString(), Action: logoutGivenUpAction, ActorUsername: "system",
-			TargetID: g.user, TargetType: "user", Outcome: "failure", DetailsJSON: string(details)}); err != nil {
+		audit := &AuditEvent{ID: uuid.NewString(), Action: logoutGivenUpAction, ActorUsername: "system",
+			TargetID: g.user, TargetType: "user", Outcome: "failure", DetailsJSON: string(details)}
+		if err := recordAuditInOrgTx(tx, g.org, audit); err != nil {
+			return 0, err
+		}
+		if g.org == "" {
+			continue // no completion view is left to read it
+		}
+		if err := recordLogoutGivenUpTx(tx, g.org, audit, g.app, g.count); err != nil {
 			return 0, err
 		}
 	}
