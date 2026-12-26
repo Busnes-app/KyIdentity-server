@@ -173,7 +173,7 @@ export const EmailDomains: React.FC = () => {
       await load();
       if (d.state === 'pending') notify(d.id, state === 'verified' ? 'The domain is verified. Now add the other records.' : 'We could not verify the domain yet. A new record can take a few hours to be visible.', state !== 'verified');
     } catch (err) {
-      notify(d.id, err instanceof ApiError && err.status === 429 ? 'You just checked. Wait ten seconds, then try again.' : errorMessage(err, 'Could not check the records'), true);
+      notify(d.id, err instanceof ApiError && err.status === 429 ? 'You checked too soon. Wait ten seconds, then try again. If that does not help, wait a few minutes.' : errorMessage(err, 'Could not check the records'), true);
     } finally { setBusy(old => ({ ...old, [d.id]: false })); }
   };
 

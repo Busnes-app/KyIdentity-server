@@ -144,8 +144,9 @@ func (h *CustomDomainHandler) Verify(w http.ResponseWriter, r *http.Request) {
 func (h *CustomDomainHandler) CheckRecords(w http.ResponseWriter, r *http.Request) {
 	u := GetUserFromContext(r.Context())
 	org, id := u.Org().String(), r.PathValue("id")
-	// Verify's budget for the person, and a key of its own per domain.
-	if len(id) > 64 || !h.middleware.allowRateLimit("org_domain_checks:"+u.ID, 60, 1.0/60) || !h.middleware.allowRateLimit("org_domain_records:"+u.ID+":"+id, 1, 0.1) {
+	// As in Verify, with a budget of its own: the page checks every proved domain when it
+	// opens, which must not use up the holder's ownership checks.
+	if len(id) > 64 || !h.middleware.allowRateLimit("org_domain_records_all:"+u.ID, 120, 0.1) || !h.middleware.allowRateLimit("org_domain_records:"+u.ID+":"+id, 1, 0.1) {
 		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "")
 		return
 	}

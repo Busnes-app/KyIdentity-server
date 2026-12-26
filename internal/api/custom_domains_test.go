@@ -150,7 +150,7 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 			t.Fatalf("records check by somebody else: %d %s", rr.Code, rr.Body)
 		}
 		// Their refused checks use up their own budget, never the holder's.
-		for range 60 {
+		for range 120 {
 			staffRequest(t, srv, "POST", checkRecords+"x", c, "", "", false)
 			staffRequest(t, srv, "POST", "/api/user/org-domains/"+id+"/verify", c, "", "", false)
 		}
