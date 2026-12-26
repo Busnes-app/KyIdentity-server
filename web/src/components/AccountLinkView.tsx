@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ApiError, apiJson, errorMessage } from '../api';
+import { ApiError, apiJson, errorMessage, isRecord } from '../api';
 import { parseSuccess } from '../parsers';
+import type { Credentials } from './SecondFactorSetup';
 import { opaqueRegister, parseKSF } from '../opaque';
 import { passwordProblem } from '../passwordPolicy';
 import { AuthFrame } from './AuthFrame';
@@ -15,16 +16,23 @@ export function parseRegistration(value: unknown) {
   return { registrationResponse: v.registrationResponse, registrationContext: v.registrationContext, ksf: parseKSF(v.ksf) };
 }
 
+/** A link's answer names the account it was for; the guided signup's does not. */
+function parseRedeemed(value: unknown): string {
+  parseSuccess(value);
+  return isRecord(value) && typeof value.username === 'string' ? value.username : '';
+}
+
 /** What a new password doesn't bring back, for a link that carries no notice of its own. */
 const resetNotice = 'Resetting your password restores access to sign-in, not to encrypted data. To open your encrypted data on a new device, use a trusted device or your Emergency Kit.';
 
 /**
  * The page an activation or reset link opens, the guided signup's password step (the
  * onboarding grant) and a hosted recovery's new password (its ticket). Opening it spends nothing; only submitting the form redeems the token,
- * so a mail scanner that follows the link changes nothing.
+ * so a mail scanner that follows the link changes nothing. onActivated goes straight on to the
+ * first sign-in with the password just chosen.
  */
-export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboarding_grant' | 'recovery_ticket'; token?: string; notice?: string; onDone?: () => void }> = ({
-  kind, token = new URLSearchParams(window.location.search).get('token') ?? '', notice = kind === 'reset' ? resetNotice : undefined, onDone,
+export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboarding_grant' | 'recovery_ticket'; token?: string; notice?: string; onDone?: () => void; onActivated?: (credentials: Credentials) => void }> = ({
+  kind, token = new URLSearchParams(window.location.search).get('token') ?? '', notice = kind === 'reset' ? resetNotice : undefined, onDone, onActivated,
 }) => {
   const resets = kind === 'reset' || kind === 'recovery_ticket';
   const [password, setPassword] = useState('');
@@ -50,12 +58,14 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboard
       const authority = { kind, token };
       const registration = await opaqueRegister(password, (registrationRequest) =>
         apiJson('/api/auth/opaque/register/start', parseRegistration, { method: 'POST', body: JSON.stringify({ authority, registrationRequest }) }));
-      await apiJson('/api/auth/opaque/register/finish', parseSuccess, {
+      const username = await apiJson('/api/auth/opaque/register/finish', parseRedeemed, {
         method: 'POST', body: JSON.stringify({ authority, ...registration }),
         proof: pow.take,
       });
       if (kind === 'recovery_ticket') dropTicket();
-      if (onDone) onDone(); else setDone(true);
+      if (onDone) onDone();
+      else if (onActivated && username) onActivated({ username, password });
+      else setDone(true);
     } catch (err) {
       if (kind === 'recovery_ticket' && err instanceof ApiError && err.code === 'invalid_link') dropTicket();
       setError(errorMessage(err, 'This link could not be used'));

@@ -261,6 +261,10 @@ func TestGuidedBrowserFixture(t *testing.T) {
 		writePlatformJSON(w, http.StatusOK, map[string]string{"link": link})
 	}))
 	db := rawDB(t, ps)
+	// What a multi-tenant start records; without it no organisation's sign-in policy applies.
+	if err := ps.db.SetSetting(store.TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
 	mux.HandleFunc("POST /__fixture/cooldown", fixture(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := db.Exec(`UPDATE recovery_sends SET at=at-120`); err != nil {
 			stepUpInternalError(w)
@@ -276,6 +280,37 @@ func TestGuidedBrowserFixture(t *testing.T) {
 		}
 		ps.srv.audit.Observe("auth.password_reset", u.ID, u.Username, u.ID, "user", "", "", "success", nil)
 		w.WriteHeader(http.StatusNoContent)
+	}))
+	// The holder, once set up, invites a member; the answer is the link the member's mail carries.
+	mux.HandleFunc("POST /__fixture/invite", fixture(func(w http.ResponseWriter, _ *http.Request) {
+		holder, err := ps.db.GetUserByUsername(address)
+		if err != nil || holder == nil {
+			stepUpInternalError(w)
+			return
+		}
+		id, member := org["id"].(string), "member@example.test"
+		// The holder of a signed-in portal, second factor and all: the policy lets no other act.
+		now := time.Now().UTC()
+		exp := now.Add(15 * time.Minute)
+		if _, err := db.Exec(`INSERT INTO org_apps(org_id,app_id,enabled) SELECT ?,id,TRUE FROM app_registry WHERE client_id='portal' ON CONFLICT DO NOTHING`, id); err != nil {
+			t.Error(err)
+		}
+		if err := ps.db.CreateSession(&store.Session{ID: "guided-invite", UserID: holder.ID, SessionTokenHash: "guided-invite", ExpiresAt: exp,
+			AuthenticationEvidence: store.AuthenticationEvidence{PrimaryAuthenticatedAt: &now, FactorAuthenticatedAt: &now, FactorMethod: "webauthn"}}); err != nil {
+			t.Error(err)
+		}
+		if err := ps.db.RecordIssuedToken(&store.IssuedToken{JTI: "guided-invite", UserID: holder.ID, ClientID: "portal", SessionID: "guided-invite", ExpiresAt: exp}); err != nil {
+			t.Error(err)
+		}
+		ps.holders[id] = ps.signAccess(holder.ID, "portal", "guided-invite", id, exp)
+		ps.noMail = false // an invitation needs a relay; this one keeps the mail for activationLink
+		body := `{"email":"` + member + `","name":"Invited Member"}`
+		if code, _, raw := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+id+"/members", "guided-invite", body); code != http.StatusCreated {
+			t.Errorf("invite = %d %s", code, raw)
+			stepUpInternalError(w)
+			return
+		}
+		writePlatformJSON(w, http.StatusOK, map[string]string{"address": member, "link": origin + "/activate?token=" + ps.activationLink(member)})
 	}))
 	// A first sign-in to an app, by somebody without a keyring yet. The app is a callback here
 	// that trades the code and keeps what the ID token says of the keyring.
