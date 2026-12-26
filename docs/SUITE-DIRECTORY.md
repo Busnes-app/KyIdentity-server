@@ -235,9 +235,16 @@ Do not roll out enforcement cell-wide until every native mail claim, send-as pro
 ### Staff review
 
 - `GET /api/admin/reserved-names/report` with `X-Ky-Org` inventories the directory in pages of at most 100 accounts. Pass `next_cursor` back as `cursor` and restart if `policy_revision` changes. It returns target IDs, fields, statuses and matched rule IDs, not raw names, and does not change claims. Each downstream app must inventory its own addresses and sender records separately.
-- `POST /api/admin/reserved-names/exceptions` requires platform-admin step-up. After verification, submit `org_id`, `target`, `claim` (the exact stored field/value and sender `address` if applicable), `reason`, and `case_reference`. Revoke with stepped-up `DELETE /api/admin/reserved-names/exceptions/{id}`. Grants expire after seven days, never permit operator-only addresses, and stop matching if another rule hits. Local writes consume them atomically; suite use is bound to the pending claim UUID. Record sensitive evidence in the referenced staff case, not in the reason.
+- `POST /api/admin/reserved-names/exceptions` requires platform-admin step-up. After verification, submit `org_id`, `target`, `claim` (the exact stored field/value and sender `address` if applicable), and `case_reference` (see [Case references](#case-references)). Revoke with stepped-up `DELETE /api/admin/reserved-names/exceptions/{id}`. Grants expire after seven days, never permit operator-only addresses, and stop matching if another rule hits. Local writes consume them atomically; suite use is bound to the pending claim UUID. Record sensitive evidence in the referenced staff case, not in the reason.
 - For an existing account/org use its ID. For a provisional local claim, use `prefix:hex(SHA-256(parts joined with the NUL byte))`. `member-create` takes the normalized sign-in email, `admin-create` the requested stored username, and `scim-create` the connector ID and external ID. Uncreated orgs and holders use empty `org_id` with `org-create` or `holder-create`, with billing reference and normalized holder email as the parts. Preflight remains unavailable for a reserved address even if staff preapproved a specific write; use the original authorized provisioning flow for that case.
 - Stepped-up platform staff can add an exact rule with `POST /api/admin/reserved-names/rules` (`org_id`, `value`), and remove it with `DELETE /api/admin/reserved-names/rules/{id}` (the same `org_id`). Empty `org_id` means a deployment-wide rule. These additions cannot remove the built-in list. The hosted platform has no tenant-admin rule editor.
+
+### Case references
+
+`case_reference` is required and is the number of the ticket that explains the decision: at
+most 40 letters, digits, `-`, `#` or `/`, with at least one digit. It is all the audit log
+keeps, so the explanation belongs in the ticket. Never put a name, an address or a phone
+number into it. A `reason` that an older script still sends is accepted and dropped.
 
 ## Custom email domains (hosted only)
 
@@ -262,10 +269,11 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
   the install. No other org may add a subdomain of a bound domain.
 - **Staff** (platform administrator, staff org): `GET /api/admin/custom-domains[?domain=]`;
   with step-up, `PUT /api/admin/custom-domains/settings` `{"enabled"}`,
-  `POST /api/admin/custom-domains/overrides` `{"org_id","domain","reason","case_reference"}`
+  `POST /api/admin/custom-domains/overrides` `{"org_id","domain","case_reference"}`
   (a lookalike domain for one org, for the rules it matches now, spent by one add or
   expired after 7 days), `DELETE /api/admin/custom-domains/overrides/{id}` and
-  `POST /api/admin/custom-domains/{id}/end` `{"reason","case_reference"}`. Every change is
+  `POST /api/admin/custom-domains/{id}/end` `{"case_reference"}`
+  ([Case references](#case-references)). Every change is
   audited in the org's log and, for staff actions, the staff org's. Cases for staff
   (both proofs present, a parent over another org's subdomain) are
   `custom_domain.review_needed` audit rows.

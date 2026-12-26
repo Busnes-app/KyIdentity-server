@@ -246,21 +246,21 @@ func (h *CustomDomainHandler) StaffOverride(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]string{"id": id})
 }
 
-// StaffEnd is POST /api/admin/custom-domains/{id}/end {"reason","case_reference"},
-// behind step-up.
+// StaffEnd is POST /api/admin/custom-domains/{id}/end {"case_reference"}, behind
+// step-up.
 func (h *CustomDomainHandler) StaffEnd(w http.ResponseWriter, r *http.Request) {
 	u, actor := h.staff(w, r)
 	if u == nil {
 		return
 	}
 	var req struct {
-		Reason string `json:"reason"`
+		Reason string `json:"reason"` // older callers send it; it is dropped
 		Case   string `json:"case_reference"`
 	}
 	if !decodeNameRequest(w, r, &req) {
 		return
 	}
-	if err := h.store.Platform().EndDomainBinding(r.Context(), u.Org(), r.PathValue("id"), req.Reason, req.Case, actor); err != nil {
+	if err := h.store.Platform().EndDomainBinding(r.Context(), u.Org(), r.PathValue("id"), req.Case, actor); err != nil {
 		writeDomainError(w, err)
 		return
 	}
