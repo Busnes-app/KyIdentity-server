@@ -830,6 +830,30 @@ func TestManyErasuresOnOneDay(t *testing.T) {
 	}
 }
 
+// Somebody who becomes due while a pass runs waits for the next one, whose search covers them.
+func TestErasureLeavesWhoTheSearchMissed(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	if s.postgres {
+		t.Skip("the trigger that makes them due is SQLite syntax; the pass is the same code on both")
+	}
+	erasureOrg(t, s, "home", nil)
+	mustExec(t, s, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+ INSERT INTO users(id,username,display_name,email,password_hash,role,status,org_id,deleted_at,erase_after,deleted_status)
+ SELECT 'p'||i,'p'||i,'P','p'||i||'@test.invalid','','user','disabled','home',1,CASE WHEN i=1 THEN 4000000000 ELSE i END,'active' FROM n`, erasureBatch+1)
+	mustExec(t, s, `INSERT INTO audit_events(id,org_id,action,ip_address,user_agent,outcome,details_json,created_at) VALUES('late','home','group.shared','','','success','{"userId":"p1"}',?)`, rowTime().Add(-time.Hour))
+	mustExec(t, s, `CREATE TRIGGER late AFTER DELETE ON users WHEN OLD.id='p2' BEGIN UPDATE users SET erase_after=1 WHERE id='p1'; END`)
+	for i, want := range []int{erasureBatch, 1} {
+		if n := erasurePass(t, s); n != want {
+			t.Fatalf("pass %d erased %d, want %d", i, n, want)
+		}
+		if users, rows := count(t, s, `SELECT COUNT(*) FROM users WHERE id='p1'`), count(t, s, `SELECT COUNT(*) FROM audit_events WHERE id='late'`); users != rows {
+			t.Errorf("pass %d: %d accounts and %d audit rows that name them", i, users, rows)
+		}
+	}
+}
+
 // Orgs erase side by side, and each erased person still gets a revision of their own: an app
 // that read up to one must never miss a lower one.
 func TestErasuresOfTwoOrgsAtOnce(t *testing.T) {

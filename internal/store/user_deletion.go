@@ -128,6 +128,10 @@ func cleanAndFillTx(tx *sql.Tx) error {
 	if err := cleanLoginAlertKeys(tx); err != nil {
 		return err
 	}
+	// Earlier releases stored a relay's answer as it came, and it can repeat the address.
+	if _, err := tx.Exec(`UPDATE alert_deliveries SET last_error='' WHERE last_error NOT IN ('',?,?)`, alertHeldBack, alertNoReader); err != nil {
+		return err
+	}
 	return fillEarlierDeletions(tx)
 }
 
@@ -387,9 +391,9 @@ func (p *PlatformStore) eraseDueUsers(ctx context.Context, earlier bool) (int, e
 // eraseDueIn erases up to limit people of org. The search for the audit rows that name them
 // reads the whole log, so it runs once, before the transactions and their locks.
 func (p *PlatformStore) eraseDueIn(ctx context.Context, org string, limit int, earlier bool) (int, error) {
-	const due = `SELECT ` + userColumns + ` FROM users WHERE org_id=? AND erase_after<=unixepoch() ORDER BY erase_after,id LIMIT ?`
+	const due = `SELECT ` + userColumns + ` FROM users WHERE org_id=? AND erase_after<=unixepoch() `
 	from := time.Now().UTC()
-	users, err := scanUsers(p.s.rdb.QueryContext(ctx, due, org, limit))
+	users, err := scanUsers(p.s.rdb.QueryContext(ctx, due+`ORDER BY erase_after,id LIMIT ?`, org, limit))
 	if err != nil {
 		return 0, err
 	}
@@ -398,10 +402,19 @@ func (p *PlatformStore) eraseDueIn(ctx context.Context, org string, limit int, e
 		return 0, err
 	}
 	o, done := p.s.Org(OrgID{org}), 0
-	for done < limit && ctx.Err() == nil {
+	for found := range slices.Chunk(users, erasureBatch) {
+		if ctx.Err() != nil {
+			break
+		}
+		// Only who the search covered: somebody who became due since waits for the next pass.
+		ids := make([]string, len(found))
+		for i, u := range found {
+			ids[i] = u.ID
+		}
 		var n int
 		if err := o.dueErasure(func(tx *sql.Tx, now time.Time) error {
-			batch, err := scanUsers(tx.Query(due, org, min(erasureBatch, limit-done)))
+			theirs, list := inListSQL(`id`, ids)
+			batch, err := scanUsers(tx.Query(due+`AND `+theirs+` ORDER BY erase_after,id`, org, list))
 			if err != nil || len(batch) == 0 {
 				return err
 			}
@@ -422,11 +435,8 @@ func (p *PlatformStore) eraseDueIn(ctx context.Context, org string, limit int, e
 				naming[id] = append(naming[id], rows...)
 			}
 			return p.s.eraseUsersTx(tx, org, batch, naming, true, audits, now)
-		}); err != nil || n == 0 {
-			if err != nil {
-				return done, err
-			}
-			break
+		}); err != nil {
+			return done, err
 		}
 		done += n
 	}
