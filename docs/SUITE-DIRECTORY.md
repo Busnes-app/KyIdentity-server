@@ -346,7 +346,13 @@ any other and on a single-tenant install.
 
 KyPost makes one random label per binding before it shows or signs anything: 32 random
 bytes as 52 characters of lowercase base32 (`a-z2-7`, no padding). The customer's three
-CNAMEs point below it for the life of the binding.
+CNAMEs point below it for the life of the binding: `<selector>._domainkey.<domain>` to
+`<selector>.<label>.<suffix>`.
+
+`<suffix>` is `KYIDENTITY_DKIM_SUFFIX`, by default `dkim.krotrimail.com`. KyPost must have
+the same one, or every report is refused. Each environment needs its own zone; staging must
+never use production's. Don't change it once a domain has a label: customers have already
+published CNAMEs that end in it.
 
 **`PUT /api/suite/v1/org-domains/{id}/dkim-label`** `{"binding_revision": 17, "label": "…"}`
 
@@ -367,7 +373,8 @@ you assigned: send it again. After a KyPost restore, take the label from the fee
 **`PUT /api/suite/v1/org-domains/{id}/mail-status`** stores your report for the holder's
 page. It is display data: it never changes who holds the domain or its label, and nothing
 in it is permission to send. Report on every change and at least every 2 minutes. All
-times are unix seconds. Keys are public; never send a private key, a secret reference or
+times are unix seconds. The example has the default
+suffix. Keys are public; never send a private key, a secret reference or
 a selector's internal ID.
 
 ```json
@@ -407,7 +414,7 @@ Each record:
 | --- | --- |
 | `state` | `active` (signs now), `next` (published, not signing yet), `retiring` (kept published after a switch) or `removable` (holds no key: never used, or withdrawn). At most one each of the first three |
 | `key_generation` | At least 1 for a slot that holds or held a key, `0` for one never used; never the same for two slots above 0 |
-| `record_name`, `record_type`, `record_value` | Exactly `<selector>._domainkey.<domain>`, `CNAME` and `<selector>.<label>.dkim.krotrimail.com`: lowercase, no trailing dot |
+| `record_name`, `record_type`, `record_value` | Exactly `<selector>._domainkey.<domain>`, `CNAME` and `<selector>.<label>.<suffix>`: lowercase, no trailing dot |
 | `public_key` | `v=DKIM1; k=rsa; p=` and the canonical base64 of an RSA-2048 key (SubjectPublicKeyInfo, exponent 65537), no other tag. `null` or left out for `removable`; required when `key_check` is `ok`; otherwise the key or `null`. Never the same for two slots |
 | `delegation_check` | The customer's CNAME: `not_checked`, `ok`, `missing`, `wrong`, `conflict`, `invalid` (DNSSEC-bogus) or `temporary_failure` |
 | `key_check` | The TXT at its end: the same values, or `standby` for `removable` and only then |

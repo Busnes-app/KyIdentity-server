@@ -64,6 +64,8 @@ type Store struct {
 	sealKey []byte
 	// recoveryTexts is SetRecoveryTextLimit's daily limit; 0 is the default.
 	recoveryTexts int
+	// dkimSuffix is SetDKIMSuffix's; empty is the default.
+	dkimSuffix string
 	// recoveryCountry is SetRecoveryCountryLimit's; 0 is the default.
 	recoveryCountry int
 	// logoutTurn replaces logoutLongestDueTurn's chance in tests.

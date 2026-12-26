@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 )
 
 var testDKIMKeys = sync.OnceValue(func() (out [2]string) {
@@ -39,7 +41,7 @@ func readyReport(domain, label string, revision, seq int64, now time.Time) Domai
 	m := DomainMailStatus{Version: 2, BindingRevision: revision, ReportSeq: seq, KeyGeneration: ptr(int64(1)), CheckedAt: t, Signing: "ready", ReceivingReady: ptr(true)}
 	for _, sel := range dkimSelectors {
 		r := DomainRecord{Selector: sel, State: "removable", KeyGeneration: ptr(int64(0)), RecordType: "CNAME", DelegationCheck: "ok", KeyCheck: "standby", CheckedAt: t}
-		r.RecordName, r.RecordValue = dkimCNAME(sel, domain, label)
+		r.RecordName, r.RecordValue = dkimCNAME(sel, domain, label, config.DefaultDKIMSuffix)
 		m.Records = append(m.Records, r)
 	}
 	a := &m.Records[0]
@@ -203,7 +205,7 @@ func TestDomainMailStatusRefusals(t *testing.T) {
 		"ready, none active": func(m *DomainMailStatus) {
 			m.Records[0], m.KeyGeneration = m.Records[1], ptr(int64(0))
 			m.Records[0].Selector = "k1"
-			m.Records[0].RecordName, m.Records[0].RecordValue = dkimCNAME("k1", "acme.com", label)
+			m.Records[0].RecordName, m.Records[0].RecordValue = dkimCNAME("k1", "acme.com", label, config.DefaultDKIMSuffix)
 		},
 		"ok without a key":    func(m *DomainMailStatus) { m.Records[0].PublicKey = nil },
 		"active on standby":   func(m *DomainMailStatus) { m.Records[0].KeyCheck = "standby" },
@@ -279,7 +281,7 @@ func TestDomainMailReadModel(t *testing.T) {
 		m, d := readyReport("acme.com", label, 7, 1, now), &OrgDomain{Domain: "acme.com", State: DomainVerified}
 		change(&m, d)
 		raw, _ := json.Marshal(m)
-		return domainMail(d, 7, label, string(raw), domainRotation{}, now)
+		return domainMail(d, 7, label, config.DefaultDKIMSuffix, string(raw), domainRotation{}, now)
 	}
 	ago := func(d time.Duration) int64 { return now.Add(-d).Unix() }
 	for name, c := range map[string]struct {
@@ -307,7 +309,7 @@ func TestDomainMailReadModel(t *testing.T) {
 		t.Errorf("record checks: %+v", got.Records)
 	}
 	old := `{"dkim_tokens":["a","b","c"],"identity":"success","dkim":"success","mail_from":"success","receiving_ready":true}`
-	if got := domainMail(&OrgDomain{Domain: "acme.com", State: DomainVerified}, 7, label, old, domainRotation{}, now); got.SigningReady || got.Signing != "not_reported" || got.Receiving != "unknown" {
+	if got := domainMail(&OrgDomain{Domain: "acme.com", State: DomainVerified}, 7, label, config.DefaultDKIMSuffix, old, domainRotation{}, now); got.SigningReady || got.Signing != "not_reported" || got.Receiving != "unknown" {
 		t.Errorf("version 1 report: %+v", got)
 	}
 }
@@ -446,4 +448,45 @@ func TestDomainWritesNeedTheAppOn(t *testing.T) {
 	if err := f.s.SetDomainDKIMLabel(context.Background(), "kypost", d.ID, f.revision(d.ID), testLabel("a")); err != nil {
 		t.Fatalf("app on: %v", err)
 	}
+}
+
+// Staging's reports and pages name staging's zone only, and a report from before a change of
+// the suffix never shows as ready.
+func TestDomainDKIMSuffix(t *testing.T) {
+	f := newDomainFixture(t)
+	org, h := f.org("cust_suffix")
+	f.served()
+	id, label := f.bound(org, h, "acme.com").ID, testLabel("a")
+	f.s.SetDKIMSuffix("dkim.staging.example")
+	if err := f.s.SetDomainDKIMLabel(context.Background(), "kypost", id, f.revision(id), label); err != nil {
+		t.Fatal(err)
+	}
+	ends := func(suffix string) {
+		t.Helper()
+		for _, r := range f.mail(org, h, id).Records {
+			if r.RecordValue != r.Selector+"."+label+"."+suffix {
+				t.Errorf("shown record: %s", r.RecordValue)
+			}
+		}
+	}
+	ends("dkim.staging.example")
+	m := readyReport("acme.com", label, f.revision(id), 1, time.Now())
+	if err := f.s.SetDomainMailStatus(context.Background(), "kypost", id, m); !errors.Is(err, errMailStatus) {
+		t.Fatalf("a report about production's zone: %v", err)
+	}
+	for i := range m.Records {
+		m.Records[i].RecordName, m.Records[i].RecordValue = dkimCNAME(m.Records[i].Selector, "acme.com", label, "dkim.staging.example")
+	}
+	if err := f.s.SetDomainMailStatus(context.Background(), "kypost", id, m); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.mail(org, h, id); !got.SigningReady {
+		t.Fatalf("staging report: %+v", got)
+	}
+	ends("dkim.staging.example")
+	f.s.SetDKIMSuffix("")
+	if got := f.mail(org, h, id); got.SigningReady || got.Signing != "not_reported" {
+		t.Fatalf("report about an earlier zone: %+v", got)
+	}
+	ends("dkim.krotrimail.com")
 }

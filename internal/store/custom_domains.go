@@ -372,7 +372,7 @@ func holderOrgTx(tx *sql.Tx, org, userID string) (plan string, err error) {
 const orgDomainColumns = `id,domain,state,token,created_at,expires_at,checked_at,COALESCE(verified_at,0),COALESCE(lapsed_at,0),COALESCE(release_at,0),revision,mail_status,
  COALESCE((SELECT l.label FROM domain_dkim_labels l WHERE l.binding_id=org_domains.id),''),rotation_id,rotation_at,rotation_revision,rotation_outcome,rotation_ended_at`
 
-func scanOrgDomain(row interface{ Scan(...any) error }) (*OrgDomain, string, error) {
+func (s *Store) scanOrgDomain(row interface{ Scan(...any) error }) (*OrgDomain, string, error) {
 	var d OrgDomain
 	var token, mail, label string
 	var revision int64
@@ -380,7 +380,7 @@ func scanOrgDomain(row interface{ Scan(...any) error }) (*OrgDomain, string, err
 	if err := row.Scan(&d.ID, &d.Domain, &d.State, &token, &d.CreatedAt, &d.ExpiresAt, &d.CheckedAt, &d.VerifiedAt, &d.LapsedAt, &d.ReleaseAt, &revision, &mail, &label, &rot.id, &rot.at, &rot.revision, &rot.outcome, &rot.endedAt); err != nil {
 		return nil, "", err
 	}
-	d.Mail = domainMail(&d, revision, label, mail, rot, time.Now())
+	d.Mail = domainMail(&d, revision, label, s.dkimTargetSuffix(), mail, rot, time.Now())
 	d.Display, _ = idna.Lookup.ToUnicode(d.Domain)
 	d.RecordName, d.RecordText = domainProofName(d.Domain), domainProofText(token)
 	if d.State != DomainPending {
@@ -406,7 +406,7 @@ func (s *Store) ListOrgDomains(ctx context.Context, org, userID string) ([]OrgDo
 	defer rows.Close()
 	out := []OrgDomain{}
 	for rows.Next() {
-		d, _, err := scanOrgDomain(rows)
+		d, _, err := s.scanOrgDomain(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -571,7 +571,7 @@ func (s *Store) AddOrgDomain(ctx context.Context, org, userID, raw string, actor
 	if err := domainAudit(tx, org, id, "custom_domain.added", actor, details, now); err != nil {
 		return nil, err
 	}
-	d, _, err := scanOrgDomain(tx.QueryRow(`SELECT `+orgDomainColumns+` FROM org_domains WHERE org_id=? AND id=?`, org, id))
+	d, _, err := s.scanOrgDomain(tx.QueryRow(`SELECT `+orgDomainColumns+` FROM org_domains WHERE org_id=? AND id=?`, org, id))
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +697,7 @@ func (s *Store) VerifyOrgDomain(ctx context.Context, org, userID, id string, loo
 	if err != nil {
 		return nil, nil, err
 	}
-	d, _, err := scanOrgDomain(tx.QueryRow(`SELECT `+orgDomainColumns+` FROM org_domains WHERE org_id=? AND id=?`, org, id))
+	d, _, err := s.scanOrgDomain(tx.QueryRow(`SELECT `+orgDomainColumns+` FROM org_domains WHERE org_id=? AND id=?`, org, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}

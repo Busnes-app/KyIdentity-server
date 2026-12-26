@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 )
 
 // Public DKIM records of custom domains (docs/SUITE-DIRECTORY.md, "Mail status, version
@@ -22,10 +24,9 @@ import (
 // here grants a send or changes who holds a domain.
 
 const (
-	dkimTargetSuffix = ".dkim.krotrimail.com"
-	dkimKeyPrefix    = "v=DKIM1; k=rsa; p="
-	maxReportSeq     = 1<<53 - 1
-	reportSkew       = 30 * time.Second
+	dkimKeyPrefix = "v=DKIM1; k=rsa; p="
+	maxReportSeq  = 1<<53 - 1
+	reportSkew    = 30 * time.Second
 	// After these ages a report no longer shows anything as ready.
 	signerReportAge    = 5 * time.Minute
 	receivingReportAge = 10 * time.Minute
@@ -113,9 +114,20 @@ var (
 	recordChecks   = []string{"not_checked", "ok", "missing", "wrong", "conflict", "invalid", "temporary_failure"}
 )
 
+// SetDKIMSuffix sets the zone customers' DKIM CNAMEs point into. Call it before the store
+// serves a request.
+func (s *Store) SetDKIMSuffix(suffix string) { s.dkimSuffix = suffix }
+
+func (s *Store) dkimTargetSuffix() string {
+	if s.dkimSuffix == "" {
+		return config.DefaultDKIMSuffix
+	}
+	return s.dkimSuffix
+}
+
 // dkimCNAME is the record the customer publishes for one selector, for the binding's life.
-func dkimCNAME(selector, domain, label string) (name, value string) {
-	return selector + "._domainkey." + domain, selector + "." + label + dkimTargetSuffix
+func dkimCNAME(selector, domain, label, suffix string) (name, value string) {
+	return selector + "._domainkey." + domain, selector + "." + label + "." + suffix
 }
 
 // validDKIMKey accepts only the canonical record of an RSA-2048 key.
@@ -141,7 +153,7 @@ func validDKIMKey(record string) bool {
 }
 
 // validate checks a report against the binding it names, and orders its records.
-func (m *DomainMailStatus) validate(domain, label string, now time.Time) bool {
+func (m *DomainMailStatus) validate(domain, label, suffix string, now time.Time) bool {
 	latest, horizon := now.Add(reportSkew).Unix(), now.AddDate(1, 0, 0).Unix()
 	past := func(t int64) bool { return t > 0 && t <= latest }
 	if m.Version != 2 || m.ReportSeq < 1 || m.ReportSeq > maxReportSeq || m.KeyGeneration == nil || m.ReceivingReady == nil ||
@@ -153,7 +165,7 @@ func (m *DomainMailStatus) validate(domain, label string, now time.Time) bool {
 	var activeGeneration int64
 	delegated, activeOK := true, false
 	for i, r := range m.Records {
-		name, value := dkimCNAME(dkimSelectors[i], domain, label)
+		name, value := dkimCNAME(dkimSelectors[i], domain, label, suffix)
 		if r.Selector != dkimSelectors[i] || r.RecordName != name || r.RecordType != "CNAME" || r.RecordValue != value ||
 			!slices.Contains(selectorStates, r.State) || r.KeyGeneration == nil || !past(r.CheckedAt) || !slices.Contains(recordChecks, r.DelegationCheck) {
 			return false
@@ -258,7 +270,7 @@ func (s *Store) SetDomainMailStatus(ctx context.Context, clientID, id string, m 
 	if b.label == "" {
 		return ErrLabelMissing
 	}
-	if !m.validate(b.domain, b.label, time.Now()) {
+	if !m.validate(b.domain, b.label, s.dkimTargetSuffix(), time.Now()) {
 		return errMailStatus
 	}
 	raw, err := json.Marshal(m)
@@ -319,7 +331,7 @@ func (r domainRotation) open(state string, revision int64) bool {
 	return r.id != "" && r.outcome == "" && r.revision == revision && state == DomainVerified
 }
 
-func domainMail(d *OrgDomain, revision int64, label, raw string, rot domainRotation, now time.Time) *DomainMail {
+func domainMail(d *OrgDomain, revision int64, label, suffix, raw string, rot domainRotation, now time.Time) *DomainMail {
 	if label == "" || d.State == DomainPending || d.State == DomainRemoved {
 		return nil
 	}
@@ -333,10 +345,11 @@ func domainMail(d *OrgDomain, revision int64, label, raw string, rot domainRotat
 		}
 	}
 	m, ok := parseMailStatus(raw)
-	if !ok || m.BindingRevision != revision {
+	// A report from before a change of the suffix names records that no longer count.
+	if !ok || m.BindingRevision != revision || !strings.HasSuffix(m.Records[0].RecordValue, "."+label+"."+suffix) {
 		for _, selector := range dkimSelectors {
 			r := DomainRecord{Selector: selector, State: "removable", KeyGeneration: new(int64), RecordType: "CNAME", DelegationCheck: "not_checked", KeyCheck: "not_checked"}
-			r.RecordName, r.RecordValue = dkimCNAME(selector, d.Domain, label)
+			r.RecordName, r.RecordValue = dkimCNAME(selector, d.Domain, label, suffix)
 			out.Records = append(out.Records, r)
 		}
 		return out
