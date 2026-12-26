@@ -409,7 +409,10 @@ it keeps that state, but its members' export stays closed, and the apps read it 
    suspended until step 4. An app that still shows one as active hasn't read the list: check
    its connection to KyIdentity, and keep customer traffic closed until it has.
    An organisation the restored server doesn't know is not in the list, and an app keeps what
-   it had for it, also its access: close it in the app yourself, and keep its data.
+   it had for it, also its access and open sessions: close it in the app yourself, end its
+   sessions there, and keep its data. Do this before step 4. If an app gives you no way to do
+   that, keep the app closed to customers until the organisation's access and sessions there
+   have ended.
    KyDrive reads its group list from the beginning by itself.
 3. Apps report current storage with sequences above the retained values. A stale sequence
    is still refused; an equal-sequence replay cannot recover cleared headroom. Allow up
@@ -494,12 +497,26 @@ closes access comes first, and the apps hear of it before anybody is let in agai
 2. **Erasures:** delete each account and organisation again that was erased or deleted after
    the capsule. The apps have deleted their data already; without this, step 9 can create the
    accounts there again.
+   - **Single-tenant install:** *Delete*, then *Erase now*.
+   - **Member of a customer organisation:** a staff administrator selects the organisation and
+     uses *Delete*, also while the restore holds it. That closes the account at once. It is erased
+     30 days later, though not while the organisation is held or suspended, and at the earliest
+     7 days after it is open again. *Erase now* is refused to staff there.
+   - **Its account holder:** *Delete* is refused (`409 account_holder`). That account goes with
+     the organisation.
+   - **Customer organisation:** billing schedules its deletion again, 7 to 90 days ahead. It stays
+     suspended and held meanwhile. Leave it out of step 8: never resume it.
 3. **Cancellations, suspensions and deletion dates** of organisations, and lower seat and
    storage limits.
 4. **People:** disable the accounts that were disabled, take away the app access, groups, roles
    and administrator rights that were taken away, and repeat MFA resets and forced password
    changes.
-5. **Mail domains** (hosted): remove each domain again that an organisation had removed.
+5. **Mail domains** (hosted): end each domain again that an organisation had removed. A staff
+   administrator can do that while the organisation is held: find the domain's `id` in the staff
+   list, `GET /api/admin/custom-domains?domain=<domain>`, then call
+   `POST /api/admin/custom-domains/{id}/end` with a `case_reference`. That is a ticket number of
+   at most 40 characters with at least one digit
+   ([Custom email domains](SUITE-DIRECTORY.md#custom-email-domains-hosted-only)).
    Domains added after the capsule are gone here; the organisation adds and proves them again.
 6. **People and organisations created after the capsule** are unknown. Creating them again gives
    them a new ID, and their data in the apps stays under the old one, so settle first what
