@@ -14,14 +14,16 @@ type NameException struct {
 	Org    string    `json:"org_id"`
 	Target string    `json:"target"`
 	Claim  NameClaim `json:"claim"`
-	Reason string    `json:"reason"`
+	Reason string    `json:"reason"` // older callers send it; it is dropped
 	Case   string    `json:"case_reference"`
 }
 
 func (p *PlatformStore) GrantNameException(ctx context.Context, staff OrgID, in NameException, actor *AuditEvent) (string, error) {
-	if len(in.Target) == 0 || len(in.Target) > 160 || !validNameClaim(in.Claim) ||
-		len(strings.TrimSpace(in.Reason)) == 0 || len(in.Reason) > 512 || len(strings.TrimSpace(in.Case)) == 0 || len(in.Case) > 128 {
+	if len(in.Target) == 0 || len(in.Target) > 160 || !validNameClaim(in.Claim) {
 		return "", errInvalidName
+	}
+	if err := requireCaseReference(in.Case); err != nil {
+		return "", err
 	}
 	tx, err := p.s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -64,7 +66,7 @@ func (p *PlatformStore) GrantNameException(ctx context.Context, staff OrgID, in 
 	}
 	if err := nameAudit(tx, staff.id, in.Target, "reserved_name.exception_granted", actor, map[string]any{
 		"exception_id": id, "org_id": in.Org, "field": in.Claim.Field, "rules": ids, "revision": policy.revision,
-		"reason": in.Reason, "case_reference": in.Case,
+		"case_reference": in.Case,
 	}, now); err != nil {
 		return "", err
 	}
