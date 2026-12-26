@@ -133,6 +133,10 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 	value := c.Value
 	isAddress := c.Field == nameLogin || c.Field == nameMailbox || c.Field == nameNative || c.Field == nameSendAs
 	if isAddress {
+		// They can make an address read as another one; reservedKeys refuses them in the rest.
+		if strings.ContainsFunc(value, hiddenControl) {
+			return nil, false, errInvalidName
+		}
 		at := strings.LastIndexByte(value, '@')
 		if at < 1 || !validMemberEmail(value) {
 			return nil, false, errInvalidName
