@@ -13,7 +13,8 @@ export function withoutKey({ clientID, appName, role, hosted }: {
       case 'kypost':
       case 'kynotes':
       case 'kydrive':
-      case 'kymessage':
+      case 'kymessage': // registered under either name
+      case 'kymessages':
         return null;
       case 'kycalendar':
         return role === 'admin'

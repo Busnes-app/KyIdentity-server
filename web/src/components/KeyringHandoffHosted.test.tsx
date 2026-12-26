@@ -461,7 +461,7 @@ describe('KeyringHandoff on hosted', () => {
   });
 
   const way = 'Continue without encryption key';
-  it.each(['kypost', 'kynotes', 'kydrive', 'kymessage', 'kycalendar'])('%s opens nothing without its key, so a member is not offered it', async client => {
+  it.each(['kypost', 'kynotes', 'kydrive', 'kymessage', 'kymessages', 'kycalendar'])('%s opens nothing without its key, so a member is not offered it', async client => {
     server.client = client;
     await open();
     expect(shown()).not.toContain(way);
