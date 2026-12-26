@@ -132,7 +132,7 @@ const dialTimeout = 10 * time.Second
 // talked to in the clear.
 func (s *Settings) Send(to, subject, body string) error {
 	if s == nil {
-		return errors.New("mail delivery is not configured")
+		return ErrNotConfigured
 	}
 	if s.email != nil {
 		return submitOnce(s.email, to, subject, body)
@@ -201,12 +201,18 @@ func (s *Settings) Send(to, subject, body string) error {
 	return c.Quit()
 }
 
+// ErrNotConfigured: there is no relay to send with. SafeError keeps its text.
+var ErrNotConfigured = errors.New("mail delivery is not configured")
+
 // SafeError returns a PII-free classification of a mail delivery error for logs and
 // audit rows. Remote SMTP reply text (*textproto.Error) often echoes recipient addresses,
 // so only its numeric status code is preserved.
 func SafeError(err error) string {
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, ErrNotConfigured) {
+		return ErrNotConfigured.Error()
 	}
 	var te *textproto.Error
 	if errors.As(err, &te) {

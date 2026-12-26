@@ -212,7 +212,9 @@ func (s *Store) updateHRUserTx(tx *sql.Tx, w *HRWorker) error {
 		if u.SourceConnectorID != w.ConnectorID || u.ExternalID != w.SourceUID || u.Email != w.Email {
 			return false, ErrHRConflict
 		}
-		u.DisplayName = w.DisplayName
+		if u.EraseAfter == nil { // as UpdateUpstreamUser
+			u.DisplayName = w.DisplayName
+		}
 		u.SourceActive = w.Active
 		return false, nil
 	})

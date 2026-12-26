@@ -383,6 +383,9 @@ func (s *Store) ListUpstreamUsers(connectorID, attribute, value string, startInd
 // kept: only what has to be, the email last, because one that is kept is unsettled. Any other
 // refused update changes nothing but this: when it names another email, for whatever reason it
 // is refused, the stored one is unsettled (unsettleRefusedEmailTx).
+//
+// Of an account that waits for its erasure only the active flag changes: the names it was deleted
+// with stay its own until then, and the audit entry says which were kept. It unsettles no email.
 func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
 	details := ""
 	if audit != nil {
@@ -401,13 +404,14 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 				return upstreamRefusal{err}
 			}
 			off = !u.SourceActive
+			waits := current.EraseAfter != nil
 			for _, f := range []struct {
 				keep       bool
 				value      *string
 				was, audit string
 			}{{kept&4 != 0, &u.Email, current.Email, "emailKept"}, {kept&2 != 0, &u.Username, current.Username, "usernameKept"}, {kept&1 != 0, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
-				if f.keep && *f.value != f.was {
-					if f.audit == "emailKept" {
+				if (f.keep || waits) && *f.value != f.was {
+					if f.audit == "emailKept" && !waits {
 						u.emailRefused = u.Email
 					}
 					*f.value = f.was
@@ -415,6 +419,9 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 						return err
 					}
 				}
+			}
+			if waits {
+				u.EmailUnsettled, u.EmailNamed = current.EmailUnsettled, current.EmailNamed
 			}
 			return nil
 		})
@@ -456,6 +463,9 @@ func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 		named, final = u.Email, err != nil || u.SourceActive
 		if u.emailRefused != "" {
 			named = u.emailRefused
+		}
+		if current.EraseAfter != nil {
+			named = "" // nothing it says about the email counts now
 		}
 		if err != nil {
 			return false, err
