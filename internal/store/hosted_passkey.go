@@ -136,6 +136,7 @@ func (o *OrgStore) IsHostedPasskeyOnly(userID string) (bool, error) {
 // ExpireHostedOrg schedules a hosted account for deletion at the caller's absolute
 // deadline. An activation between the caller's read and this write invalidates the
 // request, so the cleanup of abandoned signups cannot erase a newly activated account.
+// One that staff closed gets the date as well, and stays closed for their reason.
 func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64, activatedAt, completedAt *int64, deleteAfter int64) (*PlatformOrg, error) {
 	if deleteAfter <= 0 || deleteAfter > now.Add(hostedExpiryMaxGrace).Unix() {
 		return nil, InputError("invalid delete_after")
@@ -144,7 +145,7 @@ func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCal
 	if err != nil {
 		return nil, err
 	}
-	if o.Status != "active" || o.AccountHolderUserID == "" {
+	if o.Status != "active" && !(o.Status == "suspended" && staffClosed(o.StatusReason)) || o.AccountHolderUserID == "" {
 		return nil, ErrOrgState
 	}
 	if o.onboardingDeadline != nil {
@@ -156,7 +157,7 @@ func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCal
 	} else if err := checkPasskeyExpiry(tx, now, o, activatedAt, deleteAfter); err != nil {
 		return nil, err
 	}
-	o, err = p.setOrgStatusTx(tx, now, c, o, "deletion_scheduled", "", &deleteAfter, "org.hosted_expired", revision)
+	o, err = p.setOrgStatusTx(tx, now, c, o, "deletion_scheduled", o.StatusReason, &deleteAfter, "org.hosted_expired", revision)
 	if err != nil {
 		return nil, err
 	}
@@ -192,17 +193,11 @@ func checkPasskeyExpiry(tx *sql.Tx, now time.Time, o *PlatformOrg, activatedAt *
 }
 
 // ResumeHostedOrg can finish a conversion already accepted by the provisioning caller
-// across the deletion deadline. The exact previous deadline binds it to that expiry. After a
-// restore the caller names the present generation, as in ResumeOrg.
-func (p *PlatformStore) ResumeHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision, deadline int64, generation ...string) (*PlatformOrg, error) {
+// across the deletion deadline. The exact previous deadline binds it to that expiry.
+func (p *PlatformStore) ResumeHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision, deadline int64) (*PlatformOrg, error) {
 	var expiry sql.NullInt64
-	var current string
-	if err := tx.QueryRow(`SELECT hosted_expiry_at,
- COALESCE((SELECT value FROM system_settings WHERE key=?),'') FROM orgs WHERE id=?`, RestoreGenerationSetting, id).Scan(&expiry, &current); err != nil {
+	if err := tx.QueryRow(`SELECT hosted_expiry_at FROM orgs WHERE id=?`, id).Scan(&expiry); err != nil {
 		return nil, err
-	}
-	if current != "" && (len(generation) != 1 || generation[0] != current) {
-		return nil, ErrRestoreReconciliation
 	}
 	o, err := lifecycleOrgTx(tx, id, revision)
 	if err != nil {

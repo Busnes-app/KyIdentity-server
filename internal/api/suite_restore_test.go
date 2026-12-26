@@ -130,8 +130,8 @@ func TestReapplyingToAHeldOrganisation(t *testing.T) {
 		t.Errorf("the domain is still bound: %+v %v", left, err)
 	}
 	held("after both", "suspended")
-	if code, _, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/schedule-deletion", "reapply", `{"revision":9,"grace_days":7}`); code != 200 {
-		t.Fatalf("schedule the deletion: %d %s", code, out)
+	if code, _, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/schedule-deletion", "reapply", `{"revision":9,"grace_days":7}`); code != 409 || !strings.Contains(out, "restore_reconciliation_required") {
+		t.Fatalf("schedule the deletion before staff settled it: %d %s", code, out)
 	}
-	held("deletion scheduled", "deletion_scheduled")
+	held("a refused deletion", "suspended")
 }

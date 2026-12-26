@@ -60,7 +60,7 @@ func replayOrgExportFeedTx(tx *sql.Tx) error {
 	return err
 }
 
-// migrateOrgHolderFeed (schema 74) gives every org whose account holder KyPost is now told
+// migrateOrgHolderFeed (schema 76) gives every org whose account holder KyPost is now told
 // about (account_holder) one new revision, so that KyPost reads the ones it already has again.
 func migrateOrgHolderFeed(tx *sql.Tx) error {
 	_, err := tx.Exec(`WITH replay AS (

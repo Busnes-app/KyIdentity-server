@@ -394,9 +394,11 @@ or an erasure recorded after it, is refused with a `purge_refused` alert, and no
 Step 1 below records the later erasures and deletions again. An account created after the
 capsule can't be recorded yet; keep such a refusal open until there is a command for it.
 
-On restore, active customer organisations become `suspended` with
-`status_reason: restore_reconciliation`. The platform/staff organisation is unchanged;
-existing suspensions, deletion schedules, erasure requests and deleted tombstones remain.
+A restore holds every customer organisation that isn't deleted. An active one becomes
+`suspended` with `status_reason: restore_reconciliation`; an existing suspension, deletion
+schedule or erasure request stays as it is, beside the hold. Deleted tombstones and the
+platform/staff organisation are unchanged. While the hold lasts, nothing in the organisation
+is deleted or ended by a date from the capsule, and no app is told to erase anything.
 Storage reports retain their bytes and sequence numbers, but their grant headroom is
 cleared. Snapshot-era billing idempotency answers are removed and queued platform events
 are failed; fresh `org.restore_reconciliation_required` events and per-org audit rows name
@@ -425,24 +427,28 @@ it keeps that state, but its members' export stays closed, and the apps read it 
 3. Apps report current storage with sequences above the retained values. A stale sequence
    is still refused; an equal-sequence replay cannot recover cleared headroom. Allow up
    to the old grant TTL (15 minutes) to pass before reopening writes.
-4. Billing confirms each eligible organisation with the existing platform `resume` call
-   and a fresh revision/idempotency key. After any restore, every resume must also send
-   `restore_generation` from the platform org read; missing or old values return
-   `409 restore_reconciliation_required`, even when an old retry has a higher revision
-   than the restored row. A saved pre-restore resume request is never confirmation.
-   Alternatively, staff select the organisation,
-   open **Organisation seats, storage and restore hold**, and explicitly confirm
-   reconciliation and resume (step-up required). Sessions and invitations cleared by the
-   restore stay cleared; users sign in again and pending members need fresh invitations.
-   An erasure requested by the holder cannot be resumed. Keep cancelled or unconfirmed
-   organisations suspended, and retain the audit and billing reconciliation evidence.
-   Where a payment is still open, or the deletion still stands, billing resumes the
-   organisation with the generation and then suspends it or schedules the deletion again.
-   Only then can its members export. An organisation that is never resumed stays closed for
-   exports until it is deleted, also one whose holder requested the erasure.
-   On a server restored by a version that didn't have this yet (before schema version 68), the
-   upgrade closes the exports of every organisation that is suspended or waits for its deletion
-   at that moment, also one confirmed since the restore: resume it in the same way.
+4. Staff settle each organisation on the staff organisation page, which lists what is still
+   held. Take billing's own report beside it: KyIdentity shows the plan, the status in the
+   backup and the last sign-in in the activity log, and knows nothing newer. Select the
+   organisation, open **Organisation seats, storage, restore hold and block** and choose, each with a
+   step-up and an entry in the activity log:
+   - **Open**, for one that only the restore closes. Also for one that the backup has as unpaid
+     or due for deletion, if billing shows it as paid now: billing may have opened it between
+     the backup and the restore, and won't do so again. That takes the deletion back.
+   - **Keep closed** because of an open payment, abuse or your own decision. One that was
+     suspended for abuse or by your own decision before the restore can only stay closed here;
+     lift the block afterwards on the same page. An open payment never replaces abuse.
+   - **End the hold, keep the deletion**, for one that was scheduled for deletion. It is the only
+     choice when the account holder confirmed the deletion.
+
+   Until then every changing platform call for it answers
+   `409 restore_reconciliation_required` and changes nothing, so a saved request from before
+   the restore can't open, close or delete one. Dates that passed since the capsule, such as a
+   deletion date, the end of an account or of an app access, count again from there: they fall
+   at least 7 days after the hold ends. Then let billing bring plan and limits up to date.
+   Sessions and invitations cleared by the restore stay cleared; users sign in again and
+   pending members need fresh invitations. Keep cancelled or unconfirmed organisations closed,
+   and retain the audit and billing reconciliation evidence.
 
 ## Step 5: decide what to trust
 
@@ -512,13 +518,13 @@ closes access comes first, and the apps hear of it before anybody is let in agai
      7 days after it is open again. *Erase now* is refused to staff there.
    - **Its account holder:** *Delete* is refused (`409 account_holder`). That account goes with
      the organisation.
-   - **Customer organisation:** billing schedules its deletion again, 7 to 90 days ahead. It stays
-     suspended and held meanwhile. Leave it out of step 8: never resume it.
+   - **Customer organisation:** never open it. Step 8 says how it gets its deletion date again.
 3. **Cancellations, suspensions and deletion dates** of organisations, and lower seat and
    storage limits.
 4. **People:** disable the accounts that were disabled, take away the app access, groups, roles
    and administrator rights that were taken away, and repeat MFA resets and forced password
-   changes.
+   changes. Use the admin pages: the platform's member calls are refused while the
+   organisation is held.
 5. **Mail domains** (hosted): end each domain again that an organisation had removed. A staff
    administrator can do that while the organisation is held, on **System > Email domains** or
    through the API: find the domain's `id` and `state` in the staff list, `GET /api/admin/custom-domains?domain=<domain>`, then call
@@ -531,7 +537,9 @@ closes access comes first, and the apps hear of it before anybody is let in agai
    happens to it.
 7. **Connectors:** bring each one out of its hold, as
    [Reconciling after a restore](RUNBOOKS.md#reconciling-after-a-restore) says.
-8. **Organisations** (multi-tenant): resume each confirmed one.
+8. **Organisations** (multi-tenant): settle each one, as step 4 above says. One that was
+   deleted after the capsule is settled as `suspended` with the reason `operator`, then gets a
+   deletion date with `schedule-deletion` and is deleted when that has passed.
 9. **Last, run Resync on every connector.** It sends each account's state again with a version
    above any the app has seen, so nothing from after the capsule stays in the apps unnoticed.
 

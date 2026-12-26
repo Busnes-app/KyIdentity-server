@@ -479,7 +479,9 @@ func (s *Server) routes() *http.ServeMux {
 	// binds to this session and operation, and authorizes exactly one change.
 	s.adminRoutes = []adminRoute{
 		{"GET", "/api/admin/org/export", permAdmin, orgRoute, true, s.middleware.RateLimit("org_export", 5, 0.1)(http.HandlerFunc(adminH.ExportOrg))},
-		{"POST", "/api/admin/org/resume", permAdmin, orgRoute, true, http.HandlerFunc(adminH.ResumeRestoredOrg)},
+		{"POST", "/api/admin/org/restore-hold", permAdmin, orgRoute, true, http.HandlerFunc(adminH.SettleRestore)},
+		{"POST", "/api/admin/org/block", permAdmin, orgRoute, true, http.HandlerFunc(adminH.BlockOrg)},
+		{"POST", "/api/admin/org/block/lift", permAdmin, orgRoute, true, http.HandlerFunc(adminH.LiftOrgBlock)},
 		{"GET", "/api/admin/audit-by-actor", permAdmin, crossOrgRoute, false, http.HandlerFunc(adminH.AuditByActor)},
 		{"GET", "/api/admin/org/limits", permAdmin, orgRoute, false, http.HandlerFunc(adminH.OrgLimits)},
 		{"PUT", "/api/admin/org/limits", permAdmin, orgRoute, true, http.HandlerFunc(adminH.OrgLimits)},
@@ -488,6 +490,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/org/enrollment-policies", permAdmin, orgRoute, true, http.HandlerFunc(adminH.SetEnrollmentPolicy)},
 
 		{"GET", "/api/admin/orgs", permDirectory, crossOrgRoute, false, http.HandlerFunc(adminH.FindOrgs)},
+		{"GET", "/api/admin/restore-holds", permAdmin, platformRoute, false, http.HandlerFunc(adminH.RestoreHolds)},
 		{"GET", "/api/admin/office-networks/report", permAdmin, crossOrgRoute, false, http.HandlerFunc(s.office.Report)},
 		{"GET", "/api/admin/enrollment-policies", permRead, platformRoute, false, http.HandlerFunc(adminH.ListEnrollmentPolicies)},
 		{"POST", "/api/admin/enrollment-policies/preview", permAdmin, platformRoute, false, http.HandlerFunc(adminH.PreviewEnrollmentPolicy)},

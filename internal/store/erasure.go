@@ -477,7 +477,7 @@ func (s *Store) deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.
 	if err := s.offboardErasedTx(tx, org, ids, now); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',restore_hold='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
+	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',block_category='',block_note='',blocked_at=NULL,account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
 		return erasureError(err)
 	}
 	boundDomains, err := scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state IN ('verified','lapsed','releasing') ORDER BY domain`, org))
@@ -552,10 +552,10 @@ func queuePlatformEventTx(tx *sql.Tx, org, typ, userID, change string, now time.
 }
 
 // FinishDueErasures deletes the orgs whose holder asked and whose export window has
-// passed. Each org is its own transaction; one that fails is retried on the next pass.
+// passed, unless a restore holds them. Each org is its own transaction; one that fails is retried on the next pass.
 func (p *PlatformStore) FinishDueErasures() (int, error) {
 	orgs, err := scanStrings(p.s.db.Query(`SELECT o.id FROM orgs o JOIN org_erasures e ON e.org_id=o.id
- WHERE o.status='deletion_scheduled' AND o.delete_after<unixepoch() ORDER BY o.id`))
+ WHERE o.status='deletion_scheduled' AND o.restore_hold='' AND o.delete_after<unixepoch() ORDER BY o.id`))
 	if err != nil {
 		return 0, err
 	}
@@ -564,7 +564,7 @@ func (p *PlatformStore) FinishDueErasures() (int, error) {
 	for _, org := range orgs {
 		err := p.s.auditedTx(nil, func(tx *sql.Tx) error {
 			var holder string
-			if err := tx.QueryRow(`SELECT e.holder_user_id FROM orgs o JOIN org_erasures e ON e.org_id=o.id WHERE o.id=? AND o.status='deletion_scheduled'`, org).Scan(&holder); err != nil {
+			if err := tx.QueryRow(`SELECT e.holder_user_id FROM orgs o JOIN org_erasures e ON e.org_id=o.id WHERE o.id=? AND o.status='deletion_scheduled' AND o.restore_hold=''`, org).Scan(&holder); err != nil {
 				return err
 			}
 			details, _ := json.Marshal(map[string]any{"orgId": org})
@@ -604,7 +604,7 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 	}
 	rows, err := p.s.db.Query(`SELECT n.org_id,n.user_id,COALESCE(o.account_holder_user_id,''),n.attempts,u.email,u.display_name,o.delete_after
  FROM erase_notices n JOIN users u ON u.id=n.user_id JOIN orgs o ON o.id=n.org_id
- WHERE o.status='deletion_scheduled' AND o.delete_after>? AND n.next_attempt_at<=? ORDER BY n.org_id,n.user_id LIMIT 50`, now.Unix(), now)
+ WHERE o.status='deletion_scheduled' AND o.restore_hold='' AND o.delete_after>? AND n.next_attempt_at<=? ORDER BY n.org_id,n.user_id LIMIT 50`, now.Unix(), now)
 	if err != nil {
 		return 0, err
 	}
