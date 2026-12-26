@@ -19,8 +19,9 @@ import (
 const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] [--again] [--confirm HOST --reason TEXT]\n\n" +
 	"Run it once, with every server stopped and the servers' full environment, after the database\n" +
 	"was restored by its own tools (docs/RESTORE.md). It ends every session and pending link, holds\n" +
-	"the connectors and customer organisations, and lets the servers start. Without --confirm it\n" +
-	"only shows what it would do, changes nothing and exits with an error.\n\n" +
+	"the connectors and customer organisations, and lets the servers start. It updates the schema\n" +
+	"of an older release first: never start a server for that. Without --confirm it only shows\n" +
+	"what it would do, changes nothing in the database and exits with an error.\n\n" +
 	"  --confirm HOST    the host name of this server's KYIDENTITY_ISSUER_URL\n" +
 	"  --reason TEXT     why, for the audit log: no names, 3 to 100 letters, digits and . _ : / # -\n" +
 	"  --not-a-restore   nothing was restored: only accept the database's new timeline\n" +
@@ -39,6 +40,9 @@ var errDatabaseRewound = fmt.Errorf("%w: it runs on a new timeline, on a databas
 // program and not fenced since.
 func checkDatabaseMark(s *store.Store, logf func(string, ...any)) error {
 	watched, err := s.MarkDatabase()
+	if errors.Is(err, store.ErrFencePending) {
+		return fmt.Errorf("%w. Keep every server stopped and run it again (docs/RESTORE.md)", err)
+	}
 	if errors.Is(err, store.ErrDatabaseRewound) {
 		return errDatabaseRewound
 	}
@@ -102,11 +106,12 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("failed to open the database: %w", err)
 	}
-	defer s.Close()
-	if err := s.CheckSchemaCurrent(); err != nil {
+	defer func() { _ = s.Close() }()
+	older, err := s.SchemaIsOlder()
+	if err != nil {
 		return fmt.Errorf("refusing: %w", err)
 	}
-	if err := sameInstall(cfg, s); err != nil {
+	if err := sameInstall(cfg, s, older); err != nil {
 		return fmt.Errorf("refusing: %w", err)
 	}
 	if n, err := otherSessions(s, app); err != nil {
@@ -114,13 +119,23 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	} else if n > 0 {
 		return fmt.Errorf("refusing: %d other sessions use this database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n)
 	}
+	if older && dryRun {
+		return fmt.Errorf("nothing was changed in the database: this was a trial run. The database has the schema of an older release, so what would end can't be counted yet. "+
+			"With --confirm %s --reason TEXT the command updates the schema first. Don't start a server for that", host.Hostname())
+	}
+	if older {
+		if s, err = migrateForFence(cfg, s, app, *again || *notRestored); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "The schema is updated.")
+	}
 	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
 	details := map[string]any{"reason": *reason, "via": "cli"}
 	if *notRestored {
 		event.Action, event.TargetID, event.TargetType = "system.database_timeline_accepted", store.DatabaseMarkSetting, "system_setting"
 		event.DetailsJSON = jsonText(details)
 		if err := s.AcceptDatabaseTimeline(event, dryRun); err != nil {
-			return err
+			return unfinished(err, older)
 		}
 		fmt.Fprintln(out, "Not a restore: only the database's new timeline is accepted. No session, connector or organisation changes.")
 	} else {
@@ -129,15 +144,15 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		event.DetailsJSON = jsonText(details)
 		report, err := s.FenceRestoredDatabase(event, *again, dryRun)
 		if errors.Is(err, store.ErrAlreadyFenced) {
-			return fmt.Errorf("%w; nothing changed. If the database was restored once more since, add --again", err)
+			return alreadyFenced(err)
 		}
 		if err != nil {
-			return err
+			return unfinished(err, older)
 		}
 		fmt.Fprintf(out, "%s. Customer organisations held: %d.\n", describeRestore(report), report.HeldOrgs)
 	}
 	if dryRun {
-		return fmt.Errorf("nothing was changed: this was a trial run. To do it, add --confirm %s --reason TEXT", host.Hostname())
+		return fmt.Errorf("nothing was changed in the database: this was a trial run. To do it, add --confirm %s --reason TEXT", host.Hostname())
 	}
 	fmt.Fprintln(out, "Done. Start the servers and continue in docs/RESTORE.md.")
 	return nil
@@ -145,10 +160,48 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 
 func jsonText(v any) string { b, _ := json.Marshal(v); return string(b) }
 
+// migrateForFence brings a restored database of an older release up to this one's schema, as a
+// start does, but never serves it: until the fence has finished every start refuses. The store
+// it answers replaces s, which it closes.
+func migrateForFence(cfg *config.Config, s *store.Store, app string, again bool) (*store.Store, error) {
+	if err := s.BeginFence(again); err != nil {
+		if errors.Is(err, store.ErrAlreadyFenced) {
+			err = alreadyFenced(err)
+		}
+		return s, err
+	}
+	_ = s.Close()
+	migrated, err := openStore(cfg)
+	if err == nil {
+		_ = migrated.Close()
+		var fresh *store.Store
+		if fresh, err = store.OpenMaintenanceStore(cfg.DatabaseURL, cfg.DBPath, app); err == nil {
+			return fresh, nil
+		}
+	}
+	return s, fmt.Errorf("updating the schema: %w. Keep every server stopped and run the command again", err)
+}
+
+// unfinished says what to do when the schema was updated and the rest failed.
+func unfinished(err error, migrated bool) error {
+	if !migrated {
+		return err
+	}
+	return fmt.Errorf("%w. The schema is updated, but the database isn't safe yet: keep every server stopped and run the command again", err)
+}
+
+func alreadyFenced(err error) error {
+	return fmt.Errorf("%w; nothing was changed. If the database was restored once more since, add --again", err)
+}
+
 // sameInstall refuses a database that belongs to another install: another tenancy mode or, on
-// PostgreSQL, another recorded configuration. It writes nothing.
-func sameInstall(cfg *config.Config, s *store.Store) error {
+// PostgreSQL, another recorded configuration. It writes nothing. An older schema may be from
+// before the tenancy mode was recorded, when there was only one.
+func sameInstall(cfg *config.Config, s *store.Store, older bool) error {
 	mode, err := s.GetSetting(store.TenancySetting)
+	if older && errors.Is(err, store.ErrNotFound) {
+		mode, err = "single", nil
+	}
 	if err != nil {
 		return fmt.Errorf("reading the recorded tenancy mode: %w", err)
 	}

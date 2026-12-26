@@ -31,6 +31,9 @@ const (
 // ErrDatabaseRewound is a database that looks restored and hasn't been fenced.
 var ErrDatabaseRewound = errors.New("this database looks restored from a backup")
 
+// ErrFencePending is a fence that was started and hasn't finished (BeginFence).
+var ErrFencePending = fmt.Errorf("%w, and fence-restored-database was started on it and did not finish", ErrDatabaseRewound)
+
 // ErrAlreadyFenced is a second fence of the same restore.
 var ErrAlreadyFenced = errors.New("this restore was fenced before")
 
@@ -83,18 +86,22 @@ func (s *Store) databaseNow(q rowQuerier) (m databaseMark, started int64, ok boo
 // MarkDatabase notes the present database timeline and time, or answers ErrDatabaseRewound and
 // notes nothing, so that the next start sees the same. A server that has noted before knows
 // more than the timeline tells: while its own last note, or a later one, is still there, the
-// database lost nothing, and the new timeline is a failover or a restart. SQLite and a database
-// that doesn't tell its timeline are never refused; ok says whether this one is watched.
+// database lost at most what came after that note, about a minute, and the new timeline is
+// taken for a failover or a restart. SQLite and a database that doesn't tell its timeline are
+// refused only for an unfinished fence; ok says whether this one is watched.
 func (s *Store) MarkDatabase() (ok bool, err error) {
+	raw, last, err := readMark(s.atomicDB(), DatabaseMarkSetting)
+	if err != nil {
+		return false, err
+	}
+	if raw != "" && last == (databaseMark{}) {
+		return true, ErrFencePending
+	}
 	if !s.postgres {
 		return false, nil
 	}
 	now, started, ok, err := s.databaseNow(s.atomicDB())
 	if err != nil || !ok {
-		return false, err
-	}
-	raw, last, err := readMark(s.atomicDB(), DatabaseMarkSetting)
-	if err != nil {
 		return false, err
 	}
 	own := s.lastMark.Load()
@@ -166,20 +173,50 @@ func (p *PlatformStore) NoticeReadAhead(now time.Time, client *OAuthClient, afte
 		name+" has read the list of organisations further than this database goes. If the database was restored, stop every KyIdentity server and run fence-restored-database (docs/RESTORE.md).")
 }
 
-// CheckSchemaCurrent refuses a database this release would first have to migrate, or that a
-// newer one migrated.
-func (s *Store) CheckSchemaCurrent() error {
+// SchemaIsOlder tells whether this release would first have to migrate the database. One that a
+// newer release migrated is an error.
+func (s *Store) SchemaIsOlder() (bool, error) {
+	if !s.postgres { // a file from before schema versions
+		if versions, err := s.hasWork(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='schema_migrations')`); err != nil || !versions {
+			return true, err
+		}
+	}
 	var top, applied int
 	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version),0), COUNT(*) FROM schema_migrations`).Scan(&top, &applied); err != nil {
-		return err
+		return false, err
 	}
-	switch known := migrations[len(migrations)-1].version; {
-	case top > known:
-		return fmt.Errorf("the database has schema version %d and this release knows only up to %d: use the release that wrote it, or a newer one", top, known)
-	case applied != len(migrations)+1:
-		return errors.New("the database has the schema of an older release: start this release's server once, which updates the schema and then refuses to run, or use the older release")
+	if known := migrations[len(migrations)-1].version; top > known {
+		return false, fmt.Errorf("the database has schema version %d and this release knows only up to %d: use the release that wrote it, or a newer one", top, known)
 	}
-	return nil
+	return applied != len(migrations)+1, nil
+}
+
+// BeginFence makes every start refuse (ErrFencePending) until FenceRestoredDatabase or
+// AcceptDatabaseTimeline has finished. It comes before the migration of a restored database,
+// which would otherwise be ready to serve if the fence then failed. It works on every schema
+// version, and refuses a restore that was fenced before unless again.
+func (s *Store) BeginFence(again bool) error {
+	return s.inTx(func(tx *sql.Tx) error {
+		if !again {
+			now, _, _, err := s.databaseNow(tx)
+			if err != nil {
+				return err
+			}
+			if err := notFenced(tx, now); err != nil {
+				return err
+			}
+		}
+		return setSetting(tx, DatabaseMarkSetting, databaseMark{}.String())
+	})
+}
+
+// notFenced answers ErrAlreadyFenced if the last fence was on the present timeline.
+func notFenced(tx *sql.Tx, now databaseMark) error {
+	raw, last, err := readMark(tx, RestoreFenceSetting)
+	if err == nil && raw != "" && last.Timeline == now.Timeline {
+		err = fmt.Errorf("%w, on %s", ErrAlreadyFenced, time.UnixMicro(last.At).UTC().Format(time.RFC3339))
+	}
+	return err
 }
 
 // OpenMaintenanceStore opens an initialized database as OpenInstallerStore does; on PostgreSQL
@@ -215,14 +252,13 @@ func (s *Store) OtherSessions(app string) (n int, err error) {
 func (s *Store) FenceRestoredDatabase(audit *AuditEvent, again, dryRun bool) (RestoreReport, error) {
 	var report RestoreReport
 	return report, s.settleRestoreTx(audit, dryRun, func(tx *sql.Tx, now databaseMark) error {
-		raw, last, err := readMark(tx, RestoreFenceSetting)
-		if err != nil {
-			return err
-		}
-		if raw != "" && last.Timeline == now.Timeline && !again {
-			return fmt.Errorf("%w, on %s", ErrAlreadyFenced, time.UnixMicro(last.At).UTC().Format(time.RFC3339))
+		if !again {
+			if err := notFenced(tx, now); err != nil {
+				return err
+			}
 		}
 		// The restore's clock is the database's: every server that starts afterwards reads it.
+		var err error
 		if report, err = s.applyRestoredStateTx(tx, time.UnixMicro(now.At).UTC(), audit); err != nil {
 			return err
 		}
@@ -255,6 +291,8 @@ func (s *Store) settleRestoreTx(audit *AuditEvent, dryRun bool, fn func(*sql.Tx,
 			if err := setSetting(tx, DatabaseMarkSetting, now.String()); err != nil {
 				return err
 			}
+		} else if _, err := tx.Exec(`DELETE FROM system_settings WHERE key=?`, DatabaseMarkSetting); err != nil {
+			return err
 		}
 		at := time.UnixMicro(now.At).UTC()
 		if _, err := tx.Exec(`UPDATE alerts SET status='resolved', resolved_at=?, last_seen=? WHERE rule=? AND status<>'resolved'`, at, at, databaseRewoundRule); err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -135,6 +136,107 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 	if err := start(); !errors.Is(err, store.ErrDatabaseRewound) {
 		t.Fatal("the running server hid the restore from the next start:", err)
 	}
+}
+
+// A copy from an older release, without a note: the command alone updates its schema and fences
+// it. No server start is needed in between, and none is let through when the fence fails.
+func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
+	t.Helper()
+	defer raw.Close()
+	open := func() *store.Store {
+		t.Helper()
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := openStore(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	store.WithOlderSchemaForTest(func() { _ = open().Close() })
+	count := func(q string) (n int) {
+		t.Helper()
+		if err := raw.QueryRow(q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := raw.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	versions := func() int { return count(`SELECT COUNT(*) FROM schema_migrations`) }
+	sessions := func() int { return count(`SELECT COUNT(*) FROM sessions`) }
+	now := time.Now().UTC()
+	exec(`INSERT INTO users(id,org_id,username,display_name,email,password_hash,role,status,created_at,updated_at)
+ SELECT 'u1',id,'copied','Copied','copied@example.test','x','user','active',?,? FROM orgs WHERE kind='default'`, now, now)
+	exec(`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES('s1','u1','h1','','',?,?,?)`, now.Add(time.Hour), now, now)
+	before := versions()
+
+	if _, err := fence(t); !refusedWith(err, "schema of an older release") || !refusedWith(err, "nothing was changed in the database") {
+		t.Fatal("trial run:", err)
+	}
+	if versions() != before || sessions() != 1 || count(`SELECT COUNT(*) FROM system_settings WHERE key='`+store.DatabaseMarkSetting+`'`) != 0 {
+		t.Fatal("the trial run changed the database")
+	}
+	// The fence fails after the migration: its audit row can't be written.
+	exec(`INSERT INTO audit_events(id,action,outcome,created_at) VALUES('a1','system.restored','success',?)`, now)
+	exec(`CREATE UNIQUE INDEX one_restore ON audit_events(action) WHERE action='system.restored'`)
+	confirm := []string{"--confirm", "localhost", "--reason", "restore, ticket 1"}
+	if _, err := fence(t, confirm...); !refusedWith(err, "run the command again") {
+		t.Fatal("failed fence:", err)
+	}
+	if versions() != before+1 || sessions() != 1 {
+		t.Fatalf("after a failed fence: %d of %d versions, %d sessions", versions(), before+1, sessions())
+	}
+	s := open()
+	err := checkDatabaseMark(s, t.Logf)
+	_ = s.Close()
+	if !errors.Is(err, store.ErrFencePending) || !refusedWith(err, "run it again") {
+		t.Fatal("a server starts on a migrated copy that isn't fenced:", err)
+	}
+	exec(`DROP INDEX one_restore`)
+	if out, err := fence(t, confirm...); err != nil || !strings.Contains(out, "Done.") || sessions() != 0 {
+		t.Fatalf("%s %v, %d sessions", out, err, sessions())
+	}
+	s = open()
+	defer s.Close()
+	if err := checkDatabaseMark(s, t.Logf); err != nil {
+		t.Fatal("start after the fence:", err)
+	}
+}
+
+func TestFenceRestoredDatabaseOfAnOlderRelease(t *testing.T) {
+	url, _ := replicaEnv(t)
+	t.Setenv("KYIDENTITY_REPLICATED", "false")
+	otherSessions = func(*store.Store, string) (int, error) { return 0, nil }
+	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	raw, err := sql.Open("kypg", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testFenceOlderSchema(t, raw)
+}
+
+func TestFenceRestoredDatabaseOfAnOlderReleaseOnSQLite(t *testing.T) {
+	if store.OnPostgresTest() {
+		t.Skip("SQLite only")
+	}
+	commandEnv(t)
+	path := filepath.Join(t.TempDir(), "kyidentity.db")
+	for k, v := range map[string]string{"KYIDENTITY_DATABASE_URL": "", "KYIDENTITY_DATABASE_URL_FILE": "", "KYIDENTITY_DB_PATH": path,
+		"KYIDENTITY_ISSUER_URL": "http://localhost:5867"} {
+		t.Setenv(k, v)
+	}
+	raw, err := sql.Open("sqlite", path+"?_timezone=UTC&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testFenceOlderSchema(t, raw)
 }
 
 func TestFenceRestoredDatabaseOnSQLite(t *testing.T) {

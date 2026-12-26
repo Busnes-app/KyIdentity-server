@@ -228,22 +228,72 @@ func TestRestoreForgetsTheDatabaseMark(t *testing.T) {
 	}
 }
 
-func TestCheckSchemaCurrent(t *testing.T) {
+func TestSchemaIsOlder(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
-	if err := s.CheckSchemaCurrent(); err != nil {
-		t.Fatal(err)
+	if older, err := s.SchemaIsOlder(); err != nil || older {
+		t.Fatal(older, err)
 	}
 	last := migrations[len(migrations)-1].version
 	mustExec(t, s, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,'newer',?)`, last+1, time.Now().UTC())
-	if err := s.CheckSchemaCurrent(); err == nil || !strings.Contains(err.Error(), "knows only up to") {
+	if _, err := s.SchemaIsOlder(); err == nil || !strings.Contains(err.Error(), "knows only up to") {
 		t.Fatal(err)
 	}
 	mustExec(t, s, `DELETE FROM schema_migrations WHERE version>=?`, last)
-	if err := s.CheckSchemaCurrent(); err == nil || !strings.Contains(err.Error(), "older release") {
+	if older, err := s.SchemaIsOlder(); err != nil || !older {
+		t.Fatal(older, err)
+	}
+	if OnPostgresTest() {
+		return
+	}
+	mustExec(t, s, `DROP TABLE schema_migrations`)
+	if older, err := s.SchemaIsOlder(); err != nil || !older {
+		t.Fatal("a file from before schema versions:", older, err)
+	}
+}
+
+// From BeginFence until the fence or the acceptance has finished, no server starts.
+func TestAnUnfinishedFenceRefusesEveryStart(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	pending := func(want bool) {
+		t.Helper()
+		if _, err := s.MarkDatabase(); errors.Is(err, ErrFencePending) != want || (err != nil) != want {
+			t.Fatalf("pending %v: %v", want, err)
+		}
+	}
+	pending(false)
+	if err := s.BeginFence(false); err != nil {
 		t.Fatal(err)
 	}
+	pending(true)
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, true); err != nil {
+		t.Fatal(err)
+	}
+	pending(true) // that was a trial run
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false); err != nil {
+		t.Fatal(err)
+	}
+	pending(false)
+	if err := s.BeginFence(false); !errors.Is(err, ErrAlreadyFenced) {
+		t.Fatal(err)
+	}
+	pending(false)
+	if err := s.BeginFence(true); err != nil {
+		t.Fatal(err)
+	}
+	pending(true)
+	if !OnPostgresTest() {
+		return
+	}
+	accept := fenceAudit()
+	accept.Action = "system.database_timeline_accepted"
+	if err := s.AcceptDatabaseTimeline(accept, false); err != nil {
+		t.Fatal(err)
+	}
+	pending(false)
 }
 
 func TestOtherSessionsAreCounted(t *testing.T) {
