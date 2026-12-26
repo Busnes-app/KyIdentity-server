@@ -183,6 +183,7 @@ func TestMultiTenantReplicasShareProxyTrust(t *testing.T) {
 		"TerminationGrantsEnabled": "KYIDENTITY_TERMINATION_GRANTS_ENABLED",
 		"OrgOfficeNetworks":        "KYIDENTITY_ORG_OFFICE_NETWORKS",
 		"OfficeEdgeCIDRs":          "KYIDENTITY_OFFICE_EDGE_CIDRS",
+		"DKIMSuffix":               DKIMSuffixEnv,
 		"SMSSender":                "KYIDENTITY_SMS_SENDER",
 		"RecoveryTextsPerDay":      RecoveryTextsEnv,
 		"Verify":                   "KYIDENTITY_VERIFY_FILE",

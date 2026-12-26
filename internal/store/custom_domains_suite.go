@@ -3,9 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -65,7 +63,10 @@ type SuiteDomain struct {
 	State      string `json:"state"`
 	ProofName  string `json:"proof_name,omitempty"`
 	Proof      string `json:"proof,omitempty"`
-	Revision   int64  `json:"revision"`
+	// DKIMLabel is the label KyPost assigned, on verified and lapsed rows, so a restored
+	// KyPost finds it again.
+	DKIMLabel string `json:"dkim_label,omitempty"`
+	Revision  int64  `json:"revision"`
 	// LapsedAt and ReleaseAt (unix seconds) let a cache rebuilt from since=0 enforce the
 	// 7-day receiving window and the release; absent when not set.
 	LapsedAt  int64 `json:"lapsed_at,omitempty"`
@@ -89,7 +90,8 @@ func (p *PlatformStore) SuiteDomains(clientID, org string, afterRevision int64, 
 	if err != nil || app == "" {
 		return []SuiteDomain{}, err
 	}
-	rows, err := p.s.rdb.Query(`SELECT d.id,d.org_id,o.home_region,d.domain,d.state,d.token,d.revision,COALESCE(d.lapsed_at,0),COALESCE(d.release_at,0)
+	rows, err := p.s.rdb.Query(`SELECT d.id,d.org_id,o.home_region,d.domain,d.state,d.token,d.revision,COALESCE(d.lapsed_at,0),COALESCE(d.release_at,0),
+ CASE WHEN d.state IN ('verified','lapsed') THEN COALESCE((SELECT l.label FROM domain_dkim_labels l WHERE l.binding_id=d.id),'') ELSE '' END
  FROM org_domains d JOIN orgs o ON o.id=d.org_id
  WHERE `+suiteOrgVisibleSQL+` AND (?='' OR d.org_id=?) AND (d.revision,d.id)>(?,?) AND (?<>'' OR d.revision>?)
  AND (d.state<>'pending' OR NOT EXISTS(SELECT 1 FROM org_domains b WHERE b.domain=d.domain AND b.org_id<>d.org_id AND b.state IN ('verified','lapsed','releasing')))
@@ -102,7 +104,7 @@ func (p *PlatformStore) SuiteDomains(clientID, org string, afterRevision int64, 
 	for rows.Next() {
 		var d SuiteDomain
 		var token string
-		if err := rows.Scan(&d.ID, &d.Org, &d.HomeRegion, &d.Domain, &d.State, &token, &d.Revision, &d.LapsedAt, &d.ReleaseAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.Org, &d.HomeRegion, &d.Domain, &d.State, &token, &d.Revision, &d.LapsedAt, &d.ReleaseAt, &d.DKIMLabel); err != nil {
 			return nil, err
 		}
 		if d.State == DomainVerified {
@@ -147,70 +149,26 @@ func (p *PlatformStore) DomainCells(clientID, cell string) ([]DomainCell, error)
 	return out, rows.Err()
 }
 
-// DomainMailStatus is KyPost's report on a binding: the SES identity, its Easy DKIM
-// tokens, the bounce domain, and whether the cell's MX accepts the domain.
-type DomainMailStatus struct {
-	DKIMTokens     []string `json:"dkim_tokens"`
-	Identity       string   `json:"identity"`
-	DKIM           string   `json:"dkim"`
-	MailFrom       string   `json:"mail_from"`
-	ReceivingReady bool     `json:"receiving_ready"`
+// suiteBinding is what a KyPost write needs to know about a binding.
+type suiteBinding struct {
+	org, domain, state, label string
+	revision                  int64
 }
 
-var sesStatuses = []string{"not_started", "pending", "success", "failed", "temporary_failure"}
-
-func (m DomainMailStatus) valid() bool {
-	if len(m.DKIMTokens) > 3 || !slices.Contains(sesStatuses, m.Identity) || !slices.Contains(sesStatuses, m.DKIM) || !slices.Contains(sesStatuses, m.MailFrom) {
-		return false
-	}
-	for _, t := range m.DKIMTokens {
-		if len(t) == 0 || len(t) > 63 || strings.Trim(t, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
-			return false
-		}
-	}
-	return true
-}
-
-// suiteDomainTx is a bound domain KyPost may report on: of an org it is told about, in a
+// suiteBindingTx is a bound domain KyPost may report on: of an org it is told about, in a
 // cell registered for it, and bound (verified, lapsed, or releasing; never pending or removed).
-func suiteDomainTx(tx *sql.Tx, clientID, id string) (org string, err error) {
+func suiteBindingTx(tx *sql.Tx, clientID, id string) (b suiteBinding, err error) {
 	if clientID != "kypost" {
-		return "", ErrNotFound
+		return b, ErrNotFound
 	}
-	err = tx.QueryRow(`SELECT d.org_id FROM org_domains d JOIN orgs o ON o.id=d.org_id JOIN app_registry a ON a.client_id=?
- WHERE d.id=? AND d.state IN ('verified','lapsed','releasing') AND o.status<>'deleted' AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id))
- AND EXISTS(SELECT 1 FROM client_region_origins r WHERE r.client_id=a.client_id AND r.region=o.home_region)`, clientID, id).Scan(&org)
+	err = tx.QueryRow(`SELECT d.org_id,d.domain,d.state,d.revision,COALESCE(l.label,'') FROM org_domains d JOIN orgs o ON o.id=d.org_id JOIN app_registry a ON a.client_id=?
+ LEFT JOIN domain_dkim_labels l ON l.binding_id=d.id
+ WHERE d.id=? AND d.state IN ('verified','lapsed','releasing') AND o.status<>'deleted' AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id AND x.enabled))
+ AND EXISTS(SELECT 1 FROM client_region_origins r WHERE r.client_id=a.client_id AND r.region=o.home_region)`, clientID, id).Scan(&b.org, &b.domain, &b.state, &b.revision, &b.label)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return b, ErrNotFound
 	}
-	return org, err
-}
-
-// SetDomainMailStatus stores KyPost's latest report for the holder's page.
-func (s *Store) SetDomainMailStatus(ctx context.Context, clientID, id string, m DomainMailStatus) error {
-	if !m.valid() {
-		return InputError("invalid mail status")
-	}
-	if m.DKIMTokens == nil {
-		m.DKIMTokens = []string{}
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	org, err := suiteDomainTx(tx, clientID, id)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE org_domains SET mail_status=? WHERE org_id=? AND id=?`, string(b), org, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return b, err
 }
 
 // ReportDomainMiss is KyPost's definitive miss on its live check: the binding is rechecked
@@ -221,11 +179,11 @@ func (s *Store) ReportDomainMiss(ctx context.Context, clientID, id string) error
 		return err
 	}
 	defer tx.Rollback()
-	org, err := suiteDomainTx(tx, clientID, id)
+	b, err := suiteBindingTx(tx, clientID, id)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE org_domains SET checked_at=0 WHERE org_id=? AND id=? AND state IN ('verified','lapsed')`, org, id); err != nil {
+	if _, err := tx.Exec(`UPDATE org_domains SET checked_at=0 WHERE org_id=? AND id=? AND state IN ('verified','lapsed')`, b.org, id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -295,7 +253,7 @@ func (s *Store) EmailOnCustomDomain(address string) (bool, error) {
 	return customHostedTx(s.rdb, address)
 }
 
-// sendAsBlockedTx refuses a send-as address on, or under, a domain bound to any org: SES
+// sendAsBlockedTx refuses a send-as address on, or under, a domain bound to any org: KyPost
 // would sign it with that org's DKIM (design section 5, Send-as).
 func sendAsBlockedTx(tx *sql.Tx, address string) (bool, error) {
 	d := addressDomain(address)
@@ -306,12 +264,4 @@ func sendAsBlockedTx(tx *sql.Tx, address string) (bool, error) {
 	var bound bool
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM org_domains WHERE org_id<>'' AND state IN ('verified','lapsed','releasing') AND domain IN (?`+strings.Repeat(",?", len(parents)-1)+`))`, parents...).Scan(&bound)
 	return bound, err
-}
-
-// withMailStatus adds KyPost's stored report, once it has sent one.
-func (d *OrgDomain) withMailStatus(raw string) {
-	var m DomainMailStatus
-	if json.Unmarshal([]byte(raw), &m) == nil && m.Identity != "" {
-		d.Mail = &m
-	}
 }

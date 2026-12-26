@@ -204,6 +204,7 @@ func main() {
 	// A crash mid-backup leaves a plaintext snapshot under the data directory.
 	backup.SweepScratch(cfg.DataDir)
 	dbStore.SetRecoveryTextLimit(cfg.RecoveryTextsPerDay)
+	dbStore.SetDKIMSuffix(cfg.DKIMSuffix)
 	if cfg.Verify != nil {
 		dbStore.SetRecoveryCountryLimit(cfg.Verify.CountryPerDay)
 	}

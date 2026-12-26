@@ -227,6 +227,9 @@ type Config struct {
 	// DomainResolver is KYIDENTITY_DOMAIN_RESOLVER, the host:port of the validating DNS
 	// resolver custom-domain proofs use (multi-tenant only). Empty means no proof can pass.
 	DomainResolver string
+	// DKIMSuffix is the zone customers' DKIM CNAMEs point into (DKIMSuffixEnv), multi-tenant
+	// only. KyPost must have the same one.
+	DKIMSuffix string
 	// PoWEnabled (KYIDENTITY_POW, on unless "off") puts the proof-of-work check in front of
 	// password sign-in, link redemption, recovery codes and mail-sending routes. PoWBase and
 	// PoWCeiling (KYIDENTITY_POW_BASE, KYIDENTITY_POW_CEILING) bound the puzzle size: the
@@ -590,6 +593,10 @@ func Load() (*Config, error) {
 			return nil, errors.New("KYIDENTITY_DOMAIN_RESOLVER must be host:port")
 		}
 	}
+	dkimSuffix, err := loadDKIMSuffix(tenancy)
+	if err != nil {
+		return nil, err
+	}
 	platformPortalClient := strings.TrimSpace(os.Getenv("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID"))
 	if platformPortalClient != "" && tenancy != "multi" {
 		return nil, errors.New("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID is for multi-tenant mode only")
@@ -687,6 +694,7 @@ func Load() (*Config, error) {
 		ActivationSink:             activationSink,
 		Verify:                     verify,
 		DomainResolver:             domainResolver,
+		DKIMSuffix:                 dkimSuffix,
 	}, nil
 }
 
@@ -1140,6 +1148,30 @@ func loadRecoveryTexts() (int, error) {
 		return 0, fmt.Errorf("%s must be a whole number from 1 to %d", RecoveryTextsEnv, MaxRecoveryTextsPerDay)
 	}
 	return n, nil
+}
+
+// DKIMSuffixEnv sets the zone below which customers' DKIM CNAMEs point, so that staging has
+// one of its own and never names a record in production's.
+const (
+	DKIMSuffixEnv     = "KYIDENTITY_DKIM_SUFFIX"
+	DefaultDKIMSuffix = "dkim.krotrimail.com"
+	// maxDKIMSuffix leaves room for "k1.", a label of 52 characters and its dot in a name of 253.
+	maxDKIMSuffix = 253 - 3 - 52 - 1
+)
+
+var dkimSuffixRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func loadDKIMSuffix(tenancy string) (string, error) {
+	raw := strings.TrimSpace(os.Getenv(DKIMSuffixEnv))
+	switch {
+	case raw == "":
+		return DefaultDKIMSuffix, nil
+	case tenancy != "multi":
+		return "", errors.New(DKIMSuffixEnv + " is for multi-tenant mode only")
+	case len(raw) > maxDKIMSuffix || !dkimSuffixRE.MatchString(raw):
+		return "", fmt.Errorf("%s must be a lowercase DNS name of at most %d characters, without a dot at either end", DKIMSuffixEnv, maxDKIMSuffix)
+	}
+	return raw, nil
 }
 
 // ActivationSinkEnv switches the activation-link sink on, with ActivationSinkValue.
