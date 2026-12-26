@@ -32,7 +32,11 @@ func TestAuditNamesLeaveOldRows(t *testing.T) {
 		{"auth.password_reset_delivery", "", `{"error":"550 leaver@example.test unknown","kind":"reset"}`, `{"kind":"reset"}`, ""},
 		{"auth.password_reset_delivery", "", `{"error":"timeout"}`, `{"error":"timeout"}`, ""},
 		{"auth.login", "", `{"error":"timeout","username":"leaver"}`, `{"error":"timeout"}`, ""},
-		{"admin.audit_exported", "", `{"rows":2,"filter":{"actor":"leaver","target":"x","action":"auth."}}`, `{"filter":{"action":"auth."},"rows":2}`, ""},
+		{"admin.audit_exported", "", `{"rows":2,"filter":{"actor":"leaver","target":"x","action":"auth."}}`, `{"filter":{},"rows":2}`, ""},
+		{"admin.audit_export_started", "", `{"rows":2,"filter":{"targetType":"leaver","outcome":"failure","from":"2026-12-01T00:00:00Z","to":null,"actorFiltered":true}}`,
+			`{"filter":{"actorFiltered":true,"from":"2026-12-01T00:00:00Z","outcome":"failure","to":null},"rows":2}`, ""},
+		{"admin.audit_exported", "", `{"rows":2, "filter":{"actorFiltered":false,"targetFiltered":true,"targetTypeFiltered":false,"actionFiltered":true,"outcome":"","from":null,"to":null}}`,
+			`{"rows":2, "filter":{"actorFiltered":false,"targetFiltered":true,"targetTypeFiltered":false,"actionFiltered":true,"outcome":"","from":null,"to":null}}`, ""},
 		{"admin.odd", "", `["username"]`, `["username"]`, ""},
 		{"admin.broken", "", `{"username"`, `{"username"`, ""},
 	}
@@ -77,6 +81,70 @@ func TestAuditNamesLeaveOldRows(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='scim.user_updated' AND details_json<>'{}'`); n != 0 {
 		t.Errorf("%d rows of a later page still name somebody", n)
+	}
+}
+
+// An alert of an earlier release is listed and mailed without the names it was stored with; it
+// keeps its ID, key, count, times and deliveries (schema version 70).
+func TestAuditNamesLeaveOldAlerts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= 70 })
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := alertAdmin(t, s, "alert-reader")
+	seen := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	insert := func(rule, by string) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO alerts(org_id,id,rule,key,severity,title,summary,status,count,first_seen,last_seen,acknowledged_by) VALUES(?,?,?,'k1','warning','About leaver','boss did it to leaver.','open',3,?,?,?)`,
+			DefaultOrgID, "al-"+rule, rule, seen, seen, by); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO alert_deliveries(alert_id,kind,status,user_id,next_attempt_at,created_at,updated_at) VALUES(?,'opened','pending',?,?,?,?)`,
+			"al-"+rule, reader.ID, seen, seen, seen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rule := range alertNamesTitles {
+		insert(rule, "boss")
+	}
+	insert("provisioning_outage", reader.ID) // names a connector, never a person
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	migrations = saved
+	if s, err = New(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	alerts := openAlerts(t, s)
+	if len(alerts) != len(alertNamesTitles)+1 {
+		t.Fatalf("%d alerts are listed", len(alerts))
+	}
+	for key, a := range alerts {
+		title, summary, by := "About leaver", "boss did it to leaver.", reader.Username
+		if fixed := alertNamesTitles[a.Rule]; fixed != "" {
+			title, summary, by = fixed, alertNamesSummary, ""
+		}
+		if a.ID != "al-"+a.Rule || a.Key != "k1" || a.Count != 3 || !a.FirstSeen.Equal(seen) || !a.LastSeen.Equal(seen) || a.Delivery.Pending != 1 {
+			t.Errorf("%s changed: %+v", key, a)
+		}
+		if a.Title != title || a.Summary != summary || a.AcknowledgedBy != by {
+			t.Errorf("%s: %q, %q, acknowledged by %q", key, a.Title, a.Summary, a.AcknowledgedBy)
+		}
+	}
+	named := 0
+	sent, err := s.DeliverAlerts(t.Context(), time.Now().UTC(), func(_, subject, body string) error {
+		if strings.Contains(subject+body, "leaver") {
+			named++
+		}
+		return nil
+	})
+	if err != nil || sent != len(alerts) || named != 1 { // the connector's alert keeps its text
+		t.Errorf("%d of %d mails have the old text: %v", named, sent, err)
 	}
 }
 
