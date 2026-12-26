@@ -96,16 +96,19 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 				return 0, err
 			}
 		}
-		// Include already suspended, scheduled and deleted orgs in billing reconciliation.
-		if err := queuePlatformEventTx(tx, id, "org.restore_reconciliation_required", "", "", now); err != nil {
-			return 0, err
-		}
 		if err := orgAuditTx(tx, id, &AuditEvent{ActorID: "system", ActorUsername: "system", Action: "org.restore_reconciliation_required", TargetID: id, TargetType: "org"}, map[string]any{"previous_status": status, "reason": restoreOrgReason}, now); err != nil {
 			return 0, err
 		}
 	}
 	if err := raiseFeedRevisionsTx(tx, now); err != nil {
 		return 0, err
+	}
+	// Only now, because billing drops an event whose revision isn't above the one it holds.
+	// Suspended, scheduled and deleted orgs are reconciled too.
+	for _, id := range ids {
+		if err := queuePlatformEventTx(tx, id, "org.restore_reconciliation_required", "", "", now); err != nil {
+			return 0, err
+		}
 	}
 	if err := setSetting(tx, RestoreGenerationSetting, generation); err != nil {
 		return 0, err
