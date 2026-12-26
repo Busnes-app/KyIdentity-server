@@ -8,7 +8,8 @@ import { nextSession } from './session';
 import { Sidebar } from './components/Sidebar';
 import { LoginView } from './components/LoginView';
 import { UserDashboard } from './components/UserDashboard';
-import { DeviceSettings } from './components/DeviceSettings';
+import { SecondFactorSetup } from './components/SecondFactorSetup';
+import { useFirstSignIn } from './firstSignIn';
 import { Settings } from './components/Settings';
 import { ExportOnly } from './components/EraseAccount';
 import { SettingsSection, hashFor, tabFromHash } from './route';
@@ -54,6 +55,7 @@ export const App: React.FC = () => {
   const [groupUser, setGroupUser] = useState<User | null>(null);
   const [waitingBrowsers, setWaitingBrowsers] = useState(0);
   const [logoutFailed, setLogoutFailed] = useState(false);
+  const first = useFirstSignIn();
   // The org staff work in (multi-tenant); '' when there is none to choose, null until known.
   const [staffOrg, setStaffOrgState] = useState<string | null>(null);
 
@@ -86,6 +88,7 @@ export const App: React.FC = () => {
       updateSession({ kind: 'signedIn', user: await apiJson('/api/auth/me', parseMe) });
     } catch (err) {
       if (isSignedOut(err)) {
+        first.forget();
         updateSession({ kind: 'signedOut' });
       } else {
         updateSession({ kind: 'unavailable' });
@@ -100,6 +103,7 @@ export const App: React.FC = () => {
 
     const handleUnauthorized = () => {
       setLogoutFailed(false);
+      first.forget();
       updateSession({ kind: 'signedOut' });
     };
 
@@ -117,8 +121,17 @@ export const App: React.FC = () => {
       return;
     }
     setLogoutFailed(false);
+    first.forget();
     updateSession({ kind: 'signedOut' });
     setActiveTab('dashboard');
+  };
+  // A new second factor counts from the next sign-in, so this session ends and that one starts.
+  const signInAgain = async (user: User) => {
+    if (!(await first.restart(user))) return false;
+    setLogoutFailed(false);
+    updateSession({ kind: 'signedOut' });
+    setActiveTab('dashboard');
+    return true;
   };
   const logoutAlert = logoutFailed && <div className="alert-box error" role="alert"><p>Sign-out did not reach the server, so this browser is still signed in. Check the connection and sign out again.</p></div>;
 
@@ -134,22 +147,26 @@ export const App: React.FC = () => {
     );
   }
 
-  if (linkKind) return <AccountLinkView kind={linkKind} />;
+  if (linkKind) return <AccountLinkView kind={linkKind}
+    // Only where nobody is signed in: a link opened beside a live session never replaces it.
+    onActivated={linkKind === 'activation' && session.kind === 'signedOut' ? (credentials) => {
+      window.history.replaceState(null, '', '/');
+      first.activated(credentials);
+    } : undefined} />;
 
   if (session.kind === 'unavailable') {
     return <SessionUnavailable onRetry={() => { setLoading(true); void checkSession(); }} />;
   }
 
   if (!currentUser || (window.location.pathname === '/login' && new URLSearchParams(window.location.search).has('interaction'))) {
-    return <LoginView onLoginSuccess={(u) => { setLogoutFailed(false); updateSession({ kind: 'signedIn', user: u }); checkSession(); }} />;
+    return <LoginView initial={first.initial} onLoginSuccess={(u, credentials) => { setLogoutFailed(false); first.signedIn(u, credentials); updateSession({ kind: 'signedIn', user: u }); checkSession(); }} />;
   }
 
-  if (currentUser.enrollment?.restricted) return <main className="ky-content">
-    {logoutAlert}
-    <div role="status" className="alert-box"><div><h1>Complete MFA enrollment</h1><p>Your account needs a second factor before you can use it.{currentUser.enrollment.allowedMethods.includes('webauthn') && ' A passkey is the quickest.'}</p><p>This session can only set up account security. Permitted methods: {currentUser.enrollment.allowedMethods.map(m=>m==='webauthn'?'passkey':m.toUpperCase()).join(', ')}.</p><p>After enrolling, sign out and sign in with a permitted factor to continue.</p><button className="secondary-btn" onClick={handleLogout}>Sign out and sign in again</button></div></div>
-    <DeviceSettings user={currentUser} onUserUpdate={checkSession}/>
-    <LegalFooter />
-  </main>;
+  if (currentUser.enrollment && (currentUser.enrollment.restricted || first.offer)) {
+    return <>{logoutAlert}<SecondFactorSetup user={currentUser} credentials={first.held}
+      onReady={() => signInAgain(currentUser)} onSignOut={handleLogout}
+      onSkip={currentUser.enrollment.restricted ? undefined : first.forget} /></>;
+  }
 
   if (currentUser.passwordChangeRequired) {
     return <>{logoutAlert}<PasswordChangeRequired user={currentUser} onLogout={handleLogout} onChanged={() => { setActiveTab('dashboard'); checkSession(); }} /></>;
