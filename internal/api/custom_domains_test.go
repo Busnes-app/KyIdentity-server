@@ -149,11 +149,22 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 		if rr := staffRequest(t, srv, "POST", checkRecords, c, "", "", false); rr.Code != http.StatusNotFound {
 			t.Fatalf("records check by somebody else: %d %s", rr.Code, rr.Body)
 		}
-		// Their refused checks use up their own budget, never the holder's.
-		for range 120 {
-			staffRequest(t, srv, "POST", checkRecords+"x", c, "", "", false)
-			staffRequest(t, srv, "POST", "/api/user/org-domains/"+id+"/verify", c, "", "", false)
+		// Their refused checks use up their own budgets, one per route and never the holder's.
+		// Every request names another ID, so only the budget for the person can refuse it.
+		for _, route := range []string{"verify", "check-records"} {
+			spent := 0
+			for ; spent < 200; spent++ {
+				if rr := staffRequest(t, srv, "POST", fmt.Sprintf("/api/user/org-domains/%s-%d/%s", id, spent, route), c, "", "", false); rr.Code == http.StatusTooManyRequests {
+					break
+				}
+			}
+			if spent < 50 || spent == 200 {
+				t.Fatalf("%s: refused after %d checks", route, spent)
+			}
 		}
+	}
+	if rr := staffRequest(t, srv, "POST", "/api/user/org-domains/"+id+"-h/verify", hc, "", "", false); rr.Code != http.StatusNotFound {
+		t.Fatalf("the holder's check after other people's: %d %s", rr.Code, rr.Body)
 	}
 	rr = staffRequest(t, srv, "POST", checkRecords, hc, "", "", false)
 	if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), `{"kind":"ownership","status":"ok"}`) || !strings.Contains(rr.Body.String(), `"checked_at":`) {
