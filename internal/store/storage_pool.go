@@ -20,7 +20,7 @@ import (
 
 const (
 	// MaxSeats is the seat ceiling of a customer org (P2); above it is Enterprise.
-	MaxSeats = 1000
+	MaxSeats = 250
 	// MaxStorageBytes and MaxStoragePerSeatBytes bound the pool fields (S3), so
 	// per_seat × MaxSeats stays far inside an int64.
 	MaxStorageBytes        = int64(1) << 50
