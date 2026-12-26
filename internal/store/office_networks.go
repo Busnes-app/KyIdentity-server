@@ -1433,6 +1433,13 @@ func (o *OrgStore) OfficeHolderEmail() (string, error) {
 	return email, err
 }
 
+// AccountHolder reports whether userID is this org's account holder, pending or not.
+func (o *OrgStore) AccountHolder(userID string) (bool, error) {
+	var n int
+	err := o.s.rdb.QueryRow(`SELECT COUNT(*) FROM orgs WHERE id=? AND account_holder_user_id=?`, o.org, userID).Scan(&n)
+	return n == 1, err
+}
+
 // OfficeHolder reports whether userID is this org's active account holder.
 func (o *OrgStore) OfficeHolder(userID string) (bool, error) {
 	var n int
