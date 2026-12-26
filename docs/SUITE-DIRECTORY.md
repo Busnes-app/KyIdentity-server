@@ -255,7 +255,7 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
 - **Holder.** The active account holder of an active customer org, signed in to
   KyIdentity: `GET /api/user/org-domains`; `POST /api/user/org-domains` `{"domain"}`
   (step-up for that exact operation); `POST /api/user/org-domains/{id}/verify` (one live
-  check, at most one per 10 s per domain of the org and 60 an hour per org);
+  check, at most one per 10 s per domain and 60 an hour, both per person);
   `DELETE /api/user/org-domains/{id}` (step-up);
   `POST /api/user/org-domains/{id}/rotate-key` (step-up; asks KyPost for a new DKIM key,
   see [Key rotation requests](#key-rotation-requests); `409 rotation_unavailable` unless the domain is
@@ -304,7 +304,8 @@ MX or SPF record on the page; nothing is guessed. Every replica needs the same v
 through `KYIDENTITY_DOMAIN_RESOLVER` and answers `{"checked_at","checks":[{"kind","selector",
 "status","found","warning","suggestion"}]}`. `kind` is `ownership`, `dkim`, `mx`, `spf` or
 `dmarc`; `status` is `ok`, `missing`, `wrong`, `conflict`, `weak`, `invalid` or `unknown`. One
-check per 10 s per domain, 60 an hour per org, shared with `verify`. It changes nothing and
+check per 10 s per domain, and 120 at once refilled at one per 10 s, both per person and
+separate from `verify`'s limits. It changes nothing and
 decides nothing: KyPost makes its own checks before it sends or receives. The ownership check
 never shows another value it found, which may be another account's proof.
 
