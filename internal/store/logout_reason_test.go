@@ -894,5 +894,11 @@ func TestMarkersSayWhetherDevicesErase(t *testing.T) {
 		tenancyExec(t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='kydrive'`)
 		f.runExpiries()
 		f.want("kydrive", "delivered:"+LogoutSignInAgain)
+		// So the repair, which runs every minute, must not find the person for it.
+		ids, err := scanStrings(f.s.db.Query(accessRepairSQL, time.Now().UTC()))
+		f.ok(err)
+		if len(ids) != 0 {
+			t.Fatalf("the repair finds %v", ids)
+		}
 	})
 }
