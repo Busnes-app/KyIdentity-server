@@ -16,7 +16,7 @@ import (
 
 // auditActionsEndingNoAccess are the audit actions, and the event and other names that look
 // like one, whose change neither turns an app or an organisation off nor takes a logout's
-// reason away (dropLogoutReasonSQL). A trailing * stands for the rest of the name.
+// reason away (settleLogoutReasonSQL). A trailing * stands for the rest of the name.
 const auditActionsEndingNoAccess = `
 access.*
 account.activation_delivery account.activation_resent account.end_failed account.end_refused account.erase_notice

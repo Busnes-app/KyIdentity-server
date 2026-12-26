@@ -75,11 +75,21 @@ func (o *OrgStore) ListUserAppGrants(userID string) ([]AppGrant, error) {
 	return out, rows.Err()
 }
 
+// SignOut is RevokeSession for the session its owner is using: apps end it as expired, and a
+// phone keeps its data.
+func (o *OrgStore) SignOut(userID, sessionID string, audit *AuditEvent) error {
+	return o.endSession(userID, sessionID, logoutSignOut, audit)
+}
+
 // RevokeSession removes one of userID's sessions with everything it minted. A session that
 // does not exist or belongs to someone else is ErrNotFound and writes nothing. It touches
 // only userID's rows, so it takes the sign-in scope: other users' sign-ins in the org run
 // on, while userID's own sign-in writes and every org and global writer still exclude it.
 func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) error {
+	return o.endSession(userID, sessionID, logoutSessionRevoked, audit)
+}
+
+func (o *OrgStore) endSession(userID, sessionID string, event logoutEvent, audit *AuditEvent) error {
 	o.s.prepareAuditForWrite(audit)
 	tx, err := o.s.beginNarrowWrite(o.org, "user:"+userID)
 	if err != nil {
@@ -89,7 +99,7 @@ func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) er
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), logoutSession, noKeptLinks, `id=? AND user_id=?`, sessionID, userID)
+		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), event, noKeptLinks, `id=? AND user_id=?`, sessionID, userID)
 		if err != nil {
 			return err
 		}
@@ -128,12 +138,6 @@ func endOtherSessionsTx(tx *sql.Tx, pipeline bool, now time.Time, event logoutEv
 	// Forward sessions outlive their login row; end those whose login is already gone.
 	_, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, userID, keep)
 	return err
-}
-
-// dropOtherLogoutReasonsTx takes the reason from the logouts of a user's logins other than
-// keep, also those whose session is already gone.
-func dropOtherLogoutReasonsTx(tx *sql.Tx, userID, keep string) error {
-	return dropLogoutReasonTx(tx, time.Now().UTC(), `user_id=? AND session_id<>?`, userID, keep)
 }
 
 // RevokeUserClientAccess revokes one app's tokens and pending codes for a user while
@@ -213,7 +217,7 @@ func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, event lo
 	}
 	statements := sessionGrantStatements(theirs, now, args)
 	if event.reason() != LogoutOrgNotActive { // an app may have kept these logins for the organisation's sake
-		statements = append(statements, sqlStatement{settleLogoutReasonSQL(event, theirs), append([]any{now, now, now}, args...)})
+		statements = append(statements, sqlStatement{settleLogoutReasonSQL(event, `reason<>'' AND `+theirs), append([]any{now, now, now}, args...)})
 	}
 	if err := execStatements(tx, pipeline, statements); err != nil {
 		return 0, err

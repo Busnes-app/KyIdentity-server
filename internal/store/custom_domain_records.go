@@ -56,7 +56,12 @@ func migrateDomainDKIMRecords(tx *sql.Tx) error {
 	return domainDKIMRecordsDDL(tx, "", n == 0)
 }
 
+// migrateDomainDKIMRecordsPostgres waits at most pgMigration52LockTimeout for each lock, so
+// readers of org_domains never queue behind it for long.
 func migrateDomainDKIMRecordsPostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
 	return domainDKIMRecordsDDL(tx, "IF NOT EXISTS ", true)
 }
 
@@ -251,6 +256,8 @@ func (s *Store) SetDomainDKIMLabel(ctx context.Context, clientID, id string, rev
 
 // SetDomainMailStatus stores KyPost's latest report for the holder's page. Reports of one
 // binding are ordered by report_seq, so a late or replayed one never replaces a newer one.
+// The transaction holds the store's writer lock from its start, so two reports never compare
+// against the same stored one.
 func (s *Store) SetDomainMailStatus(ctx context.Context, clientID, id string, m DomainMailStatus) error {
 	if m.Version != 2 {
 		return errMailStatus

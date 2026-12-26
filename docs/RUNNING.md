@@ -145,6 +145,10 @@ Application replicas are not database high availability. PostgreSQL standby, fai
 fencing are yours to run (below), and so is the load balancer in front. The replica tests
 prove correctness, not capacity: no user count or request rate is claimed.
 
+Keep the clocks of all replicas synchronised (NTP). Each one stamps tokens and events with its
+own clock, and the contract with the apps allows for a
+[difference of 10 seconds](PROVISIONING.md#when-it-happened).
+
 ### Load balancer
 
 - **Health check.** Probe `/readyz` actively, every second. It answers 503 while this

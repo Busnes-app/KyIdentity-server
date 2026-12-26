@@ -89,11 +89,11 @@ func TestOtherLogoutsDoNotWait(t *testing.T) {
 		end    func(f *reasonFixture)
 		reason string
 	}{
-		"disabled":                 {(*reasonFixture).disable, ""},
-		"removed":                  {func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, ""},
-		"signed out everywhere":    {func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, ""},
-		"assigned people only":     {func(f *reasonFixture) { f.appPolicy("assigned_only", true) }, ""},
-		"app off and disabled":     {func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}); f.disable() }, ""},
+		"disabled":                 {(*reasonFixture).disable, LogoutAccessRevoked},
+		"removed":                  {func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, LogoutAccessRevoked},
+		"signed out everywhere":    {func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, LogoutAccessRevoked},
+		"assigned people only":     {func(f *reasonFixture) { f.appPolicy("assigned_only", true) }, LogoutAccessRevoked},
+		"app off and disabled":     {func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}); f.disable() }, LogoutAccessRevoked},
 		"a restore":                {func(f *reasonFixture) { _, err := f.s.ApplyRestoredState(time.Now().UTC(), nil); f.ok(err) }, LogoutSignInAgain},
 		"suspended (no update)":    {(*reasonFixture).suspend, LogoutOrgNotActive},
 		"app without a connector":  {func(f *reasonFixture) { f.unpair(); f.setApps(map[string]bool{"app": false}) }, LogoutOrgNotActive},

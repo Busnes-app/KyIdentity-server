@@ -71,7 +71,7 @@ func TestMembershipEndSaysWhetherTheAccessIsOver(t *testing.T) {
 				if reason, ok := told["app"]; !ok || reason != LogoutSignInAgain || len(told) != 1 {
 					t.Fatalf("told %q", told)
 				}
-			} else if app, ok := told["app"]; !ok || app != "" || told["other"] != "" || len(told) != 2 {
+			} else if app, ok := told["app"]; !ok || app != LogoutAccessRevoked || told["other"] != LogoutAccessRevoked || len(told) != 2 {
 				t.Fatalf("told %q", told)
 			}
 			f.runExpiries()
@@ -86,7 +86,7 @@ func TestMembershipEndSaysWhetherTheAccessIsOver(t *testing.T) {
 // the person has no access to any more, not even about a login that app may have kept.
 func TestNoSignInAgainOnceTheAccessIsOver(t *testing.T) {
 	t.Parallel()
-	const again, over = "queued:" + LogoutSignInAgain, "queued:"
+	const again, over = "queued:" + LogoutSignInAgain, "queued:" + LogoutAccessRevoked
 	for end, tc := range map[string]struct {
 		query      string
 		app, other string
@@ -123,7 +123,7 @@ func TestNoSignInAgainOnceTheAccessIsOver(t *testing.T) {
 					f.want("app", tc.app)
 					f.want("other", tc.other)
 					if change == "password reset" {
-						f.want("kydrive", tc.app)
+						f.want("kydrive", again) // a marker: a new password erases no phone or computer
 					}
 				})
 			}
@@ -339,8 +339,8 @@ func TestNewPasswordKeepsThePhonesData(t *testing.T) {
 						f.deliver()
 					}
 					f.ok(end(f))
-					if n := countDeliveries(t, f.s, `reason<>'' OR status<>'queued'`); n != 0 {
-						t.Fatalf("%d logouts still have a reason, or are not sent again", n)
+					if n := countDeliveries(t, f.s, `reason<>? OR status<>'queued'`, LogoutAccessRevoked); n != 0 {
+						t.Fatalf("%d logouts still have the weaker reason, or are not sent again", n)
 					}
 				})
 			}
@@ -389,17 +389,17 @@ func TestAccessTakenAwayAfterAResetReachesEveryApp(t *testing.T) {
 				}
 				f.ok(end(f))
 				for _, app := range []string{"app", "other"} {
-					if n := countDeliveries(t, f.s, `client_id=? AND reason='' AND status='queued'`, app); n != 2 {
+					if n := countDeliveries(t, f.s, `client_id=? AND reason=? AND status='queued'`, app, LogoutAccessRevoked); n != 2 {
 						t.Errorf("%s: %d logouts, want its two logins", app, n)
 					}
 				}
 				told := f.deliver()
 				for _, app := range append([]string{"app", "other"}, markers...) {
-					if reason, ok := told[app]; !ok || reason != "" {
-						t.Errorf("%s: told %v with reason %q", app, ok, reason)
+					if reason := told[app]; reason != LogoutAccessRevoked {
+						t.Errorf("%s: told with reason %q", app, reason)
 					}
 				}
-				if n := countDeliveries(t, f.s, `reason<>'' OR status<>'delivered'`); n != 0 {
+				if n := countDeliveries(t, f.s, `reason<>? OR status<>'delivered'`, LogoutAccessRevoked); n != 0 {
 					t.Errorf("%d logouts were not told again", n)
 				}
 			})

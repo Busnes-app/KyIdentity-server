@@ -77,7 +77,7 @@ type (
 	}
 )
 
-// The reason must not change what a receiver reads from the rest of the body.
+// The reason and the time of the event must not change what a receiver reads from the rest of the body.
 func TestReceiversReadABodyWithAReason(t *testing.T) {
 	t.Parallel()
 	bodies := 0
@@ -92,7 +92,10 @@ func TestReceiversReadABodyWithAReason(t *testing.T) {
 				continue
 			}
 			bodies++
-			without := strings.Replace(with, `,"ky_reason":"access_ended"`, "", 1)
+			without := strings.Replace(with, `,"ky_reason":"access_ended","ky_event_at":0`, "", 1)
+			if without == with {
+				t.Fatalf("%s: no time of the event: %s", file, with)
+			}
 			for app, shape := range map[string]any{
 				"installer": shapeInstaller{}, "KyCalendar": shapeCalendar{}, "KyNotes": shapeNotes{},
 				"KyPost": shapePost{}, "KyDrive": shapeDrive{}, "KyVault": shapeVault{},

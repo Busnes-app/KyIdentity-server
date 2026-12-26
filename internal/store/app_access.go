@@ -132,9 +132,10 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	if err := endWorkstationsTx(tx, now, logoutAppAccessLost, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
 		return err
 	}
-	// Whoever has no access of their own is the cause, also of a logout queued earlier.
+	// Whoever has no access of their own is the cause, also of a logout queued earlier. One from
+	// before reasons existed was already the strongest an app knew.
 	scope, args = repairScopeSQL("logout_deliveries.user_id", users)
-	return dropLogoutReasonTx(tx, now, `NOT `+ownAppAccessSQL("logout_deliveries.user_id", "logout_deliveries.client_id")+scope, args...)
+	return settleLogoutReasonTx(tx, now, logoutAppRevoked, weakLogoutReasonSQL+` AND NOT `+ownAppAccessSQL("logout_deliveries.user_id", "logout_deliveries.client_id")+scope, args...)
 }
 func (s *Store) ClientAccessAllowed(userID, clientID string) (bool, error) {
 	var allowed bool

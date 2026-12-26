@@ -197,7 +197,11 @@ never confirmed is removed.
 and closes the sessions your apps opened from any earlier sign-in, also when that browser
 session has already expired. A password change or reset and an administrator's Revoke sessions
 do the same. All three also disconnect the computers and phones linked to KyDrive: syncing
-stops and each shows that it must be linked again. Files already on a computer stay there.
+stops and each shows that it must be linked again. After "Sign out other sessions" and Revoke
+sessions, phone apps delete their copy of the person's data and linked computers the files they
+synced, also those not signed in again since an earlier password change; what was never uploaded
+stays. A password change or reset deletes nothing. Ending one other session in the list deletes
+the copy only on the phone that was signed in with it, and signing out yourself deletes none.
 Tokens made before that moment end too: for AI agents in KyPost, bots in KyMessages and
 services in KyDrive. Each needs a new one. Signing out of one browser ends only that sign-in:
 no device is disconnected and no token ends. This needs the app versions named in

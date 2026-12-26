@@ -127,7 +127,11 @@ func (h *SessionHandler) RevokeOwn(w http.ResponseWriter, r *http.Request) {
 	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
 	target := r.PathValue("id")
 	pending := h.audit.Prepare("user.session_revoked", user.ID, user.Username, target, "session", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"current": target == sess.ID})
-	if !h.revoke(w, r, pending, func() error { return orgStore(r).RevokeSession(user.ID, target, pending.Row) }) {
+	end := orgStore(r).RevokeSession
+	if target == sess.ID {
+		end = orgStore(r).SignOut
+	}
+	if !h.revoke(w, r, pending, func() error { return end(user.ID, target, pending.Row) }) {
 		return
 	}
 	if target == sess.ID {

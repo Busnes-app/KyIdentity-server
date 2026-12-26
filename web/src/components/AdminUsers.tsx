@@ -12,6 +12,7 @@ import { SessionList } from './SessionList';
 import { OffboardingView } from './OffboardingView';
 import { PageHead } from './PageHead';
 import { names } from '../brand';
+import { DEVICES_ERASE, ENDING_ONE } from '../erasing';
 import { Users, Search, Plus, RefreshCw, KeyRound, LogOut, Trash2, Edit, CheckCircle, Monitor, UserX, Link, Clock, UserCog, MoreHorizontal, Mail } from 'lucide-react';
 
 export interface UserFilter { query: string; role: 'all' | 'admin' | 'user'; status: 'all' | 'active' | 'pending' | 'disabled' | 'deleted' }
@@ -34,7 +35,7 @@ export function filterUsers(users: readonly User[], filter: UserFilter): User[] 
 export const chosenApps = (apps: readonly MemberApp[], withheld: readonly string[]): string[] =>
   apps.filter(a => a.everyone || !withheld.includes(a.id)).map(a => a.id);
 
-const DISABLING_ENDS = 'Disabling signs this person out of every app, disconnects their computers and phones, and ends the tokens they made for AI agents, bots and services. Enabling the account again does not bring these back.';
+const DISABLING_ENDS = `Disabling signs this person out of every app and ends the tokens they made for AI agents, bots and services. ${DEVICES_ERASE} Enabling the account again does not bring these back.`;
 
 /** The apps a new member of a hosted organisation can open, all ticked to begin with. */
 export const MemberAppsField: React.FC<{ apps: readonly MemberApp[]; withheld: readonly string[]; unavailable: boolean; disabled: boolean; onChange: (withheld: string[]) => void }> = ({ apps, withheld, unavailable, disabled, onChange }) => (
@@ -312,7 +313,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleRevokeSessions = async (u: User) => {
-    if (!confirm(`Revoke all active sessions for '${u.username}'? Their apps close too. Computers and phones they linked to ${names.drive} must be linked again. Their tokens for AI agents, bots and services stop working.`)) return;
+    if (!confirm(`Revoke all active sessions for '${u.username}'? Their apps close too. ${DEVICES_ERASE} Computers and phones must then be linked to ${names.drive} again. Their tokens for AI agents, bots and services stop working.`)) return;
 
     await rowAction(u.id, 'Failed to revoke sessions', async () => {
       await apiRequest(`/api/admin/users/${u.id}/revoke-sessions`, { method: 'POST' });
@@ -469,10 +470,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
               logouts={inventory.logouts}
               onRetryLogout={(d) => revokeFor(sessionsUser, `/api/admin/users/${sessionsUser.id}/logouts/${d.id}/retry`, 'POST', 'Failed to retry sign-out notification')}
               onRevokeSession={(s) => {
-                if (confirm('Sign out this session?')) revokeFor(sessionsUser, `/api/admin/users/${sessionsUser.id}/sessions/${s.id}`, 'DELETE', 'Failed to revoke session');
+                if (confirm(ENDING_ONE)) revokeFor(sessionsUser, `/api/admin/users/${sessionsUser.id}/sessions/${s.id}`, 'DELETE', 'Failed to revoke session');
               }}
               onRevokeApp={(a) => {
-                if (confirm(`Revoke ${a.clientName} tokens for '${sessionsUser.username}'? The app may keep its own login until it next checks in.`)) {
+                if (confirm(`Revoke ${a.clientName} tokens for '${sessionsUser.username}'? The app may keep its own login until it next checks in. Phones signed in to it delete its data.`)) {
                   revokeFor(sessionsUser, `/api/admin/users/${sessionsUser.id}/apps/${encodeURIComponent(a.clientId)}/revoke`, 'POST', 'Failed to revoke app access');
                 }
               }}
