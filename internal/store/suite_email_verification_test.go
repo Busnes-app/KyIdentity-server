@@ -269,7 +269,8 @@ func suiteVerificationSource(t *testing.T, s *Store, id string) string {
 
 // Matching primary and mailbox alone cannot identify the proof's origin. An
 // emailed reset replaces allocation provenance even when its timestamp existed.
-func TestSuiteMailboxMailedProofSurvivesBindingMove(t *testing.T) {
+// A person keeps the mailbox they sign in with, whatever confirmed the address.
+func TestSuiteMailboxMailedProofKeepsTheBinding(t *testing.T) {
 	t.Parallel()
 	s, org, u := mailboxFixture(t, "suite.example")
 	u.Email = "sam@suite.example"
@@ -292,12 +293,20 @@ func TestSuiteMailboxMailedProofSurvivesBindingMove(t *testing.T) {
 	if source := suiteVerificationSource(t, s, u.ID); source != "email" {
 		t.Fatalf("mailed proof source %q", source)
 	}
-	got, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil)
-	if err != nil || got.EmailVerifiedAt == nil {
-		t.Fatal("mailed proof lost on binding move", err)
-	}
-	if source := suiteVerificationSource(t, s, u.ID); source != "email" {
-		t.Fatalf("binding move changed independent source %q", source)
+	// Then the same mailbox written otherwise, which ends the proof.
+	for _, email := range []string{"", "Sam@Suite.example", "sam+work@suite.example"} {
+		if email != "" {
+			if _, err := s.db.Exec(`UPDATE users SET email=? WHERE id=?`, email, u.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil); !errors.Is(err, ErrMailboxSignsIn) {
+			t.Fatalf("%q: moved the mailbox its account signs in with: %v", email, err)
+		}
+		got, err := org.GetUserByID(u.ID)
+		if err != nil || got.MailboxAddress != "sam@suite.example" {
+			t.Fatal("a refused move changed the account", err)
+		}
 	}
 }
 
@@ -320,15 +329,10 @@ func TestSuiteMailboxProofSourceRevocation(t *testing.T) {
 				switch write {
 				case "mailbox API":
 					_, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil)
-					if source == "suite_allocation" {
-						if !errors.Is(err, ErrMailboxSignsIn) {
-							t.Fatal(err)
-						}
-						return // nothing changed (TestSuiteMailboxVerificationFollowsBindingAndPrimary)
-					}
-					if err != nil {
+					if !errors.Is(err, ErrMailboxSignsIn) {
 						t.Fatal(err)
 					}
+					return // nothing changed (TestSuiteMailboxVerificationFollowsBindingAndPrimary)
 				case "mailbox old writer":
 					if _, err := s.db.Exec(`UPDATE users SET mailbox_address='other@suite.example' WHERE id=?`, u.ID); err != nil {
 						t.Fatal(err)
