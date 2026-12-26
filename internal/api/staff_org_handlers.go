@@ -112,7 +112,23 @@ func (h *AdminHandler) OrgLimits(w http.ResponseWriter, r *http.Request) {
 			staffPlatformError(w, err)
 			return
 		}
-		writeGroupJSON(w, org)
+		facts := &store.HeldFacts{}
+		if org.RestoreHold != "" {
+			if facts, err = h.store.Platform().HeldFacts(orgStore(r).ID()); err != nil {
+				staffPlatformError(w, err)
+				return
+			}
+		}
+		block, err := h.store.Platform().StaffBlock(orgStore(r).ID())
+		if err != nil {
+			staffPlatformError(w, err)
+			return
+		}
+		writeGroupJSON(w, struct {
+			*store.PlatformOrg
+			*store.HeldFacts
+			Block *store.StaffBlock `json:"block,omitempty"`
+		}{org, facts, block})
 		return
 	}
 	var req struct {
@@ -142,18 +158,30 @@ func staffPlatformError(w http.ResponseWriter, err error) {
 	platformError(w, status, code, extra)
 }
 
-// ResumeRestoredOrg is an explicit staff confirmation for an org suspended after a
-// restore. It uses the org's own revision as its concurrency token and never alters
-// billing_revision or lifts a billing-owned suspension or deletion schedule.
-func (h *AdminHandler) ResumeRestoredOrg(w http.ResponseWriter, r *http.Request) {
+// RestoreHolds lists the organisations a restore still holds, which staff settle one
+// by one (SettleRestore).
+func (h *AdminHandler) RestoreHolds(w http.ResponseWriter, r *http.Request) {
 	if !h.multiTenant {
 		http.NotFound(w, r)
 		return
 	}
-	var req struct {
-		OrgRevision       int64  `json:"org_revision"`
-		RestoreGeneration string `json:"restore_generation,omitempty"`
+	holds, err := h.store.Platform().RestoreHolds()
+	if err != nil {
+		staffPlatformError(w, err)
+		return
 	}
+	writeGroupJSON(w, holds)
+}
+
+// SettleRestore ends the restore's hold on the selected org as staff decided: open, or closed
+// for a reason. Billing isn't asked. The org's own revision is the concurrency token, and
+// billing_revision stays as it is.
+func (h *AdminHandler) SettleRestore(w http.ResponseWriter, r *http.Request) {
+	if !h.multiTenant {
+		http.NotFound(w, r)
+		return
+	}
+	var req store.RestoreSettlement
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	d.DisallowUnknownFields()
 	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF {
@@ -161,12 +189,50 @@ func (h *AdminHandler) ResumeRestoredOrg(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	u := GetUserFromContext(r.Context())
-	tx, err := h.store.Platform().ResumeOrgForStaff(orgStore(r).ID(), req.OrgRevision, &store.AuditEvent{ID: uuid.NewString(), ActorID: u.ID, ActorUsername: u.Username, IPAddress: h.middleware.ClientIP(r), UserAgent: r.UserAgent()}, req.RestoreGeneration)
+	org, err := h.store.Platform().SettleRestore(orgStore(r).ID(), req, &store.AuditEvent{ID: uuid.NewString(), ActorID: u.ID, ActorUsername: u.Username, IPAddress: h.middleware.ClientIP(r), UserAgent: r.UserAgent()})
 	if err != nil {
 		staffPlatformError(w, err)
 		return
 	}
-	writeGroupJSON(w, tx)
+	writeGroupJSON(w, org)
+}
+
+// BlockOrg closes the selected org for abuse, with a reason for staff's own record.
+func (h *AdminHandler) BlockOrg(w http.ResponseWriter, r *http.Request) {
+	var req store.OrgBlock
+	h.decideOrg(w, r, "staff.org_blocked", &req, func(e *store.AuditEvent) (*store.PlatformOrg, error) {
+		return h.store.Platform().BlockOrg(orgStore(r).ID(), req, e)
+	})
+}
+
+// LiftOrgBlock takes a block for abuse or by staff off the selected org.
+func (h *AdminHandler) LiftOrgBlock(w http.ResponseWriter, r *http.Request) {
+	var req store.OrgBlockLift
+	h.decideOrg(w, r, "staff.org_block_lifted", &req, func(e *store.AuditEvent) (*store.PlatformOrg, error) {
+		return h.store.Platform().LiftOrgBlock(orgStore(r).ID(), req, e)
+	})
+}
+
+func (h *AdminHandler) decideOrg(w http.ResponseWriter, r *http.Request, action string, req any, decide func(*store.AuditEvent) (*store.PlatformOrg, error)) {
+	if !h.multiTenant {
+		http.NotFound(w, r)
+		return
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	d.DisallowUnknownFields()
+	if d.Decode(req) != nil || d.Decode(new(any)) != io.EOF {
+		writeAPIError(w, 400, "invalid_request", "")
+		return
+	}
+	u := GetUserFromContext(r.Context())
+	event := h.audit.Prepare(action, u.ID, u.Username, orgStore(r).ID().String(), "org", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
+	org, err := decide(event.Row)
+	if err != nil {
+		staffPlatformError(w, err)
+		return
+	}
+	event.Committed()
+	writeGroupJSON(w, org)
 }
 
 func (h *AdminHandler) ExportOrg(w http.ResponseWriter, r *http.Request) {

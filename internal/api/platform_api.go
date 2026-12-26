@@ -212,6 +212,8 @@ func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any,
 	return h.writeBound(w, r, req, "", nil, fn)
 }
 
+// writeBound refuses an organisation that a restore holds before anything else in the
+// transaction, so that nothing in it changes until staff settle it (AdminHandler.SettleRestore).
 func (h *PlatformHandler) writeBound(w http.ResponseWriter, r *http.Request, req any, binding string, orgScoped func() bool, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
 	tok := platformTokenFrom(r)
 	org := r.PathValue("id")
@@ -245,6 +247,15 @@ func (h *PlatformHandler) writeBound(w http.ResponseWriter, r *http.Request, req
 		inner := fn
 		fn = func(tx *sql.Tx, now time.Time) (int, any, error) {
 			if err := h.store.Platform().CheckHolderToken(tx, now, org, ht.sub, h.portalClient, ht.jti); err != nil {
+				return 0, nil, err
+			}
+			return inner(tx, now)
+		}
+	}
+	if org != "" {
+		inner := fn
+		fn = func(tx *sql.Tx, now time.Time) (int, any, error) {
+			if err := h.store.Platform().RestoreHeld(tx, org); err != nil {
 				return 0, nil, err
 			}
 			return inner(tx, now)
@@ -489,10 +500,10 @@ func (h *PlatformHandler) suspendOrg(w http.ResponseWriter, r *http.Request) {
 func (h *PlatformHandler) resumeOrg(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Revision          int64  `json:"revision"`
-		RestoreGeneration string `json:"restore_generation,omitempty"`
+		RestoreGeneration string `json:"restore_generation,omitempty"` // accepted from older callers, no effect
 	}
 	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().ResumeOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.RestoreGeneration)
+		o, err := h.store.Platform().ResumeOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision)
 		return http.StatusOK, o, err
 	})
 }
@@ -523,12 +534,11 @@ func (h *PlatformHandler) expireHosted(w http.ResponseWriter, r *http.Request) {
 
 func (h *PlatformHandler) resumeHosted(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Revision          int64  `json:"revision"`
-		DeleteAfter       int64  `json:"delete_after"`
-		RestoreGeneration string `json:"restore_generation,omitempty"`
+		Revision    int64 `json:"revision"`
+		DeleteAfter int64 `json:"delete_after"`
 	}
 	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().ResumeHostedOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.DeleteAfter, req.RestoreGeneration)
+		o, err := h.store.Platform().ResumeHostedOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.DeleteAfter)
 		return http.StatusOK, o, err
 	})
 }

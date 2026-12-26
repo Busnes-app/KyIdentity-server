@@ -751,8 +751,7 @@ unchanged content.
 `export` is `true` while the organisation is not active but its members may sign in to
 export: its plan is paused for an open payment, or its deletion is scheduled and the date
 has not come. It is absent otherwise, and always for an organisation blocked for abuse,
-whether the block or the deletion came first, and for one restored from a backup until
-billing has confirmed it. Decide by `export`, never by `status`
+whether the block or the deletion came first, and for one that a restore still holds. Decide by `export`, never by `status`
 alone: only a JSON `true` opens the export. An app that doesn't know the field stays closed
 for a paused plan. An organisation in `deletion_scheduled` without `export` also has
 `enabled` `false`, so an app that goes by the status closes too. Treat that as a pause:
@@ -1097,9 +1096,26 @@ mean deleted: disable access, keep the data. `/api/suite/groups` with `since` or
 always needs the value after a restore and answers `409` without it. An install that has
 never been restored returns none. Reconcile external billing/erasure records too. See [RESTORE.md](RESTORE.md#multi-tenant-restore-reconcile-organisations-before-reopening).
 
-Platform org reads also expose `restore_generation` after a restore. Billing must
-include it in the body of every subsequent resume; a missing/old value is
-`409 restore_reconciliation_required`. Re-read and reconcile before confirming.
+#### Settling an organisation after a restore
+
+A restore holds every customer organisation that isn't deleted. `GET /platform/v1/orgs` and
+`GET /platform/v1/orgs/{id}` then carry `"restore_hold": "<restore ID>"`; without the field
+the organisation isn't held. A suspension or deletion date from the backup stays beside the
+hold. While it lasts, every changing platform call for the organisation (`PATCH`, `suspend`,
+`resume`, `resume-hosted`, `expire-hosted`, `schedule-deletion`, `terminate`, `DELETE` and the
+member calls) answers `409 restore_reconciliation_required` and changes nothing, `revision`
+included. No date from the backup deletes or ends anything meanwhile.
+
+Staff end the hold on their page, one organisation at a time ([RESTORE.md](RESTORE.md)), and
+there is no platform call for it. The caller then gets `org.resumed`, also for one that was
+active in the backup or whose suspension for payment or scheduled deletion staff took back, or `org.suspended`, with `payment`, `abuse` or `operator` as the reason
+in the organisation's record. A deletion that was already scheduled goes on without an event.
+In each case the record no longer has `restore_hold`. The caller's own `revision` in the
+record stays; the `revision` in the event is above every earlier one. A deletion date that has passed or falls in the next 7 days becomes 7
+days from then, and so do the end dates of accounts, app access and group memberships that
+passed meanwhile. After that the ordinary calls work again. An organisation that isn't held
+never answers `restore_reconciliation_required`; `restore_generation` on `resume` is still
+accepted and has no effect.
 
 The platform org read/list also exposes `used_bytes` (the sum of last reports) and
 `storage_usage`, keyed by OAuth client ID, each with `used_bytes`, `seq`,
