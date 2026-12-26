@@ -77,6 +77,15 @@ describe('useFirstSignIn', () => {
     expect(first.initial).toEqual({ username: 'mia', password: '' });
   });
 
+  it('drops the filled-in password of a sign-in left standing for ten minutes', async () => {
+    first.activated(typed);
+    await settle();
+    await vi.advanceTimersByTimeAsync(HOLD_MS - 1);
+    expect(first.initial).toEqual(typed);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.initial).toEqual({ username: 'mia', password: '' });
+  });
+
   it('forgets at any other end of the session', async () => {
     first.signedIn(account({}), typed);
     await settle();

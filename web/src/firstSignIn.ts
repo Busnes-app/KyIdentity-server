@@ -3,14 +3,14 @@ import { logout } from './api';
 import type { Credentials } from './components/SecondFactorSetup';
 import type { User } from './types';
 
-/** How long a typed password may wait in memory for the second factor to be set up. */
+/** How long a typed password may wait in memory: for the second factor, then for the sign-in. */
 export const HOLD_MS = 10 * 60 * 1000;
 
 /**
  * Carries one typed password from an activation or sign-in through setting up a second factor
  * to the sign-in with that factor, so it is typed once. The server gives nothing for it: the
  * restricted session ends, and the new one passes every check of an ordinary sign-in. Kept in
- * memory only, for ten minutes at most, and dropped the moment the session ends any other way,
+ * memory only, for ten minutes at most on each of the two pages, and dropped the moment the session ends any other way,
  * so a sign-out from elsewhere is never undone here.
  */
 export function useFirstSignIn() {
@@ -27,6 +27,12 @@ export function useFirstSignIn() {
     const timer = setTimeout(() => setHeld(null), HOLD_MS);
     return () => clearTimeout(timer);
   }, [held]);
+
+  useEffect(() => {
+    if (!initial?.password) return;
+    const timer = setTimeout(() => setInitial({ username: initial.username, password: '' }), HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [initial]);
 
   const forget = () => {
     ended.current = true;

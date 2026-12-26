@@ -139,7 +139,8 @@ second factor, it shows one page, *Add a second factor*, with only the permitted
 then ends that restricted session and signs in again with the password and the new factor.
 The restricted session itself never gains access: the apps open only through that second,
 complete sign-in. While a grace period runs, the step can be put off with *Not now*. The
-browser keeps the typed password in memory only, for at most ten minutes, and drops it on
+browser keeps the typed password in memory only, for at most ten minutes while the factor is
+set up and ten more on the sign-in page that follows, and drops it on
 any sign-out it did not make itself; after that the page asks for it again. A link opened
 beside a live session signs nobody in and ends on *Your account is ready*. The same page
 serves every later sign-in that a policy restricts.

@@ -10,6 +10,7 @@ import { hostedPasskeyLogin } from '../hostedPasskey';
 import { usePoW } from '../pow';
 import { opaqueLogin, parseKSF, parseLegacySalt } from '../opaque';
 import { parseRegistration } from './AccountLinkView';
+import { HOLD_MS } from '../firstSignIn';
 import type { Credentials } from './SecondFactorSetup';
 
 // 64 zero bytes: a KE3 that never verifies, sent when the envelope did not open.
@@ -204,7 +205,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
   useEffect(() => {
     if (!initial?.password) return;
     const timer = setTimeout(() => void signIn(), 0);
-    return () => clearTimeout(timer);
+    // Left standing at the second factor, the page forgets it; one typed since then stays.
+    const drop = setTimeout(() => setPassword(now => now === initial.password ? '' : now), HOLD_MS);
+    return () => { clearTimeout(timer); clearTimeout(drop); };
   }, []);
 
   const handleLegacyCodeSubmit = async (e: React.FormEvent) => {

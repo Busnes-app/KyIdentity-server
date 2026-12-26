@@ -24,6 +24,7 @@ vi.mock('../opaque', async () => ({
 }));
 
 import { AccountLinkView } from './AccountLinkView';
+import { HOLD_MS } from '../firstSignIn';
 import { LoginView } from './LoginView';
 
 type Element = ReactElement<Record<string, unknown>>;
@@ -91,6 +92,23 @@ describe('the sign-in right after an activation', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(typedInto).toHaveLength(1);
     expect(onLoginSuccess).not.toHaveBeenCalled();
+  });
+
+  it('forgets the filled-in password when left standing, but never one typed since', async () => {
+    finish = () => { throw new ApiError(401, { error: 'invalid_credentials' }); };
+    const value = () => find(tree, el => el.props.id === 'password')!.props.value;
+    show(() => LoginView({ onLoginSuccess: vi.fn(), initial: typed }));
+    await vi.advanceTimersByTimeAsync(HOLD_MS - 1);
+    expect(value()).toBe(typed.password);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(value()).toBe('');
+
+    hooks.reset();
+    show(() => LoginView({ onLoginSuccess: vi.fn(), initial: typed }));
+    await settle();
+    (find(tree, el => el.props.id === 'password')!.props.onChange as (e: unknown) => void)({ target: { value: 'another' } });
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    expect(value()).toBe('another');
   });
 
   it('only fills in the name when no password is held', async () => {
