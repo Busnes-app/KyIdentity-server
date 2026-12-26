@@ -36,7 +36,7 @@ const ids = { issuer: 'https://id.example.test', org_id: '00000000-0000-4000-800
 
 type Wrapper = { id: string; kind: string; sealed: string; device_hash?: string; credential_id?: string };
 type Server = {
-  version: string; wrappers: Wrapper[]; app: { key_version: number; sealed: string } | null; native: boolean;
+  client: string; version: string; wrappers: Wrapper[]; app: { key_version: number; sealed: string } | null; native: boolean;
   grants: Map<string, string>; calls: string[]; completed: { delivered: boolean }[]; fail: Record<string, number>;
 };
 let server: Server;
@@ -72,6 +72,7 @@ async function answer(path: string, init?: RequestInit): Promise<Response> {
   if (method === 'GET' && wrapper) return json(wrapper);
   if (op === `POST ${base}`) {
     if (!spend()) return json({ error: 'step_up_required' }, 403);
+    if (server.version) return json({ error: 'keyring_conflict' }, 409);
     server.version = body.keyring_version;
     server.wrappers = [body.device, body.recovery];
     return json(null, 204);
@@ -89,7 +90,7 @@ async function answer(path: string, init?: RequestInit): Promise<Response> {
   const handoff = `${base}/handoff/ix-${interaction}`;
   if (op === `GET ${handoff}`) {
     return json({
-      ...ids, keyring_version: server.version, client_id: 'kyvault', app_name: 'Vault', redirect_uri: 'https://vault.example.test/cb',
+      ...ids, keyring_version: server.version, client_id: server.client, app_name: 'Vault', redirect_uri: 'https://vault.example.test/cb',
       state: 'st-1', keyring_pk: pk, nonce: 'n-1', wrappers: server.wrappers, app_key: server.app, native_callback: server.native, expires_in_ms: 600_000,
     });
   }
@@ -126,14 +127,14 @@ const field = (id: string) => find(tree, el => el.props.id === id)!;
 const text = (node: ReactNode): string => Array.isArray(node) ? node.map(text).join('') : isValidElement<{ children?: ReactNode }>(node) ? text(node.props.children) : typeof node === 'string' ? node : '';
 
 let Page = KeyringHandoff;
-async function open() {
+async function open(as = user) {
   hooks.reset();
   interaction += 1;
   vi.stubGlobal('window', {
     location: { search: `?interaction=ix-${interaction}`, replace: (url: string) => { replaced.push(url); } },
     setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {}, print: () => {},
   });
-  const render = () => { hooks.beginRender(); tree = Page({ user }); hooks.commitEffects(); };
+  const render = () => { hooks.beginRender(); tree = Page({ user: as }); hooks.commitEffects(); };
   hooks.setRerender(render);
   render();
   await settle();
@@ -177,7 +178,7 @@ async function otherBrowsersKeyring(withApp = true) {
 }
 
 async function setUp() {
-  await press('Set up suite keyring');
+  await press('Set up encryption');
   const kit = text(find(tree, el => el.type === 'code')!.props.children as ReactNode);
   await type('handoff-kit-confirm', kit);
   await submit('handoff-kit-confirm');
@@ -186,7 +187,7 @@ async function setUp() {
 describe('KeyringHandoff on hosted', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    server = { version: '', wrappers: [], app: null, native: false, grants: new Map(), calls: [], completed: [], fail: {} };
+    server = { client: 'kyvault', version: '', wrappers: [], app: null, native: false, grants: new Map(), calls: [], completed: [], fail: {} };
     replaced = [];
     const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
     pk = encodeKeyringBytes(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
@@ -405,6 +406,16 @@ describe('KeyringHandoff on hosted', () => {
     expect(server.completed).toEqual([{ delivered: true }]);
   });
 
+  it('self-hosted: every app keeps the way on without a key, with what is missing', async () => {
+    vi.resetModules();
+    vi.doMock('../brand', async () => ({ ...await vi.importActual<typeof import('../brand')>('../brand'), profile: 'ky' }));
+    Page = (await import('./KeyringHandoff')).KeyringHandoff;
+    server.client = 'kymessage';
+    await open();
+    expect(shown()).toContain('Continue without encryption key');
+    expect(shown()).toContain('may stay locked');
+  });
+
   it('going on without a key sends no proof', async () => {
     const { root, context } = await otherBrowsersKeyring(false);
     const { wrapper } = await createKeyringDevice(context, root);
@@ -416,5 +427,78 @@ describe('KeyringHandoff on hosted', () => {
     expect(asked()).toEqual([]);
     const sent = vi.mocked(fetch).mock.calls.find(([path]) => String(path).endsWith('/complete'))![1];
     expect(new Headers(sent?.headers).has('X-Ky-Keyring-Device')).toBe(false);
+  });
+
+  it('says what the kit does and that only this one counts, while no keyring exists', async () => {
+    await open();
+    expect(shown()).toContain('opens all your encrypted apps');
+    expect(shown()).not.toMatch(/keyring/i);
+    expect(shown()).not.toContain('Only this kit counts');
+    await press('Set up encryption');
+    expect(shown()).toContain('Only this kit counts');
+    expect(shown()).toContain('Cancel sign-in');
+    expect(shown()).not.toMatch(/keyring/i);
+    const { kit } = await otherBrowsersKeyring();
+    await open();
+    expect(shown()).toContain('Unlock with Emergency Kit');
+    expect(shown()).not.toContain('Only this kit counts');
+    expect(kit).toMatch(/^KYR1-/);
+  });
+
+  it('a keyring made meanwhile takes the kit page away and asks for the kit that counts', async () => {
+    await open();
+    await press('Set up encryption');
+    const useless = text(find(tree, el => el.type === 'code')!.props.children as ReactNode);
+    const { kit } = await otherBrowsersKeyring();
+    await type('handoff-kit-confirm', useless);
+    await submit('handoff-kit-confirm');
+    expect(shown()).toContain('Encryption is already set up for this account');
+    expect(shown()).not.toContain('Only this kit counts');
+    expect(server.completed).toEqual([]);
+    await type('handoff-recovery', kit);
+    await submit('handoff-recovery');
+    expect(server.completed).toEqual([{ delivered: true }]);
+  });
+
+  const way = 'Continue without encryption key';
+  it.each(['kypost', 'kynotes', 'kydrive', 'kymessage', 'kycalendar'])('%s opens nothing without its key, so a member is not offered it', async client => {
+    server.client = client;
+    await open();
+    expect(shown()).not.toContain(way);
+    expect(shown()).toContain('Cancel sign-in');
+    await press('Set up encryption');
+    expect(shown()).not.toContain(way);
+    await otherBrowsersKeyring();
+    await open();
+    expect(shown()).toContain('Unlock with Emergency Kit');
+    expect(shown()).not.toContain(way);
+    expect(shown()).toContain('Cancel sign-in');
+  });
+
+  it('keeps it, with what is missing, for Vault, a Calendar administrator and unknown apps', async () => {
+    await open();
+    expect(shown()).toContain(way);
+    expect(shown()).toContain('unless your vault has its own master password');
+    server.client = 'kycalendar';
+    await open({ ...user, role: 'admin' });
+    expect(shown()).toContain(way);
+    expect(shown()).toContain('need your signature');
+    server.client = 'other-app';
+    await open();
+    expect(shown()).toContain(way);
+    expect(shown()).toContain('may stay locked');
+  });
+
+  it('a revoked key and an export session keep it as before', async () => {
+    server.client = 'kypost';
+    const { root, context } = await otherBrowsersKeyring(false);
+    await open({ ...user, enrollment: { required: true, allowedMethods: [], deadline: 0, enrolled: true, restricted: false, exportOnly: true } });
+    expect(shown()).toContain(way);
+    const { wrapper } = await createKeyringDevice(context, root);
+    server.wrappers.push(wrapper);
+    server.app = { key_version: 3, sealed: '' };
+    await open();
+    expect(shown()).toContain('its encryption key was revoked');
+    expect(shown()).toContain(way);
   });
 });

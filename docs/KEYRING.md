@@ -274,8 +274,21 @@ to the app or plaintext keys to the server.
    `/keyring-handoff` unwraps the SRK and target app subkey automatically with
    no extra click. Otherwise it offers inline unlock (passkey PRF, KYT3
    approval from another browser, or `KYR1` Emergency Kit), first-time keyring
-   setup, first-time app key provisioning, or continuing without an encryption
-   key.
+   setup, first-time app key provisioning, or, where that is of use, continuing
+   without an encryption key.
+
+   `web/src/withoutKey.ts` decides that per app and names what is missing. On
+   hosted, Mail, Notes, Drive, Chat and (for members) Calendar open nothing
+   without their key, so the page offers only **Cancel sign-in** beside the ways
+   to unlock. Vault keeps the way on, because an account may have a Vault master
+   password, and so does a dedicated Calendar administrator, who can manage
+   Calendar but not sign. Self-hosted installs and other apps always keep it. A
+   revoked app key and an export-only session keep it too, unchanged. When an app
+   learns to open without its key, or stops doing so, change that file with it.
+
+   Each first-time setup makes a new Emergency Kit, so the page says that only the
+   one it shows counts. A setup refused with `409` because a keyring exists
+   meanwhile discards that kit and loads the page again to unlock.
 
    On hosted, KyIdentity tells the app that the key was delivered only on one of
    two proofs. A browser that the account trusts sends its device capability: a
