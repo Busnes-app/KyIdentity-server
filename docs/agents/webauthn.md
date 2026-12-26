@@ -72,8 +72,8 @@ keep the atomic claim and separate email/SMS loops (`TestPostgresRecoveryDeliver
 `TestRecoveryClaimsAcrossReplicas`, `TestRecoverySMSDoesNotWaitForMail`). A reset ticket is the only `recovery_ticket` authority; it comes
 from a verified contact's link or code, or a fresh UV passkey assertion, never from KyAuth.
 `recoveryStart` spends the per-name brake it shares with `Forgot` (`forgotTargetOpen`,
-`TestRecoveryStartHasTheBrakePerName`), answers before any lookup and works in
-`OnboardingHandler.background`, which `Server.WaitResets` lets finish at a stop. An address
+`TestRecoveryStartHasTheBrakePerName`), answers before any lookup and works in the outbox
+(`internal/api/outbox.go`), for which `Server.WaitResets` waits at a stop. An address
 without a recovery contact goes to `startMemberReset`, which needs the contact to be that account's
 own verified email; `Store.StartMemberReset` commits link, `recovery_sends` caps, outbox mail and
 audit together (`TestRecoveryStartMailsAnInvitedMember`). An unknown address for a passkey writes a
