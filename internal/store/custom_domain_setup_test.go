@@ -257,6 +257,24 @@ func TestStaffDomainReviews(t *testing.T) {
 	if r, _ := f.work(); len(r) != 0 {
 		t.Fatalf("a running release is a case: %+v", r)
 	}
+	// That claim is still pending and older, and must not use up the list's limit.
+	e, eh := f.org("review-e")
+	held := f.mustAdd(e, eh, "later-case.com")
+	f.publish(held)
+	f.verify(e, eh, held)
+	g, gh := f.org("review-g")
+	later := f.mustAdd(g, gh, "later-case.com")
+	f.publish(later)
+	f.verify(g, gh, later)
+	f.backdate(d, last.ID, "created_at", time.Hour)
+	tx, err := f.s.nameReadTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if r, err := openReviewsTx(tx, time.Now().Unix(), 1); err != nil || len(r) != 1 || r[0].ID != later.ID {
+		t.Fatalf("a settled claim hides a later case: %+v %v", r, err)
+	}
 }
 
 func TestStaffDomainOverrideList(t *testing.T) {
@@ -283,8 +301,13 @@ func TestStaffDomainOverrideList(t *testing.T) {
 	}
 	// One in use stays revocable after its week; one never used is gone.
 	expire("paypal-billing.com")
-	if _, o := f.work(); len(o) != 1 || !o[0].InUse {
+	_, o := f.work()
+	if len(o) != 1 || !o[0].InUse {
 		t.Fatalf("in use: %+v", o)
+	}
+	// Staff who saw it unused do not stop the domain it has admitted since.
+	if err := p.RevokeDomainOverride(ctx, f.staff, o[0].ID, false, actor); !errors.Is(err, ErrDomainChanged) || f.state(org, d.ID) != DomainVerified {
+		t.Fatalf("withdrawn from a stale state: %v, domain %s", err, f.state(org, d.ID))
 	}
 	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: org, Domain: "g00gle-shop.com", Case: "case-3"}, actor); err != nil {
 		t.Fatal(err)

@@ -182,38 +182,9 @@ func (p *PlatformStore) StaffDomainWork(ctx context.Context, staff OrgID, actor 
 		return nil, nil, err
 	}
 	now := time.Now().Unix()
-	claims, err := staffDomainsTx(tx, `d.state='pending' AND d.expires_at>? AND EXISTS(SELECT 1 FROM audit_events a
- WHERE a.org_id=d.org_id AND a.target_id=d.id AND a.action='custom_domain.review_needed') ORDER BY d.created_at,d.id LIMIT ?`, now, maxReviews)
+	reviews, err := openReviewsTx(tx, now, maxReviews)
 	if err != nil {
 		return nil, nil, err
-	}
-	reviews := []DomainReview{}
-	for _, c := range claims {
-		r := DomainReview{StaffDomain: c}
-		var details string
-		var seen time.Time
-		if err := tx.QueryRow(`SELECT details_json,created_at FROM audit_events WHERE org_id=? AND target_id=? AND action='custom_domain.review_needed'
- ORDER BY created_at DESC,id DESC LIMIT 1`, c.Org, c.ID).Scan(&details, &seen); err != nil {
-			return nil, nil, err
-		}
-		var d struct {
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal([]byte(details), &d); err != nil {
-			return nil, nil, err
-		}
-		r.Reason, r.SeenAt = d.Reason, seen.Unix()
-		if err := tx.QueryRow(`SELECT expires_at FROM org_domains WHERE org_id=? AND id=?`, c.Org, c.ID).Scan(&r.ExpiresAt); err != nil {
-			return nil, nil, err
-		}
-		if r.Holders, err = reviewHoldersTx(tx, c, r.Reason); err != nil {
-			return nil, nil, err
-		}
-		// The holder has gone since: the next check binds the challenge, so staff have
-		// nothing to decide.
-		if len(r.Holders) > 0 {
-			reviews = append(reviews, r)
-		}
 	}
 	rows, err := tx.Query(`SELECT v.id,v.org_id,o.name,v.domain,v.expires_at,v.binding_id IS NOT NULL FROM org_domain_overrides v JOIN orgs o ON o.id=v.org_id
  WHERE v.binding_id IS NOT NULL OR v.expires_at>? ORDER BY v.domain,v.id LIMIT 500`, now)
@@ -230,6 +201,62 @@ func (p *PlatformStore) StaffDomainWork(ctx context.Context, staff OrgID, actor 
 		overrides = append(overrides, v)
 	}
 	return reviews, overrides, rows.Err()
+}
+
+// openReviewsTx lists up to limit cases that still have a holder. It reads on past claims
+// whose holder has gone, so those never hide a later case.
+func openReviewsTx(tx *sql.Tx, now int64, limit int) ([]DomainReview, error) {
+	reviews := []DomainReview{}
+	var after StaffDomain
+	for {
+		claims, err := staffDomainsTx(tx, `d.state='pending' AND d.expires_at>? AND (d.created_at>? OR (d.created_at=? AND d.id>?)) AND EXISTS(SELECT 1 FROM audit_events a
+ WHERE a.org_id=d.org_id AND a.target_id=d.id AND a.action='custom_domain.review_needed') ORDER BY d.created_at,d.id LIMIT ?`,
+			now, after.CreatedAt, after.CreatedAt, after.ID, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range claims {
+			r, err := reviewTx(tx, c)
+			if err != nil {
+				return nil, err
+			}
+			// The holder has gone since: the next check binds the challenge, so staff have
+			// nothing to decide.
+			if len(r.Holders) == 0 {
+				continue
+			}
+			if reviews = append(reviews, r); len(reviews) == limit {
+				return reviews, nil
+			}
+		}
+		if len(claims) < limit {
+			return reviews, nil
+		}
+		after = claims[len(claims)-1]
+	}
+}
+
+func reviewTx(tx *sql.Tx, c StaffDomain) (DomainReview, error) {
+	r := DomainReview{StaffDomain: c}
+	var details string
+	var seen time.Time
+	if err := tx.QueryRow(`SELECT details_json,created_at FROM audit_events WHERE org_id=? AND target_id=? AND action='custom_domain.review_needed'
+ ORDER BY created_at DESC,id DESC LIMIT 1`, c.Org, c.ID).Scan(&details, &seen); err != nil {
+		return r, err
+	}
+	var d struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(details), &d); err != nil {
+		return r, err
+	}
+	r.Reason, r.SeenAt = d.Reason, seen.Unix()
+	if err := tx.QueryRow(`SELECT expires_at FROM org_domains WHERE org_id=? AND id=?`, c.Org, c.ID).Scan(&r.ExpiresAt); err != nil {
+		return r, err
+	}
+	var err error
+	r.Holders, err = reviewHoldersTx(tx, c, r.Reason)
+	return r, err
 }
 
 // reviewHoldersTx finds who stands in the way of a claim, by the same rules as bindTx.

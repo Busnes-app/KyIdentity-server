@@ -124,7 +124,7 @@ export const AdminDomains: React.FC = () => {
   const change = async (reason: string, method: string, path: string, body: unknown, done: string, fail: (text: string) => void) => {
     setBusy(true); setNotice(null); fail('');
     try {
-      const stepUpToken = await requestGrant(reason, `${method} ${path}`);
+      const stepUpToken = await requestGrant(reason, `${method} ${path.split('?')[0]}`);
       const options = { method, stepUpToken, ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
       if (path === `${PATH}/settings`) await apiJson(path, parseEnabled, options);
       else if (path === `${PATH}/overrides`) await apiJson(path, v => { if (!isRecord(v) || typeof v.id !== 'string') throw new Error('Unexpected answer'); return v.id; }, options);
@@ -164,7 +164,7 @@ export const AdminDomains: React.FC = () => {
           {query && <button type="button" className="secondary-btn" onClick={() => { setSearch(''); setQuery(''); }}>Show all</button>}
         </form>
         {data && <StaffDomainsView data={data} query={query} onEnd={d => { setDialogError(null); setEnding(d); }} onSwitch={() => { setDialogError(null); setSwitching(true); }}
-          onRevoke={o => void change(`Withdraw the exception for ${o.domain}.`, 'DELETE', `${PATH}/overrides/${o.id}`, undefined, `Exception for ${o.domain} withdrawn.`, t => setError(t || null))}>
+          onRevoke={o => void change(`Withdraw the exception for ${o.domain}.${o.inUse ? ' The domain stops sending mail.' : ''}`, 'DELETE', `${PATH}/overrides/${o.id}?in_use=${o.inUse}`, undefined, `Exception for ${o.domain} withdrawn.`, t => setError(t || null))}>
           <form className="domain-exception" aria-labelledby="override-title" onSubmit={e => void grant(e)}>
             <h3 id="override-title">Add an exception</h3>
             <div className="form-group"><label className="form-label" htmlFor="override-domain">Exact domain</label>

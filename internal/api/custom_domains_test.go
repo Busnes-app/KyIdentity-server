@@ -197,6 +197,12 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("add with override: %d %v", code, d2)
 	}
+	withdraw := overrides + "/" + work.Overrides[0]["id"].(string)
+	for query, want := range map[string]int{"": http.StatusBadRequest, "?in_use=false": http.StatusConflict} {
+		if rr := staffCall(t, srv, "DELETE", withdraw+query, staffSession, "", ""); rr.Code != want {
+			t.Fatalf("withdraw %q: %d %s", query, rr.Code, rr.Body)
+		}
+	}
 	end := "/api/admin/custom-domains/" + d2["id"].(string) + "/end"
 	if rr := staffCall(t, srv, "POST", end, staffSession, "", `{"state":"verified","case_reference":"case-8"}`); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "domain_changed") {
 		t.Fatalf("staff end from a stale state: %d %s", rr.Code, rr.Body)

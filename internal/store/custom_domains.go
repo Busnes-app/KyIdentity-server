@@ -1170,8 +1170,9 @@ func (p *PlatformStore) GrantDomainOverride(ctx context.Context, staff OrgID, in
 }
 
 // RevokeDomainOverride withdraws a grant. A verified binding it admitted lapses at once
-// (sending stops); every later proof needs a current override and keeps it lapsed.
-func (p *PlatformStore) RevokeDomainOverride(ctx context.Context, staff OrgID, id string, actor *AuditEvent) error {
+// (sending stops); every later proof needs a current override and keeps it lapsed. inUse is
+// what staff saw: a grant spent meanwhile is not withdrawn as an unused one.
+func (p *PlatformStore) RevokeDomainOverride(ctx context.Context, staff OrgID, id string, inUse bool, actor *AuditEvent) error {
 	tx, err := p.s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1191,6 +1192,9 @@ func (p *PlatformStore) RevokeDomainOverride(ctx context.Context, staff OrgID, i
 	var binding sql.NullString
 	if err := tx.QueryRow(`SELECT binding_id FROM org_domain_overrides WHERE org_id=? AND id=?`, org, id).Scan(&binding); err != nil {
 		return err
+	}
+	if binding.Valid != inUse {
+		return ErrDomainChanged
 	}
 	if _, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND id=?`, org, id); err != nil {
 		return err

@@ -67,7 +67,7 @@ func writeDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrDomainUnavailable):
 		writeAPIError(w, http.StatusConflict, "domain_unavailable", domainUnavailableText)
 	case errors.Is(err, store.ErrDomainChanged):
-		writeAPIError(w, http.StatusConflict, "domain_changed", "This domain has changed since the page was loaded. Nothing was ended.")
+		writeAPIError(w, http.StatusConflict, "domain_changed", "This domain has changed since the page was loaded. Nothing was changed.")
 	case errors.Is(err, store.ErrRotationUnavailable):
 		writeAPIError(w, http.StatusConflict, "rotation_unavailable", "A new signing key can be requested once this domain is verified and its DKIM records are ready.")
 	case errors.Is(err, store.ErrRotationOpen):
@@ -273,14 +273,20 @@ func (h *CustomDomainHandler) StaffSwitch(w http.ResponseWriter, r *http.Request
 }
 
 // StaffOverride is POST /api/admin/custom-domains/overrides and DELETE
-// /api/admin/custom-domains/overrides/{id}, behind step-up.
+// /api/admin/custom-domains/overrides/{id}?in_use=true|false, behind step-up. in_use is what
+// the caller saw; an override that differs by now is refused.
 func (h *CustomDomainHandler) StaffOverride(w http.ResponseWriter, r *http.Request) {
 	u, actor := h.staff(w, r)
 	if u == nil {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if err := h.store.Platform().RevokeDomainOverride(r.Context(), u.Org(), r.PathValue("id"), actor); err != nil {
+		inUse := r.URL.Query().Get("in_use")
+		if inUse != "true" && inUse != "false" {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "in_use must be true or false, as shown in the staff list")
+			return
+		}
+		if err := h.store.Platform().RevokeDomainOverride(r.Context(), u.Org(), r.PathValue("id"), inUse == "true", actor); err != nil {
 			writeDomainError(w, err)
 			return
 		}
