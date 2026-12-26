@@ -104,6 +104,7 @@ describe('the sign-in right after an activation', () => {
     expect(value()).toBe('');
 
     hooks.reset();
+    hooks.setRerender(render);
     show(() => LoginView({ onLoginSuccess: vi.fn(), initial: typed }));
     await settle();
     (find(tree, el => el.props.id === 'password')!.props.onChange as (e: unknown) => void)({ target: { value: 'another' } });
