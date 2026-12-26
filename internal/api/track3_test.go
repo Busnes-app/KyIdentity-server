@@ -123,6 +123,29 @@ func TestRestoreGenerationRejectsIncrementalCache(t *testing.T) {
 	if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
 		t.Fatal(err)
 	}
+	// Before the restore is applied, an app that has read further than the directory goes is
+	// the only sign of it.
+	rewound := func() (n int) {
+		t.Helper()
+		alerts, _, err := db.DefaultOrg().ListAlerts("all", 100, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range alerts {
+			if a.Rule == "database_rewound" && a.Key == "kycalendar" && a.Status == "open" && a.Count == 1 {
+				n++
+			}
+		}
+		return n
+	}
+	for _, since := range []string{"0", "1", "999999", "999999"} {
+		if rr := suiteGet(t, srv, "/api/suite/orgs?since="+since, "kycalendar", "cal-secret"); rr.Code != 200 {
+			t.Fatal(rr.Code, rr.Body.String())
+		}
+		if want := map[string]int{"999999": 1}[since]; rewound() != want {
+			t.Fatalf("since %s: %d alerts, want %d", since, rewound(), want)
+		}
+	}
 	if _, err := db.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
 		t.Fatal(err)
 	}

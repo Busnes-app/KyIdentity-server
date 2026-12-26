@@ -378,6 +378,11 @@ func (h *SuiteHandler) Orgs(w http.ResponseWriter, r *http.Request, caller *stor
 		suiteUnavailable(w, err)
 		return
 	}
+	if len(orgs) == 0 && after > 0 {
+		if err := h.store.Platform().NoticeReadAhead(time.Now().UTC(), caller, after); err != nil {
+			log.Printf("[RESTORE] checking the position of %s failed: %v", caller.ID, err)
+		}
+	}
 	body, ok := h.restoreChecked(w, r, (after > 0 || afterID != "") && r.URL.Query().Has("restore_generation"))
 	if !ok {
 		return

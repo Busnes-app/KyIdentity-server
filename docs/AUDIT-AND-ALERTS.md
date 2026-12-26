@@ -70,7 +70,10 @@ mail, it resolves itself without mail once the count falls below the setting, an
 opening mail follows the same one-per-four-hours bound as login failures; both numbers
 are in the alert settings, 5 to 10,000 accounts within 1 minute to 1 day), push fatigue (three denied or unanswered sign-in pushes for one
 account within an hour),
-failed or refused scheduled access removal, an erasure order for KyPost that KyIdentity did not sign
+failed or refused scheduled access removal, a database that looks restored while servers run on it
+(`database_rewound`, a platform alert to every staff administrator, or to the configured recipients
+on a single-tenant install; it closes with `fence-restored-database`, [RESTORE.md](RESTORE.md)),
+an erasure order for KyPost that KyIdentity did not sign
 (`purge_refused`, one per organisation, and one for all requests that are malformed or name an unknown organisation, issuer or app; mailed to every staff administrator, at most once in four hours;
 [reasons](SUITE-DIRECTORY.md#post-apisuitepurge-orders)), and outages (a connector whose deliveries are failing,
 given up, a removal still retrying after five attempts or blocked past recovery, a client that has refused a back-channel logout for 15 minutes). Every audit insert

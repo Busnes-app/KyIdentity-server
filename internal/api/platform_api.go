@@ -523,11 +523,12 @@ func (h *PlatformHandler) expireHosted(w http.ResponseWriter, r *http.Request) {
 
 func (h *PlatformHandler) resumeHosted(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Revision    int64 `json:"revision"`
-		DeleteAfter int64 `json:"delete_after"`
+		Revision          int64  `json:"revision"`
+		DeleteAfter       int64  `json:"delete_after"`
+		RestoreGeneration string `json:"restore_generation,omitempty"`
 	}
 	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().ResumeHostedOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.DeleteAfter)
+		o, err := h.store.Platform().ResumeHostedOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.DeleteAfter, req.RestoreGeneration)
 		return http.StatusOK, o, err
 	})
 }
