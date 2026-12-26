@@ -186,7 +186,7 @@ func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
 	// The fence fails after the migration: its audit row can't be written.
 	exec(`INSERT INTO audit_events(id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES('a1','','','system.restored','','','','','success','{}',?)`, now)
 	exec(`CREATE UNIQUE INDEX one_restore ON audit_events(action) WHERE action='system.restored'`)
-	confirm := []string{"--confirm", "localhost", "--reason", "restore, ticket 1"}
+	confirm := []string{"--confirm", "localhost", "--reason", "restore ticket 1"}
 	if _, err := fence(t, confirm...); !refusedWith(err, "run the command again") {
 		t.Fatal("failed fence:", err)
 	}
