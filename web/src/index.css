@@ -2051,3 +2051,23 @@ details.settings-section > :not(summary) { margin: 0 1.25rem 1rem; }
 @media (forced-colors: active) {
   .ky-code-notice { border-color: CanvasText; }
 }
+
+/* Email domains: one record per card, with the value to copy. */
+.domain-body { padding: 0 1.25rem 1.25rem; }
+.domain-records { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.domain-record { border-top: 1px solid var(--line); padding-top: 16px; min-width: 0; }
+.domain-record-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.domain-record-head h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.domain-record .connection-details { max-height: none; overflow: visible; }
+.domain-record dd ul { margin: 0; padding: 0; list-style: none; }
+.domain-reasons { margin: 0 0 12px; padding-left: 1.25rem; }
+.copy-value { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.copy-value code { overflow-wrap: anywhere; min-width: 0; }
+.domain-body > .section-desc { margin: 0 0 16px; }
+.domain-body .app-records-table td { justify-items: start; }
+.domain .section-title-wrap { gap: 8px; }
+.domain-exception { display: grid; gap: 16px; max-width: 32rem; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.domain-exception h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.domain-exception .form-group { margin: 0; }
+.domain-exception .primary-btn { justify-self: start; }
+@media (min-width: 701px) { .domain-record .connection-details { align-items: center; } }

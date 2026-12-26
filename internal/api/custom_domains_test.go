@@ -21,12 +21,33 @@ func TestCustomDomainsSingleTenantHasNoRoutes(t *testing.T) {
 	defer cleanup()
 	u := newOrgUser(t, db, db.DefaultOrg().ID(), "user")
 	cookie := newSession(t, db, u, time.Now().UTC().Add(time.Hour))
+	if rr := staffRequest(t, srv, "POST", "/api/user/org-domains/x/check-records", cookie, "", "", false); rr.Code != http.StatusNotFound {
+		t.Fatalf("single-tenant records check: %d %s", rr.Code, rr.Body)
+	}
+	if rr := adminRequestNoStepUp(t, srv, "GET", "/api/auth/me", cookie, ""); strings.Contains(rr.Body.String(), "customDomains") {
+		t.Fatalf("single-tenant me names the domains flag: %s", rr.Body)
+	}
 	if rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/org-domains", cookie, ""); rr.Code != http.StatusNotFound {
 		t.Fatalf("single-tenant list: %d %s", rr.Code, rr.Body)
 	}
 	if rr := staffRequest(t, srv, "POST", "/api/user/org-domains", cookie, "", `{"domain":"acme.com"}`, true); rr.Code != http.StatusNotFound {
 		t.Fatalf("single-tenant add: %d %s", rr.Code, rr.Body)
 	}
+}
+
+// recordsDNS answers TXT from the test's map and nothing else.
+type recordsDNS struct{ txt store.TXTLookup }
+
+func (d recordsDNS) TXT(ctx context.Context, name string) ([]string, dnscheck.Result) {
+	return d.txt(ctx, name)
+}
+
+func (recordsDNS) MX(context.Context, string) ([]dnscheck.MX, dnscheck.Result) {
+	return nil, dnscheck.Absent
+}
+
+func (recordsDNS) CNAME(context.Context, string) (string, dnscheck.Result) {
+	return "", dnscheck.Absent
 }
 
 func TestCustomDomainsOverHTTP(t *testing.T) {
@@ -121,6 +142,31 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 		t.Fatalf("member verify: %d %s", rr.Code, rr.Body)
 	}
 
+	// The records check is the holder's, needs no step-up and has its own 10 s pause.
+	srv.domains.dns = recordsDNS{srv.domains.lookup}
+	checkRecords := "/api/user/org-domains/" + id + "/check-records"
+	for _, c := range []string{mc, other} {
+		if rr := staffRequest(t, srv, "POST", checkRecords, c, "", "", false); rr.Code != http.StatusNotFound {
+			t.Fatalf("records check by somebody else: %d %s", rr.Code, rr.Body)
+		}
+		srv.middleware.rateLimitersMutex.Lock()
+		clear(srv.middleware.rateLimiters)
+		srv.middleware.rateLimitersMutex.Unlock()
+	}
+	rr = staffRequest(t, srv, "POST", checkRecords, hc, "", "", false)
+	if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), `{"kind":"ownership","status":"ok"}`) || !strings.Contains(rr.Body.String(), `"checked_at":`) {
+		t.Fatalf("records check: %d %s", rr.Code, rr.Body)
+	}
+	if rr := staffRequest(t, srv, "POST", checkRecords, hc, "", "", false); rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("second records check within 10 s: %d", rr.Code)
+	}
+	for cookie, want := range map[string]bool{hc: true, mc: false} {
+		rr := staffRequest(t, srv, "GET", "/api/auth/me", cookie, "", "", false)
+		if rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), `"customDomains":true`) != want {
+			t.Fatalf("me: %d %s", rr.Code, rr.Body)
+		}
+	}
+
 	// Staff see bindings; a customer does not.
 	if rr := staffRequest(t, srv, "GET", "/api/admin/custom-domains", hc, "", "", false); rr.Code != http.StatusForbidden {
 		t.Fatalf("customer staff list: %d", rr.Code)
@@ -136,6 +182,14 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 	}
 	if rr := staffCall(t, srv, "POST", overrides, staffSession, "", grant); rr.Code != http.StatusOK {
 		t.Fatalf("override: %d %s", rr.Code, rr.Body)
+	}
+	rr = staffCall(t, srv, "GET", "/api/admin/custom-domains?domain=nothing-here.com", staffSession, "", "")
+	var work struct {
+		Domains, Reviews, Overrides []map[string]any
+		Enabled                     bool
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &work); err != nil || rr.Header().Get("Cache-Control") != "no-store" || len(work.Domains) != 0 || work.Reviews == nil || len(work.Overrides) != 1 || work.Overrides[0]["org_id"] != org.String() || !work.Enabled {
+		t.Fatalf("staff work: %v %s", err, rr.Body)
 	}
 	code, d2 := add(hc, "paypal-billing.com", true)
 	if code != http.StatusCreated {

@@ -260,7 +260,8 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
   `POST /api/user/org-domains/{id}/rotate-key` (step-up; asks KyPost for a new DKIM key,
   see [Key rotation requests](#key-rotation-requests); `409 rotation_unavailable` unless the domain is
   `verified` and has a DKIM label, `409 rotation_open` while a request waits, five requests
-  and then one an hour per person). Anyone else, and every call while the
+  and then one an hour per person);
+  `POST /api/user/org-domains/{id}/check-records` (see [the pages](#custom-domain-pages)). Anyone else, and every call while the
   switch is off or on a single-tenant install, gets `404`. A domain that cannot be added
   gets one answer, `409 domain_unavailable`, whatever the rule; the plan cap and add limits
   are `409 domain_limit`.
@@ -278,9 +279,33 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
   expired after 7 days), `DELETE /api/admin/custom-domains/overrides/{id}` and
   `POST /api/admin/custom-domains/{id}/end` `{"case_reference"}`
   ([Case references](#case-references)). Every change is
-  audited in the org's log and, for staff actions, the staff org's. Cases for staff
-  (both proofs present, a parent over another org's subdomain) are
-  `custom_domain.review_needed` audit rows.
+  audited in the org's log and, for staff actions, the staff org's. The list also carries
+  `reviews`, the open cases (both proofs present, or a parent over another org's subdomain),
+  each with the claim and who holds the domain, and `overrides`, the exceptions that are
+  waiting or in use. A case is open while its `custom_domain.review_needed` claim is
+  `pending` and somebody still holds the domain; ending either side settles it.
+
+### Custom domain pages
+
+Account holders get **Settings > Email domains** once `/api/auth/me` says `customDomains`
+(the switch is on and they hold an active customer org). Staff administrators on a hosted
+server always have **System > Email domains**. All times are unix seconds.
+
+`GET /api/user/org-domains` adds `setup` to a `verified` or `lapsed` domain: the MX, SPF and
+DMARC records to publish, as `{"kind","name","type","value"}`. MX and SPF come from
+`KYIDENTITY_MAIL_CELLS`: `<home region> <MX host> <sending IP>...`, cells separated by `;`, at least
+one IPv4 address each and at most ten addresses. Example:
+`us-east-2 mx1.mail.example 192.0.2.10; eu-central-1 mx2.mail.example 198.51.100.10`
+(the real setting refuses these documentation addresses). A region that is not listed has no
+MX or SPF record on the page; nothing is guessed. Every replica needs the same value.
+
+`POST /api/user/org-domains/{id}/check-records` reads the published records from public DNS
+through `KYIDENTITY_DOMAIN_RESOLVER` and answers `{"checked_at","checks":[{"kind","selector",
+"status","found","warning","suggestion"}]}`. `kind` is `ownership`, `dkim`, `mx`, `spf` or
+`dmarc`; `status` is `ok`, `missing`, `wrong`, `conflict`, `weak`, `invalid` or `unknown`. One
+check per 10 s per domain, 60 an hour per org, shared with `verify`. It changes nothing and
+decides nothing: KyPost makes its own checks before it sends or receives. The ownership check
+never shows another value it found, which may be another account's proof.
 
 ### KyPost contract
 

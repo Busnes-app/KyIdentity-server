@@ -520,8 +520,8 @@ closes access comes first, and the apps hear of it before anybody is let in agai
    and administrator rights that were taken away, and repeat MFA resets and forced password
    changes.
 5. **Mail domains** (hosted): end each domain again that an organisation had removed. A staff
-   administrator can do that while the organisation is held: find the domain's `id` in the staff
-   list, `GET /api/admin/custom-domains?domain=<domain>`, then call
+   administrator can do that while the organisation is held, on **System > Email domains** or
+   through the API: find the domain's `id` in the staff list, `GET /api/admin/custom-domains?domain=<domain>`, then call
    `POST /api/admin/custom-domains/{id}/end` with a `case_reference`. That is a ticket number of
    at most 40 characters with at least one digit
    ([Custom email domains](SUITE-DIRECTORY.md#custom-email-domains-hosted-only)).

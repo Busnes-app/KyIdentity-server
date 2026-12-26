@@ -11,6 +11,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -30,8 +31,10 @@ type CustomDomainHandler struct {
 	audit      *audit.Logger
 	middleware *MiddlewareManager
 	lookup     store.TXTLookup
-	mail       mail.Source
-	multi      bool
+	// dns reads the holder's other records for CheckRecords.
+	dns   dnscheck.Reader
+	mail  mail.Source
+	multi bool
 	// resolver is false without KYIDENTITY_DOMAIN_RESOLVER: the scheduler then keeps
 	// deadlines but makes no DNS rechecks.
 	resolver bool
@@ -41,7 +44,7 @@ const domainUnavailableText = "This domain can’t be added. Check the name, or 
 
 func newCustomDomainHandler(s *Server) *CustomDomainHandler {
 	resolver := dnscheck.Resolver{Addr: s.cfg.DomainResolver}
-	return &CustomDomainHandler{store: s.store, audit: s.audit, middleware: s.middleware, lookup: resolver.TXT, mail: s.mailSource,
+	return &CustomDomainHandler{store: s.store, audit: s.audit, middleware: s.middleware, lookup: resolver.TXT, dns: resolver, mail: s.mailSource,
 		multi: s.cfg.Tenancy == "multi", resolver: s.cfg.DomainResolver != ""}
 }
 
@@ -134,6 +137,25 @@ func (h *CustomDomainHandler) Verify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// CheckRecords is POST /api/user/org-domains/{id}/check-records: it reads a proved domain's
+// records from public DNS for the page, and changes nothing.
+func (h *CustomDomainHandler) CheckRecords(w http.ResponseWriter, r *http.Request) {
+	u := GetUserFromContext(r.Context())
+	org, id := u.Org().String(), r.PathValue("id")
+	// Verify's budget for the org, and a key of its own per domain.
+	if len(id) > 64 || !h.middleware.allowRateLimit("org_domain_checks:"+org, 60, 1.0/60) || !h.middleware.allowRateLimit("org_domain_records:"+org+":"+id, 1, 0.1) {
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "")
+		return
+	}
+	checks, err := h.store.CheckDomainRecords(r.Context(), org, u.ID, id, h.dns)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"checked_at": time.Now().Unix(), "checks": checks})
+}
+
 // Remove is DELETE /api/user/org-domains/{id}, behind step-up.
 func (h *CustomDomainHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	u := GetUserFromContext(r.Context())
@@ -200,7 +222,8 @@ func (h *CustomDomainHandler) staff(w http.ResponseWriter, r *http.Request) (*st
 	return u, h.actor(r)
 }
 
-// StaffList is GET /api/admin/custom-domains[?domain=].
+// StaffList is GET /api/admin/custom-domains[?domain=]: the bindings, narrowed to domain,
+// with every open review case and override.
 func (h *CustomDomainHandler) StaffList(w http.ResponseWriter, r *http.Request) {
 	u, actor := h.staff(w, r)
 	if u == nil {
@@ -219,7 +242,13 @@ func (h *CustomDomainHandler) StaffList(w http.ResponseWriter, r *http.Request) 
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"domains": list, "enabled": h.store.CustomDomainsEnabled()})
+	reviews, overrides, err := h.store.Platform().StaffDomainWork(r.Context(), u.Org(), actor)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"domains": list, "reviews": reviews, "overrides": overrides, "enabled": h.store.CustomDomainsEnabled()})
 }
 
 // StaffSwitch is PUT /api/admin/custom-domains/settings {"enabled"}, behind step-up.

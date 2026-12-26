@@ -36,6 +36,13 @@ describe('sidebar', () => {
     expect(sections(hosted)).toContain('System');
   });
 
+  it('shows Email domains only to staff administrators of a hosted server', () => {
+    expect(render(admin, 'admin-mail')).not.toContain('Email domains');
+    expect(render({ ...admin, keyringEligible: false }, 'admin-mail')).toContain('Email domains');
+    const auditor: User = { ...admin, role: 'user', keyringEligible: false, access: { ...none, auditor: true } };
+    expect(render(auditor, 'admin-mail')).not.toContain('Email domains');
+  });
+
   it('keeps App connections current while managing launcher cards', () => {
     expect(render(admin, 'admin-launchers')).toMatch(item('App connections'));
   });

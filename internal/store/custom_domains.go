@@ -105,6 +105,8 @@ type OrgDomain struct {
 	ReleaseAt  int64  `json:"release_at,omitempty"`
 	// Mail is what the holder's page shows of KyPost's report, once a DKIM label exists.
 	Mail *DomainMail `json:"mail,omitempty"`
+	// Setup is the other records to publish; only ListOrgDomains fills it, once proved.
+	Setup []DomainSetupRecord `json:"setup,omitempty"`
 }
 
 // DomainNotice is mail to an org's account holder, sent by the caller after commit.
@@ -369,6 +371,12 @@ func holderOrgTx(tx *sql.Tx, org, userID string) (plan string, err error) {
 	return plan, err
 }
 
+// customDomainHolderSQL is holderOrgTx's rule as one expression, for /api/auth/me. Its
+// arguments are CustomDomainsSetting, the org and the user.
+const customDomainHolderSQL = `EXISTS(SELECT 1 FROM system_settings ds JOIN orgs o ON o.kind='customer' AND o.status='active'
+ JOIN users hu ON hu.id=o.account_holder_user_id AND hu.org_id=o.id
+ WHERE ds.key=? AND ds.value='true' AND o.id=? AND hu.id=? AND hu.status='active' AND NOT hu.pending)`
+
 const orgDomainColumns = `id,domain,state,token,created_at,expires_at,checked_at,COALESCE(verified_at,0),COALESCE(lapsed_at,0),COALESCE(release_at,0),revision,mail_status,
  COALESCE((SELECT l.label FROM domain_dkim_labels l WHERE l.binding_id=org_domains.id),''),rotation_id,rotation_at,rotation_revision,rotation_outcome,rotation_ended_at`
 
@@ -399,6 +407,10 @@ func (s *Store) ListOrgDomains(ctx context.Context, org, userID string) ([]OrgDo
 	if _, err := holderOrgTx(tx, org, userID); err != nil {
 		return nil, err
 	}
+	cell, err := orgMailCell(tx, s, org)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(`SELECT `+orgDomainColumns+` FROM org_domains WHERE org_id=? AND state<>'removed' ORDER BY domain`, org)
 	if err != nil {
 		return nil, err
@@ -410,6 +422,7 @@ func (s *Store) ListOrgDomains(ctx context.Context, org, userID string) ([]OrgDo
 		if err != nil {
 			return nil, err
 		}
+		d.Setup = domainSetup(d, cell)
 		out = append(out, *d)
 	}
 	return out, rows.Err()
@@ -1246,7 +1259,9 @@ func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, c
 type StaffDomain struct {
 	ID        string `json:"id"`
 	Org       string `json:"org_id"`
+	OrgName   string `json:"org_name"`
 	Domain    string `json:"domain"`
+	Display   string `json:"display"`
 	State     string `json:"state"`
 	CreatedAt int64  `json:"created_at"`
 	CheckedAt int64  `json:"checked_at,omitempty"`
@@ -1262,22 +1277,9 @@ func (p *PlatformStore) StaffListDomains(ctx context.Context, staff OrgID, domai
 	if err := verifyNameStaffTx(tx, staff, actor); err != nil {
 		return nil, err
 	}
-	q, args := `SELECT id,org_id,domain,state,created_at,checked_at FROM org_domains WHERE state<>'removed'`, []any{}
+	where, args := `d.state<>'removed'`, []any{}
 	if domain != "" {
-		q, args = q+` AND domain=?`, append(args, domain)
+		where, args = where+` AND d.domain=?`, append(args, domain)
 	}
-	rows, err := tx.Query(q+` ORDER BY domain,created_at LIMIT 500`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []StaffDomain{}
-	for rows.Next() {
-		var d StaffDomain
-		if err := rows.Scan(&d.ID, &d.Org, &d.Domain, &d.State, &d.CreatedAt, &d.CheckedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
+	return staffDomainsTx(tx, where+` ORDER BY d.domain,d.created_at LIMIT 500`, args...)
 }
