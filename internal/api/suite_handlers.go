@@ -280,7 +280,7 @@ func (h *SuiteHandler) GroupChanges(w http.ResponseWriter, r *http.Request, call
 		suiteUnavailable(w, err)
 		return
 	}
-	body, ok := h.restoreChecked(w, r, after, afterID)
+	body, ok := h.restoreChecked(w, r, after > 0 || afterID != "")
 	if !ok {
 		return
 	}
@@ -317,17 +317,20 @@ func suitePage(q url.Values) (after int64, afterID string, limit int, ok bool) {
 	return after, afterID, limit, ok
 }
 
-// restoreChecked answers 409 org_resync_required to a caller paging from before the
-// directory was restored, and otherwise starts the body with the restore generation. It is
-// read after the page, so a page read before a restore is never sent as current.
-func (h *SuiteHandler) restoreChecked(w http.ResponseWriter, r *http.Request, after int64, afterID string) (map[string]any, bool) {
+// restoreChecked answers 409 org_resync_required to a caller that must send the present
+// restore generation and doesn't, and otherwise starts the body with it. Groups ask it of
+// every incremental read. A restore renumbers the organisations (raiseFeedRevisionsTx), so
+// there only a caller that sends one, and so replaces its list itself, has to send the right
+// one. One that sends none is served, so it goes on hearing of every change; docs/RESTORE.md has
+// what the operator does. It is read after the page, so a page read before a restore is never sent as current.
+func (h *SuiteHandler) restoreChecked(w http.ResponseWriter, r *http.Request, required bool) (map[string]any, bool) {
 	generation, err := h.store.Platform().OrgRestoreGeneration()
 	if err != nil {
 		suiteUnavailable(w, err)
 		return nil, false
 	}
 	// A restored directory requires replacing caches, including entries missing from it.
-	if generation != "" && (after > 0 || afterID != "") && r.URL.Query().Get("restore_generation") != generation {
+	if generation != "" && required && r.URL.Query().Get("restore_generation") != generation {
 		suiteJSON(w, 409, map[string]string{"error": "org_resync_required", "restore_generation": generation})
 		return nil, false
 	}
@@ -375,7 +378,7 @@ func (h *SuiteHandler) Orgs(w http.ResponseWriter, r *http.Request, caller *stor
 		suiteUnavailable(w, err)
 		return
 	}
-	body, ok := h.restoreChecked(w, r, after, afterID)
+	body, ok := h.restoreChecked(w, r, (after > 0 || afterID != "") && r.URL.Query().Has("restore_generation"))
 	if !ok {
 		return
 	}

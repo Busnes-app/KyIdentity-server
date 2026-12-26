@@ -73,8 +73,11 @@ func TestRestoreCustomerReconciliation(t *testing.T) {
 					t.Fatal(got, want, err)
 				}
 			}
-			if count(t, s, `SELECT revision FROM orgs WHERE id=?`, staff.id) != beforeStaff || count(t, s, `SELECT revision FROM orgs WHERE id=?`, DefaultOrgID) != beforeDefault {
-				t.Fatal("platform org changed")
+			// The platform's own organisations get a new number like all others, and nothing else.
+			afterStaff, afterDefault := count(t, s, `SELECT revision FROM orgs WHERE id=?`, staff.id), count(t, s, `SELECT revision FROM orgs WHERE id=?`, DefaultOrgID)
+			if multi && min(afterStaff, afterDefault) <= int(now.UnixMilli()) || !multi && (afterStaff != beforeStaff || afterDefault != beforeDefault) ||
+				count(t, s, `SELECT COUNT(*) FROM orgs WHERE status='active' AND id IN (?,?)`, staff.id, DefaultOrgID) != 2 {
+				t.Fatal("platform org changed", afterStaff, afterDefault)
 			}
 			if !multi {
 				if o.Status != "active" || report.HeldOrgs != 0 || o.StorageUsage["kydrive"].CeilingBytes != 1123 || count(t, s, `SELECT COUNT(*) FROM platform_requests`) != 1 || strings.Contains(audit.DetailsJSON, "customerOrgsHeld") {
