@@ -392,7 +392,7 @@ func TestTerminationCodeUsesTheServersMail(t *testing.T) {
 	}))
 	defer fake.Close()
 	target, _ := url.Parse(fake.URL)
-	sender, err := mail.NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", twilioFake{target: target})
+	sender, err := mail.NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", "https://id.example.test", twilioFake{target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
