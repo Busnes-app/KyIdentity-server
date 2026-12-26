@@ -44,10 +44,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// auditRetention bounds how long audit events are kept. On SQLite this is the table that
-// grows fastest and never stops.
-const auditRetention = 180 * 24 * time.Hour
-
 // attestationSweepInterval is how often revoked device attestations are swept for; the
 // lease of that length is what makes it once across replicas and restarts.
 const attestationSweepInterval = 24 * time.Hour
@@ -361,7 +357,7 @@ func main() {
 	// Background housekeeping.
 	go func() {
 		housekeep := func() {
-			_ = purgeExpired(dbStore, time.Now().UTC()) // each failure is logged
+			_ = purgeExpired(dbStore, time.Now().UTC(), cfg.AuditRetention) // each failure is logged
 			if err := clearFirstRunPasswordFile(dbStore, cfg.DataDir); err != nil {
 				log.Printf("Housekeeping: %v", err)
 			}
@@ -1431,8 +1427,9 @@ func restoreServiceHelp() string {
 // or per-request paths, so none may grow without bound; a failed purge is retried next tick.
 // Every replica runs it each tick with no lease: each purge is one idempotent DELETE of
 // expired rows, so passes that overlap delete each row once
-// (TestHousekeepingPurgesOnEveryReplicaAtOnce).
-func purgeExpired(s *store.Store, now time.Time) error {
+// (TestHousekeepingPurgesOnEveryReplicaAtOnce). auditRetention is how long audit events,
+// resolved alerts and finished alert mails stay (KYIDENTITY_AUDIT_RETENTION).
+func purgeExpired(s *store.Store, now time.Time, auditRetention time.Duration) error {
 	purges := []struct {
 		name string
 		run  func() error

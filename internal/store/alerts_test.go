@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/iphash"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/google/uuid"
 )
 
@@ -387,6 +388,26 @@ func TestDeliverAlertsStopsAfterCancellation(t *testing.T) {
 	}
 	if a := openAlerts(t, s)["connector_credentials/c1"]; a.Delivery.Delivered != n || a.Delivery.Pending != 5-n {
 		t.Fatalf("%+v", a.Delivery)
+	}
+}
+
+// No login rule may count over longer than audit events are kept at least, and the mail
+// cooldown reads mails that a shorter period would have deleted.
+func TestAlertRulesLookBackNoFurtherThanTheShortestRetention(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	longest := int(config.MinAuditRetention / time.Second)
+	for _, c := range []struct {
+		failures, spray int
+		want            error
+	}{{longest, longest, nil}, {longest + 1, 600, ErrAlertSettings}, {600, longest + 1, ErrAlertSettings}} {
+		err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: c.failures, LoginSprayWindowSeconds: c.spray}, nil)
+		if !errors.Is(err, c.want) {
+			t.Errorf("windows of %d s and %d s: %v, want %v", c.failures, c.spray, err, c.want)
+		}
+	}
+	if loginAlertCooldown >= config.MinAuditRetention {
+		t.Errorf("the mail cooldown (%v) outlasts the mails it reads (%v)", loginAlertCooldown, config.MinAuditRetention)
 	}
 }
 

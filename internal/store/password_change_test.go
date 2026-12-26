@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -150,5 +151,32 @@ func TestChoosingAPasswordClearsTheFlag(t *testing.T) {
 		if got.PasswordChangeRequired || got.PasswordHash != "" || !got.HasPassword {
 			t.Fatalf("viaLink=%v: flag=%v hash=%q", viaLink, got.PasswordChangeRequired, got.PasswordHash)
 		}
+	}
+}
+
+// The one-time check reads audit events, so none may be deleted before it has run.
+func TestAuditEventsStayUntilFirstPasswordsAreChecked(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	now := time.Now().UTC()
+	audited := `SELECT COUNT(*) FROM audit_events WHERE action='test.old'`
+	auditedAt(t, s, now.Add(-48*time.Hour), "", "test.old", "root", "", "user", "success", "")
+	if _, err := s.db.Exec(`DELETE FROM system_settings WHERE key=?`, PasswordChangeMigrationSetting); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAuditEventsOlderThan(now.Add(-24 * time.Hour)); !errors.Is(err, ErrNotFound) {
+		t.Fatal("deleting before the check:", err)
+	}
+	if n := countRows(t, s, audited); n != 1 {
+		t.Fatal("events left before the check:", n)
+	}
+	if err := s.migratePasswordChangeRequired(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAuditEventsOlderThan(now.Add(-24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, s, audited); n != 0 {
+		t.Fatal("events left after the check:", n)
 	}
 }

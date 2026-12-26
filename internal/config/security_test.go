@@ -258,6 +258,19 @@ func TestMalformedTrustedProxyCIDRIsRejected(t *testing.T) {
 	}
 }
 
+func TestAuditRetentionConfiguration(t *testing.T) {
+	for value, want := range map[string]time.Duration{"": 180 * 24 * time.Hour, "24h": 24 * time.Hour, "720h": 720 * time.Hour} {
+		withEnv(t, map[string]string{"KYIDENTITY_DATA_DIR": t.TempDir(), "KYIDENTITY_AUDIT_RETENTION": value})
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.AuditRetention != want {
+			t.Errorf("KYIDENTITY_AUDIT_RETENTION=%q keeps %v, want %v", value, cfg.AuditRetention, want)
+		}
+	}
+}
+
 func TestSessionTimeoutConfiguration(t *testing.T) {
 	withEnv(t, map[string]string{
 		"KYIDENTITY_DATA_DIR":         t.TempDir(),

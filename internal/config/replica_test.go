@@ -26,7 +26,7 @@ func replicaConfig(t *testing.T) (*Config, ReplicaKeys) {
 		SecretKey: key(1), EncryptionKey: key(2), RSAKeyPath: "/keys/rsa", VAPIDKeyPath: "/keys/vapid",
 		Replicated: true, TrustedProxyCIDRs: []string{"10.0.0.1/32"}, ForwardedHeader: "X-Forwarded-For",
 		RateLimitExemptCIDRs: "192.0.2.0/24", BootstrapUser: "admin", BootstrapPass: "first-password",
-		SecureCookies: true, SessionTTL: 24 * time.Hour, SessionIdleTTL: 8 * time.Hour,
+		SecureCookies: true, SessionTTL: 24 * time.Hour, SessionIdleTTL: 8 * time.Hour, AuditRetention: 4320 * time.Hour,
 		PushRelayURL: "https://relay.example", PushRelayKey: "k1", APNSRelayURL: "https://apns.example", APNSRelayKey: "k2",
 		UbuntuPushURL: "https://push.example/notify", UbuntuPushAppID: "kyauth.busnes_kyauth", AppName: "KySignOn",
 		BackupDepositInterval: 24 * time.Hour, BackupDir: "/backups", BackupKeep: 7, RecoveryKeyID: "key-1",

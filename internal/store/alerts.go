@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/google/uuid"
 )
 
@@ -42,7 +43,11 @@ const (
 	// loginAlertCooldown bounds the mail of login-failure and refused-erasure alerts: once
 	// one has been mailed, further alerts of its rule within this long open without mail, so
 	// neither quiet-then-burst cycles nor rotating addresses or orgs can re-mail recipients.
+	// It must stay below config.MinAuditRetention, after which those mails are deleted.
 	loginAlertCooldown = 4 * time.Hour
+	// maxAlertWindowSeconds is the longest a login rule may count over: audit events live at
+	// least this long, so a rule never looks for deleted ones.
+	maxAlertWindowSeconds = int(config.MinAuditRetention / time.Second)
 )
 
 type Alert struct {
@@ -192,8 +197,8 @@ func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
 	if a.LoginSprayWindowSeconds == 0 {
 		a.LoginSprayWindowSeconds = defaultSprayWindow
 	}
-	if a.LoginFailureThreshold < 1 || a.LoginFailureThreshold > 1000 || a.LoginFailureWindowSeconds < 60 || a.LoginFailureWindowSeconds > 86400 ||
-		a.LoginSprayAccounts < 5 || a.LoginSprayAccounts > 10000 || a.LoginSprayWindowSeconds < 60 || a.LoginSprayWindowSeconds > 86400 {
+	if a.LoginFailureThreshold < 1 || a.LoginFailureThreshold > 1000 || a.LoginFailureWindowSeconds < 60 || a.LoginFailureWindowSeconds > maxAlertWindowSeconds ||
+		a.LoginSprayAccounts < 5 || a.LoginSprayAccounts > 10000 || a.LoginSprayWindowSeconds < 60 || a.LoginSprayWindowSeconds > maxAlertWindowSeconds {
 		return ErrAlertSettings
 	}
 	seen, recipients := map[string]bool{}, []string{}

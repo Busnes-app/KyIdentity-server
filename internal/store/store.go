@@ -3806,8 +3806,12 @@ func recordAuditInOrgTx(tx *sql.Tx, org string, e *AuditEvent) error {
 }
 
 // DeleteAuditEventsOlderThan trims the audit trail. It is the fastest growing table here
-// and nothing else bounds it.
+// and nothing else bounds it. It refuses until migratePasswordChangeRequired, which reads
+// this table once, has left its mark.
 func (s *Store) DeleteAuditEventsOlderThan(cutoff time.Time) error {
+	if _, err := s.GetSetting(PasswordChangeMigrationSetting); err != nil {
+		return fmt.Errorf("audit events stay until first passwords were checked (%s): %w", PasswordChangeMigrationSetting, err)
+	}
 	return s.deleteExpiredBatched(
 		`DELETE FROM audit_events WHERE created_at < ?`,
 		`DELETE FROM audit_events WHERE ctid IN (SELECT ctid FROM audit_events WHERE created_at < ? LIMIT 1000)`,
