@@ -382,6 +382,9 @@ func TestHeldErasureWaits(t *testing.T) {
 	if n, err := f.s.Platform().FinishDueErasures(); err != nil || n != 0 {
 		t.Fatal(n, err)
 	}
+	if n, err := f.s.Platform().EndDueExports(); err != nil || n != 0 {
+		t.Fatal("the apps were told about a held organisation's date", n, err)
+	}
 	if _, err := h.settle(f.org.ID, RestoreSettlement{Status: "deletion_scheduled"}); err != nil {
 		t.Fatal(err)
 	}
