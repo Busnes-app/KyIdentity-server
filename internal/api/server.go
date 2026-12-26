@@ -258,6 +258,7 @@ func (s *Server) routes() *http.ServeMux {
 	onboardH.activationSink = s.cfg.ActivationSink
 	onboardH.pow = s.pow
 	s.onboarding = onboardH
+	authH.outbox = onboardH.outbox // one bound for the server
 	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.mailSource)
 	requestH.hosted = s.hosted
 	alertH := NewAlertHandler(s.store, s.audit, s.middleware)
