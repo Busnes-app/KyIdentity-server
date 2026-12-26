@@ -256,7 +256,11 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
   KyIdentity: `GET /api/user/org-domains`; `POST /api/user/org-domains` `{"domain"}`
   (step-up for that exact operation); `POST /api/user/org-domains/{id}/verify` (one live
   check, at most one per 10 s per domain of the org and 60 an hour per org);
-  `DELETE /api/user/org-domains/{id}` (step-up). Anyone else, and every call while the
+  `DELETE /api/user/org-domains/{id}` (step-up);
+  `POST /api/user/org-domains/{id}/rotate-key` (step-up; asks KyPost for a new DKIM key,
+  see [Key rotation requests](#key-rotation-requests); `409 rotation_unavailable` unless the domain is
+  `verified` and has a DKIM label, `409 rotation_open` while a request waits, five requests
+  and then one an hour per person). Anyone else, and every call while the
   switch is off or on a single-tenant install, gets `404`. A domain that cannot be added
   gets one answer, `409 domain_unavailable`, whatever the rule; the plan cap and add limits
   are `409 domain_limit`.
@@ -290,8 +294,10 @@ any other and on a single-tenant install.
   ```json
   {"domains": [{"id": "…", "org_id": "…", "home_region": "us-east-2", "domain": "acme.example",
     "state": "verified", "proof_name": "_kcdx.acme.example",
-    "proof": "kcdx-v1=…", "revision": 17, "lapsed_at": 1796250000}]}
+    "proof": "kcdx-v1=…", "dkim_label": "…", "revision": 17}]}
   ```
+  `dkim_label` is the [DKIM label](#dkim-label) you assigned, on `verified` and `lapsed`
+  rows once there is one. Assigning it does not raise `revision`.
   `proof_name` and `proof` are included only on `verified` rows and omitted on `pending`,
   `lapsed`, `releasing` and `removed` rows. `revision` rises on every state change, not on a recheck that changes nothing, and is
   never reused, even after an org is erased. A KyIdentity restore raises all of them. `lapsed_at` and `release_at` (unix seconds)
@@ -299,7 +305,7 @@ any other and on a single-tenant install.
   `org_id=<id>` limits the list to one org. Read it from `since=0` when `/api/suite/orgs`
   first shows an org enabled for KyPost: bindings made before then carry revisions your
   cursor has already passed.
-  - `verified`: receive, and send once SES, DMARC and your other gates pass.
+  - `verified`: receive, and send once DKIM, DMARC and your other gates pass.
   - `lapsed`: send nothing. Receive for 7 days after the lapse, then refuse.
   - `releasing`: another org proved the domain. Send nothing and receive nothing.
   - `removed`: refuse at `RCPT TO` with `550 5.7.1`, and disable the domain's addresses
@@ -323,12 +329,7 @@ any other and on a single-tenant install.
   (NXDOMAIN, no data, other values only, or DNSSEC-bogus), stop sending and call
   **`POST /api/suite/v1/org-domains/{id}/miss`** (`204`). KyIdentity then rechecks on its
   next hourly pass.
-- **`PUT /api/suite/v1/org-domains/{id}/mail-status`** stores your report for the holder's
-  page: `{"dkim_tokens": [≤3 lowercase alphanumeric], "identity", "dkim", "mail_from"}`.
-  Each status is one of `not_started`, `pending`, `success`, `failed` or
-  `temporary_failure`; add `"receiving_ready": bool`. The answer is `204`, `400` for a bad
-  body, and `404` for an org you are not told about, a cell not registered for KyPost, or
-  a `pending` or `removed` binding.
+- **DKIM label, mail status and key rotation:** the three sections below.
 - **Addresses.** `native_address` in the reserved-name check
   (`POST /api/suite/v1/reserved-names/check`) admits a local part on a domain `verified`
   for **the same org** as that org's namespace: role names are allowed, and only the
@@ -340,6 +341,132 @@ any other and on a single-tenant install.
   least once, whatever its state now) is refused like an occupied one, billing's preflight
   answers `available: false`, and forgot-password sends no reset to it. A challenge that
   was never proved blocks nothing.
+
+#### DKIM label
+
+KyPost makes one random label per binding before it shows or signs anything: 32 random
+bytes as 52 characters of lowercase base32 (`a-z2-7`, no padding). The customer's three
+CNAMEs point below it for the life of the binding: `<selector>._domainkey.<domain>` to
+`<selector>.<label>.<suffix>`.
+
+`<suffix>` is `KYIDENTITY_DKIM_SUFFIX`, by default `dkim.krotrimail.com`. KyPost must have
+the same one, or every report is refused. Each environment needs its own zone; staging must
+never use production's. Don't change it once a domain has a label: customers have already
+published CNAMEs that end in it.
+
+**`PUT /api/suite/v1/org-domains/{id}/dkim-label`** `{"binding_revision": 17, "label": "…"}`
+
+| Answer | When |
+| --- | --- |
+| `204` | Stored, or this binding already has exactly this label |
+| `400 invalid_request` | Malformed body or label |
+| `404 not_found` | Not a `verified` or `lapsed` binding of an org you serve in a cell registered for KyPost |
+| `409 stale_binding` | `binding_revision` is not the current `revision`, or a first label for a binding that is not `verified` |
+| `409 label_conflict` | The binding has another label, or some binding, past or present, has this one |
+
+A label is never changed, reused or freed, not even when the org is erased. A new binding
+of the same domain needs a new label. After a KyIdentity restore the feed may lack a label
+you assigned: send it again. After a KyPost restore, take the label from the feed.
+
+#### Mail status, version 2
+
+**`PUT /api/suite/v1/org-domains/{id}/mail-status`** stores your report for the holder's
+page. It is display data: it never changes who holds the domain or its label, and nothing
+in it is permission to send. Report on every change and at least every 2 minutes. All
+times are unix seconds. The example has the default
+suffix. Keys are public; never send a private key, a secret reference or
+a selector's internal ID.
+
+```json
+{"version": 2, "binding_revision": 17, "report_seq": 42, "key_generation": 1,
+ "checked_at": 1798300000, "signing": "ready", "receiving_ready": true,
+ "records": [
+  {"selector": "k1", "state": "active", "key_generation": 1,
+   "record_name": "k1._domainkey.acme.example", "record_type": "CNAME",
+   "record_value": "k1.<label>.dkim.krotrimail.com",
+   "public_key": "v=DKIM1; k=rsa; p=<base64>",
+   "delegation_check": "ok", "key_check": "ok", "checked_at": 1798300000,
+   "created_at": 1798200000, "activated_at": 1798250000},
+  {"selector": "k2", "state": "removable", "key_generation": 0,
+   "record_name": "k2._domainkey.acme.example", "record_type": "CNAME",
+   "record_value": "k2.<label>.dkim.krotrimail.com", "public_key": null,
+   "delegation_check": "ok", "key_check": "standby", "checked_at": 1798300000},
+  {"selector": "k3", "state": "removable", "key_generation": 0,
+   "record_name": "k3._domainkey.acme.example", "record_type": "CNAME",
+   "record_value": "k3.<label>.dkim.krotrimail.com", "public_key": null,
+   "delegation_check": "ok", "key_check": "standby", "checked_at": 1798300000}]}
+```
+
+| Field | Rule |
+| --- | --- |
+| `version` | `2` |
+| `binding_revision` | The binding's current feed `revision` |
+| `report_seq` | 1 to 2^53-1, rising with every new report of this binding; keep it durably |
+| `key_generation` | The active record's generation, `0` when no record is active |
+| `checked_at` | When you evaluated the whole report |
+| `signing` | `preparing`, `awaiting_dns`, `ready`, `key_unavailable` or `held` |
+| `receiving_ready` | Whether the cell's MX accepts the domain now |
+| `records` | Exactly one each of `k1`, `k2` and `k3`, in any order |
+
+Each record:
+
+| Field | Rule |
+| --- | --- |
+| `state` | `active` (signs now), `next` (published, not signing yet), `retiring` (kept published after a switch) or `removable` (holds no key: never used, or withdrawn). At most one each of the first three |
+| `key_generation` | At least 1 for a slot that holds or held a key, `0` for one never used; never the same for two slots above 0 |
+| `record_name`, `record_type`, `record_value` | Exactly `<selector>._domainkey.<domain>`, `CNAME` and `<selector>.<label>.<suffix>`: lowercase, no trailing dot |
+| `public_key` | `v=DKIM1; k=rsa; p=` and the canonical base64 of an RSA-2048 key (SubjectPublicKeyInfo, exponent 65537), no other tag. `null` or left out for `removable`; required when `key_check` is `ok`; otherwise the key or `null`. Never the same for two slots |
+| `delegation_check` | The customer's CNAME: `not_checked`, `ok`, `missing`, `wrong`, `conflict`, `invalid` (DNSSEC-bogus) or `temporary_failure` |
+| `key_check` | The TXT at its end: the same values, or `standby` for `removable` and only then |
+| `checked_at` | When both checks were made |
+| `created_at` | Required when `key_generation` is above 0, otherwise left out |
+| `activated_at` | Required for `active` and `retiring`; left out for `next` and a slot never used |
+| `keep_published_until` | Required for `retiring`; allowed for a used `removable`; otherwise left out |
+| `switch_not_before` | Only for `next`, once you know it |
+
+`signing: ready` needs an active record with `delegation_check: ok` and `key_check: ok`,
+and `delegation_check: ok` on the other two. A body that contradicts any rule here, has an
+unknown or missing field, or carries a time more than 30 seconds ahead of KyIdentity's
+clock (`switch_not_before` and `keep_published_until` may lie up to a year ahead) is refused whole. So
+is the version 1 body with `dkim_tokens`, whatever it says.
+
+| Answer | When |
+| --- | --- |
+| `204` | Stored, or an exact repeat of the stored report |
+| `400 invalid_request` | The body breaks a rule |
+| `404 not_found` | An org you are not told about, a cell not registered for KyPost, or a `pending` or `removed` binding |
+| `409 stale_binding` | Another `binding_revision`: read the feed first |
+| `409 label_missing` | No label assigned yet |
+| `409 stale_report` | `report_seq` is not above the stored one. The body adds `"report_seq": N`, the stored number: continue above it (a restored KyPost has fallen behind) |
+
+What the holder sees is computed here. A report for an older `revision` counts as none.
+Signing and the DKIM checks turn to *unknown* 5 minutes after their `checked_at`, receiving
+after 10. Signing is shown ready only while the domain is `verified`; receiving only while
+it is `verified` or lapsed less than 7 days ago.
+
+#### Key rotation requests
+
+A holder may ask for a new key. KyIdentity stores the request; KyPost alone decides,
+creates keys and switches.
+
+- **`GET /api/suite/v1/org-domains/rotations`** lists up to 500 open requests of the orgs you
+  serve, oldest first; `?cell=<slug>` gives one cell's. Poll it once a minute.
+  ```json
+  {"rotations": [{"request_id": "…", "domain_id": "…", "org_id": "…",
+    "home_region": "us-east-2", "binding_revision": 17, "requested_at": 1798300000}]}
+  ```
+  A request is open until you answer it. Any change of the binding's `revision` or state
+  ends it too, so check `binding_revision` against your feed before acting.
+- **`POST /api/suite/v1/org-domains/{id}/rotation`** `{"request_id": "…", "outcome": "started"}`
+  closes it. `started`: the next key exists durably. `already_running`: a rotation was under
+  way, and this request adds none. `refused`: it cannot be done. `204`, also for an exact
+  repeat; `409 rotation_closed` for another outcome than the stored one; `404` for a
+  request that is not this binding's latest, or that a change of the binding ended.
+- Keep `request_id` with the key you create, so a retry after a lost answer creates no
+  second key. If you cannot start yet, because the third slot still holds a retiring key,
+  leave the request open and answer later.
+- Progress is visible through `records`: a `next` record, then the switch.
+- There is no emergency rotation by staff in this contract yet.
 
 ## Multi-tenant installs
 
