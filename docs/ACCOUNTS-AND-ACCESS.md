@@ -107,7 +107,8 @@ settled; a notice waits 30 days at most. It can't be chosen as a new alert recip
 address again, or when an administrator ticks the box under the email in *Edit user* and saves
 it, or the right one.
 That decision lasts while the upstream goes on sending the same other email.
-Until then an administrator can hand a link over personally. After that, "forgot password" works
+Until then an administrator can hand a link over personally. Such a link stops working
+when its account gets a delegation or administers an app; the administrator makes a new one. After that, "forgot password" works
 again once the person has used a link mailed to the address.
 Changing the primary or moving a suite mailbox expires outstanding emailed links.
 Recipient canonicalization preserves local-part bytes and normalizes the domain.
