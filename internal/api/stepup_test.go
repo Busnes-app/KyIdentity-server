@@ -28,9 +28,9 @@ type stepUpFixture struct {
 	pass    string
 }
 
-func newStepUpFixture(t *testing.T) (*stepUpFixture, func()) {
+func newStepUpFixture(t *testing.T, opts ...func(*config.Config)) (*stepUpFixture, func()) {
 	t.Helper()
-	srv, dbStore, _, _, _, cleanup := setupTestServer(t)
+	srv, dbStore, _, _, _, cleanup := setupTestServerWith(t, opts...)
 
 	pass := "CorrectHorseBattery1!"
 	hash, _ := auth.HashPassword(pass)

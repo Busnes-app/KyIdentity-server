@@ -39,12 +39,15 @@ type OnboardingHandler struct {
 	// (KYIDENTITY_ACTIVATION_SINK; staging and e2e builds only).
 	activationSink bool
 	pow            *auth.PoW      // nil with the check off
-	background     sync.WaitGroup // forgot-password work after the answer; tests wait on it
+	background     sync.WaitGroup // work after the answer; tests and stopping wait on it
+	outbox         *outbox
 }
 
 func NewOnboardingHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, issuerURL string, encryptionKey []byte) *OnboardingHandler {
-	return &OnboardingHandler{store: s, audit: audit, middleware: mm, issuerURL: issuerURL, encryptionKey: encryptionKey,
+	h := &OnboardingHandler{store: s, audit: audit, middleware: mm, issuerURL: issuerURL, encryptionKey: encryptionKey,
 		mailSource: mail.RuntimeSource(s, encryptionKey, false, "", nil)}
+	h.outbox = newOutbox(&h.background)
+	return h
 }
 
 func (h *OnboardingHandler) link(kind, raw string) string {
@@ -244,11 +247,7 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeGroupJSON(w, map[string]any{"success": true})
-	h.background.Add(1)
-	goDB(r.Context(), func() {
-		defer h.background.Done()
-		h.forgot(id, ip, ua)
-	})
+	h.outbox.goSend(r.Context(), func() *outgoing { return h.forgot(id, ip, ua) })
 }
 
 // resetAccount is the activated account a reset name means, or nil.
@@ -267,43 +266,47 @@ func (h *OnboardingHandler) resetAccount(id string) *store.User {
 	return u
 }
 
-// forgot mails a reset link to the account id names.
-func (h *OnboardingHandler) forgot(id, ip, ua string) {
+// forgot issues a reset link for the account id names and returns the mail with it.
+func (h *OnboardingHandler) forgot(id, ip, ua string) *outgoing {
 	u := h.resetAccount(id)
 	if u == nil {
-		return
+		return nil
 	}
 	if !h.middleware.allowRateLimit("reset:"+u.ID, 3, 1.0/3600) {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "rate_limited"})
-		return
+		return nil
 	}
 	// Only a proven address may receive a reset: an unverified one may belong to whoever
 	// typed it in, or to an upstream that renamed the account.
 	if u.EmailVerifiedAt == nil {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "email_unverified"})
-		return
+		return nil
 	}
 	// An address on a domain a customer org has bound is mail Krotri hosts or hosted: whoever
 	// holds that binding can read it, so it never receives a reset.
 	if hosted, err := h.store.EmailOnCustomDomain(u.Email); err != nil || hosted {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "custom_domain"})
-		return
+		return nil
 	}
 	settings, err := h.mailSource()
 	if err != nil || settings == nil {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"reason": "mail_not_configured"})
-		return
+		return nil
 	}
 	pending := h.audit.Prepare("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "success", map[string]any{"delivery": "email"})
 	raw, recipient, err := h.store.Org(u.Org()).IssueVerifiedResetTokenToEmail(u.ID, u.Email, ResetTTL, pending.Row)
 	if err != nil {
 		log.Printf("password reset for %s: %v", u.ID, err)
-		return
+		return nil
 	}
 	pending.Committed()
-	if err := settings.Send(recipient, h.subject("reset"), h.body(u, "reset", raw, "")); err != nil {
-		h.audit.Observe("auth.password_reset_delivery", u.ID, "", u.ID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
-		return
+	return &outgoing{
+		send: func() error { return settings.Send(recipient, h.subject("reset"), h.body(u, "reset", raw, "")) },
+		done: func(err error) {
+			if err != nil {
+				h.audit.Observe("auth.password_reset_delivery", u.ID, "", u.ID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
+			}
+		},
 	}
 }
 
@@ -328,23 +331,30 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	writeGroupJSON(w, map[string]any{"success": true})
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	goDB(r.Context(), func() {
+	h.outbox.goSend(r.Context(), func() *outgoing {
 		settings, err := h.mailSource()
 		if err != nil || settings == nil {
-			return // nothing issued, so the old link still works
+			return nil // nothing issued, so the old link still works
 		}
 		// Per holder, so only real accounts hold a bucket: 3 an hour, whichever IP asks.
 		allow := func(id string) bool { return h.middleware.allowRateLimit("activation_resend:"+id, 3, 3.0/3600) }
 		inv, err := h.store.Platform().ResendHolderActivation(email, ip, ua, time.Now().UTC(), allow)
 		if err != nil {
 			log.Printf("activation resend: %v", err)
-			return
+			return nil
 		}
 		if inv == nil {
-			return
+			return nil
 		}
-		if err := settings.Send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
-			h.audit.Observe("account.activation_delivery", inv.UserID, "", inv.UserID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
+		return &outgoing{
+			send: func() error {
+				return settings.Send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv))
+			},
+			done: func(err error) {
+				if err != nil {
+					h.audit.Observe("account.activation_delivery", inv.UserID, "", inv.UserID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
+				}
+			},
 		}
 	})
 }
