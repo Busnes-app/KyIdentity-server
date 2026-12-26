@@ -67,50 +67,89 @@ func recordLogoutGivenUpTx(tx *sql.Tx, org string, e *AuditEvent, app string, co
 	return err
 }
 
-// copyAuditFacts fills both tables from the audit rows of earlier releases. It runs on every
-// start (reconcileOnStart), because a replica still on such a release goes on writing only the
-// audit row until it is replaced. Repeating it changes nothing.
+// auditFactsBatch is how many given-up sign-outs one transaction of copyAuditFacts copies.
+const auditFactsBatch = 500
+
+const (
+	resetFactsSQL = ` FROM audit_events a JOIN users u ON u.id=a.target_id AND u.org_id=a.org_id
+ WHERE a.action='auth.password_reset' AND a.outcome='success' AND a.created_at>=?
+ AND NOT EXISTS(SELECT 1 FROM password_resets r WHERE r.user_id=a.target_id AND r.reset_at>=a.created_at)`
+	// Nobody who was erased gets a row again.
+	givenUpFactsSQL = ` FROM audit_events a JOIN orgs o ON o.id=a.org_id AND o.status<>'deleted'
+ WHERE a.action='` + logoutGivenUpAction + `' AND a.created_at>=? AND a.id>? AND COALESCE(a.target_id,'')<>''
+ AND NOT EXISTS(SELECT 1 FROM logouts_given_up g WHERE g.id=a.id)
+ AND NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=a.target_id)`
+)
+
+// copyAuditFacts fills both tables from audit rows that have no fact yet: those of earlier
+// releases, and those a replica still on such a release writes during an update. It runs on
+// every start (reconcileOnStart) and before audit events are deleted. Repeating it changes
+// nothing, and it takes the write lock only if such a row is there.
 func (s *Store) copyAuditFacts(now time.Time) error {
 	since := now.Add(-auditFactsKept)
-	return s.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO password_resets(user_id,reset_at)
- SELECT a.target_id,MAX(a.created_at) FROM audit_events a JOIN users u ON u.id=a.target_id AND u.org_id=a.org_id
- WHERE a.action='auth.password_reset' AND a.outcome='success' AND a.created_at>=? GROUP BY a.target_id`+laterResetWins, since); err != nil {
+	if work, err := s.hasWork(`SELECT EXISTS(SELECT 1`+resetFactsSQL+`)`, since); err != nil {
+		return err
+	} else if work {
+		if err := s.inTx(func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO password_resets(user_id,reset_at) SELECT a.target_id,MAX(a.created_at)`+resetFactsSQL+` GROUP BY a.target_id`+laterResetWins, since)
+			return err
+		}); err != nil {
 			return err
 		}
-		type fact struct {
-			org     string
-			event   AuditEvent
-			details logoutGivenUpDetails
-		}
-		var facts []fact
-		rows, err := tx.Query(`SELECT a.id,a.org_id,a.target_id,a.details_json,a.created_at FROM audit_events a JOIN orgs o ON o.id=a.org_id AND o.status<>'deleted'
- WHERE a.action=? AND a.created_at>=? AND NOT EXISTS(SELECT 1 FROM logouts_given_up g WHERE g.id=a.id)`, logoutGivenUpAction, since)
-		if err != nil {
+	}
+	for after := ""; ; {
+		if work, err := s.hasWork(`SELECT EXISTS(SELECT 1`+givenUpFactsSQL+`)`, since, after); err != nil || !work {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var f fact
-			if err := rows.Scan(&f.event.ID, &f.org, &f.event.TargetID, &f.event.DetailsJSON, &f.event.CreatedAt); err != nil {
-				return err
-			}
-			if err := json.Unmarshal([]byte(f.event.DetailsJSON), &f.details); err != nil {
-				log.Printf("Audit row %s names no app that was never told of a sign-out: %v", f.event.ID, err)
-				continue // one bad row must not keep the server from starting
-			}
-			facts = append(facts, f)
-		}
-		if err := rows.Err(); err != nil {
+		if err := s.inTx(func(tx *sql.Tx) (err error) {
+			after, err = copyGivenUpTx(tx, since, after)
+			return err
+		}); err != nil {
 			return err
 		}
-		for _, f := range facts {
-			if err := recordLogoutGivenUpTx(tx, f.org, &f.event, f.details.App, f.details.Count); err != nil {
-				return err
-			}
+		if after == "" {
+			return nil
 		}
-		return nil
-	})
+	}
+}
+
+// copyGivenUpTx copies the next auditFactsBatch given-up sign-outs by ID and returns the last
+// one, or "" once none are left. A row that names no app is logged and skipped: it must not
+// keep the server from starting.
+func copyGivenUpTx(tx *sql.Tx, since time.Time, after string) (string, error) {
+	type fact struct {
+		org   string
+		event AuditEvent
+	}
+	var facts []fact
+	rows, err := tx.Query(`SELECT a.id,a.org_id,a.target_id,COALESCE(a.details_json,''),a.created_at`+givenUpFactsSQL+` ORDER BY a.id LIMIT ?`, since, after, auditFactsBatch)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f fact
+		if err := rows.Scan(&f.event.ID, &f.org, &f.event.TargetID, &f.event.DetailsJSON, &f.event.CreatedAt); err != nil {
+			return "", err
+		}
+		facts = append(facts, f)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	last := ""
+	for _, f := range facts {
+		last = f.event.ID
+		var details logoutGivenUpDetails
+		if err := json.Unmarshal([]byte(f.event.DetailsJSON), &details); err != nil {
+			log.Printf("Audit row %s names no app that was never told of a sign-out: %v", f.event.ID, err)
+			continue
+		}
+		if err := recordLogoutGivenUpTx(tx, f.org, &f.event, details.App, details.Count); err != nil {
+			return "", err
+		}
+	}
+	return last, nil
 }
 
 // DeleteOldAuditFacts ends both after auditFactsKept.
