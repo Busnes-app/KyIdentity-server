@@ -11,7 +11,7 @@ RUN mkdir -p web/.pq && GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -o 
     && cp "$(go list -m -f '{{.Dir}}' github.com/Busnes-app/ky-primitives)/xwing/testdata/vectors.json" web/.pq/vectors.json
 
 # Stage 1: Build React Frontend
-FROM --platform=$BUILDPLATFORM node:26.15.0-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS frontend-builder
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
