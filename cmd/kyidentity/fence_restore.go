@@ -101,6 +101,9 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	if cfg.DatabaseURL == "" && sqliteFileMissing(cfg.DBPath) {
 		return errors.New("fence-restored-database requires an initialized KyIdentity database")
 	}
+	if *notRestored && cfg.DatabaseURL == "" {
+		return errors.New("--not-a-restore is for PostgreSQL only: SQLite has no timelines")
+	}
 	app := "kyidentity-fence-" + uuid.NewString()[:8]
 	s, err := store.OpenMaintenanceStore(cfg.DatabaseURL, cfg.DBPath, app)
 	if err != nil {
