@@ -110,7 +110,7 @@ func TestUserDeleteRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
 	s, u := newStoreWithUser(t, "user")
 	audit := poisonedAudit(t, s, "admin.user_deleted", u.ID)
 
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, audit); err == nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, audit); err == nil {
 		t.Fatal("an unauditable user deletion reported success")
 	}
 	stored, err := s.DefaultOrg().GetUserByID(u.ID)

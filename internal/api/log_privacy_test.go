@@ -219,7 +219,7 @@ func TestLogPrivacyCanaryEndToEnd(t *testing.T) {
 		srv.audit.Observe("auth.login", "", canaryUnknown, "", "user", canaryIP, canaryUA, "failure", map[string]any{"reason": "user_not_found"})
 	}
 	// Record an audit event acted by targetID, then delete targetID so we can check "<deleted>" resolution.
-	if err := srv.audit.Record("user.session_revoked", targetID, canaryUser, targetID, "user", canaryIP, canaryUA, "success", nil); err != nil {
+	if err := srv.audit.Record("admin.session_note", targetID, canaryUser, targetID, "user", canaryIP, canaryUA, "success", nil); err != nil {
 		t.Fatal(err)
 	}
 	if r := doReq("DELETE", "/api/admin/users/"+targetID, "", adminCookie, true); r.Code != http.StatusOK {

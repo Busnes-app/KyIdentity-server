@@ -445,7 +445,7 @@ func TestUserMutationWrappersQueueEvents(t *testing.T) {
 	if got := outbox(t, s, sys.ID, u.ID); len(got) != 1 || got[0].eventType != "user.created" {
 		t.Fatalf("create not queued: %+v", got)
 	}
-	if err := e.DeleteUserAndQueueSyncEvents(s.DefaultOrg(), u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := outbox(t, s, sys.ID, u.ID)

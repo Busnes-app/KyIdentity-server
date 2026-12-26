@@ -192,7 +192,7 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 			}
 			return f.s.DefaultOrg().SetAppRoleAssignment(rows[0].ID, role.ID, "users", f.user.ID, true, nil)
 		}, func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kydrive:" + f.now} }, false, true},
-		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserWithSyncEvents(f.user.ID, nil) }, all, true, true},
+		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserAtOnceForTest(f.user.ID, nil) }, all, true, true},
 		{"app access lost", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode=CASE WHEN client_id='kypost' THEN 'assigned_only' ELSE 'all_active_users' END`)
 			_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
@@ -857,8 +857,8 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 		"CleanupExpiredSessions":       "expiry: the trigger keeps the links",
 		"endKeptLinksTx":               "queues the logout first",
 		"DeleteExpiredAppSessionLinks": "the end of the retention",
-		"deleteUserTx":                 "offboardUserTx ends everything first",
-		"eraseUserTx":                  "offboardErasedTx ends everything first",
+		"deleteUserAtOnceTx":           "offboardUserTx ends everything first",
+		"eraseUsersTx":                 "offboardErasedTx ends everything first",
 	}
 	deletes := regexp.MustCompile(`(?i)DELETE\s+FROM\s+(sessions|oidc_client_sessions|app_session_links|users)\b`)
 	found := map[string]bool{}

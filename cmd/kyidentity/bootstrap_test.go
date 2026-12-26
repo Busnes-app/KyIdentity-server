@@ -326,7 +326,7 @@ func TestBootstrapHostedNeedsAStaffName(t *testing.T) {
 		if u, err := db.GetUserByUsername("adm_first"); err != nil {
 			t.Fatal(err)
 		} else if u != nil {
-			if err := db.Org(u.Org()).DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := db.Org(u.Org()).DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

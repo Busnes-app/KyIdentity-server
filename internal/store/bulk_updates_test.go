@@ -78,7 +78,7 @@ func TestAListLeavesWhatOnePersonAtATimeLeaves(t *testing.T) {
 		"disabled":                offboard(false),
 		"deleted":                 offboard(true),
 		"erased": func(f *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
-			return offboardErasedTx(tx, f.org.ID, ids, now)
+			return f.s.offboardErasedTx(tx, f.org.ID, ids, now)
 		},
 		// Of those whose account is gone, some were erased. The second time, the deletions of the
 		// first wait already.
@@ -278,8 +278,8 @@ func TestErasedPeopleAreNumberedInOrder(t *testing.T) {
 	}
 	backwards := slices.Clone(ids)
 	slices.Reverse(backwards)
-	f.ok(offboardErasedTx(tx, f.org.ID, backwards, time.Now().UTC()))
-	f.ok(tombstoneTx(tx, f.org.ID, []string{"twice", ids[0], "twice"}, time.Now().UTC()))
+	f.ok(f.s.offboardErasedTx(tx, f.org.ID, backwards, time.Now().UTC()))
+	f.ok(f.s.tombstoneTx(tx, f.org.ID, []string{"twice", ids[0], "twice"}, time.Now().UTC()))
 	got, err := scanStrings(tx.Query(`SELECT revision||' '||subject FROM erased_subjects ORDER BY revision`))
 	f.ok(err)
 	want := []string{"41 earlier"}

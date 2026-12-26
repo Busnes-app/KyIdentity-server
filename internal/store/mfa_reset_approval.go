@@ -119,6 +119,9 @@ func (o *OrgStore) RequestMFAReset(userID, staffID string, audit *AuditEvent) (s
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
+		if err := requireUndeletedTx(tx, o.org, userID); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		if err := checkResetParticipant(tx, staffID, now, ErrRequesterNotEligible); err != nil {
 			return err

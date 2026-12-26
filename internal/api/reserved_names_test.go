@@ -113,6 +113,9 @@ func TestReservedStaffClaims(t *testing.T) {
 	if rr := staffRequest(t, srv, "POST", grants, member, "", grant, false); rr.Code != 403 || strings.Contains(rr.Body.String(), "step_up_required") {
 		t.Fatalf("customer authority: %d %s", rr.Code, rr.Body)
 	}
+	if rr := staffCall(t, srv, "POST", grants, session, "", strings.Replace(grant, "case-1", "asked by Appleby", 1)); rr.Code != 400 {
+		t.Fatalf("a case reference that is no ticket number: %d %s", rr.Code, rr.Body)
+	}
 	if rr := staffCall(t, srv, "POST", grants, session, "", grant); rr.Code != 200 {
 		t.Fatalf("staff grant: %d %s", rr.Code, rr.Body)
 	}
@@ -125,7 +128,7 @@ func TestReservedStaffClaims(t *testing.T) {
 			where = staff.Org()
 		}
 		events := staffAudit(t, db, where, action)
-		if len(events) != 1 || events[0].ActorID != staff.ID || strings.Contains(events[0].DetailsJSON, "Appleby") {
+		if len(events) != 1 || events[0].ActorID != staff.ID || strings.Contains(events[0].DetailsJSON, "Appleby") || strings.Contains(events[0].DetailsJSON, "reason") {
 			t.Fatalf("restricted audit %s: %+v", action, events)
 		}
 	}

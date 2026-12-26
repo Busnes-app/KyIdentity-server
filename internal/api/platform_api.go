@@ -110,6 +110,9 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("POST /platform/v1/orgs/{id}/members/{user_id}/disable", store.ScopeMembersWrite, h.holderWrite(h.setMember(false)))
 	route("POST /platform/v1/orgs/{id}/members/{user_id}/enable", store.ScopeMembersWrite, h.holderWrite(h.setMember(true)))
 	route("DELETE /platform/v1/orgs/{id}/members/{user_id}", store.ScopeMembersWrite, h.holderWrite(h.removeMember))
+	route("GET /platform/v1/orgs/{id}/deleted-members", store.ScopeMembersRead, h.listDeletedMembers)
+	route("POST /platform/v1/orgs/{id}/members/{user_id}/restore", store.ScopeMembersWrite, h.holderWrite(h.restoreMember))
+	route("POST /platform/v1/orgs/{id}/members/{user_id}/erase", store.ScopeMembersWrite, h.holderWrite(h.eraseMember))
 	route("POST /platform/v1/orgs/{id}/kypost/org-blocks-grant", store.ScopeKyPostOrgBlocks, h.holderWrite(h.issueOrgBlocksGrant))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { platformError(w, http.StatusNotFound, "not_found", nil) })
 	return withDeadline(h.admission.wrap(limitRequestBody(mux)), mux, requestDeadline)
@@ -338,6 +341,12 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 		return http.StatusConflict, "org_not_active", nil
 	case errors.Is(err, store.ErrNotPending):
 		return http.StatusConflict, "not_pending", nil
+	case errors.Is(err, store.ErrUserDeleted):
+		return http.StatusConflict, "member_deleted", nil
+	case errors.Is(err, store.ErrUserNotDeleted):
+		return http.StatusConflict, "member_not_deleted", nil
+	case errors.Is(err, store.ErrEraseConfirm):
+		return http.StatusBadRequest, "confirm_mismatch", nil
 	case errors.Is(err, store.ErrMemberState):
 		return http.StatusConflict, "member_state", nil
 	case errors.Is(err, store.ErrMailboxAddressSet):
@@ -647,15 +656,25 @@ func (h *PlatformHandler) holderWrite(next http.HandlerFunc) http.HandlerFunc {
 
 func (h *PlatformHandler) listMembers(w http.ResponseWriter, r *http.Request) {
 	members, err := h.store.Platform().PlatformMembers(r.PathValue("id"))
+	h.answerList(w, r, "platform.members_listed", members, len(members), err)
+}
+
+// listDeletedMembers lists the removed members who can still be given back.
+func (h *PlatformHandler) listDeletedMembers(w http.ResponseWriter, r *http.Request) {
+	members, err := h.store.Platform().DeletedMembers(r.PathValue("id"))
+	h.answerList(w, r, "platform.deleted_members_listed", members, len(members), err)
+}
+
+func (h *PlatformHandler) answerList(w http.ResponseWriter, r *http.Request, action string, members any, n int, err error) {
 	if err != nil {
 		status, code, _ := platformErrorFor(err)
 		if status == http.StatusInternalServerError {
-			log.Printf("platform api: list members: %v", err)
+			log.Printf("platform api: %s: %v", action, err)
 		}
 		platformError(w, status, code, nil)
 		return
 	}
-	h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.members_listed", "success", map[string]any{"count": len(members)})
+	h.observe(r, platformTokenFrom(r), r.PathValue("id"), action, "success", map[string]any{"count": n})
 	writePlatformJSON(w, http.StatusOK, map[string]any{"members": members})
 }
 
@@ -769,6 +788,31 @@ func (h *PlatformHandler) removeMember(w http.ResponseWriter, r *http.Request) {
 		return http.StatusOK, res, err
 	})
 	h.deliver(fresh, r, &m)
+}
+
+func (h *PlatformHandler) restoreMember(w http.ResponseWriter, r *http.Request) {
+	var m memberMail
+	m.send, m.mailErr = h.mailer()
+	fresh := h.writeBound(w, r, nil, "", func() bool { return true }, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		res, notice, err := h.store.Platform().RestoreMember(tx, now, h.caller(r), r.PathValue("id"), r.PathValue("user_id"))
+		m.notice = notice
+		return http.StatusOK, res, err
+	})
+	h.deliver(fresh, r, &m)
+}
+
+// eraseMember erases a removed member before the date. The holder types the member's address
+// and proves a second factor just now, as for a termination.
+func (h *PlatformHandler) eraseMember(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Confirm string `json:"confirm"`
+	}
+	ht, _ := r.Context().Value(holderKey{}).(holderToken)
+	proof := store.HolderTokenProof{UserID: ht.sub, ClientID: h.portalClient, JTI: ht.jti}
+	h.writeBound(w, r, &req, "", func() bool { return true }, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		res, err := h.store.Platform().EraseMember(tx, now, h.caller(r), r.PathValue("id"), r.PathValue("user_id"), req.Confirm, proof)
+		return http.StatusOK, res, err
+	})
 }
 
 // activationURLHeader carries a .test recipient's activation link on the create answer.

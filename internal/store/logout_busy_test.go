@@ -496,7 +496,7 @@ func TestGivenUpLogoutOfADeletedPerson(t *testing.T) {
 				f.deleteOrg()
 				want = ""
 			} else {
-				f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil))
+				f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil))
 			}
 			now := time.Now().UTC()
 			_, err := f.s.db.Exec(`UPDATE logout_deliveries SET created_at=?`, now.Add(-logoutWaitLimit-time.Hour))

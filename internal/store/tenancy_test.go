@@ -16,7 +16,7 @@ import (
 var (
 	orgOwnedTables = []string{"users", "directory_groups", "group_memberships", "account_sync_events", "audit_events",
 		"scim_user_links", "sync_delivery_attempts", "scim_connectors", "logout_deliveries", "sync_resource_state", "alerts",
-		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "keyring_transfer_ledger", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domains", "org_domain_overrides", "org_office_networks"}
+		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "keyring_transfer_ledger", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domains", "org_domain_overrides", "org_office_networks", "earlier_deletions"}
 	derivedTables = map[string]string{
 		"sessions": "users", "login_failures": "users", "native_devices": "users", "device_pairing_tokens": "users",
 		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users",
@@ -378,7 +378,7 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 	for _, table := range orgColumnTables {
 		tenancyExec(t, s, `ALTER TABLE `+table+` ADD COLUMN org_id TEXT DEFAULT '`+DefaultOrgID+`'`)
 	}
-	tenancyExec(t, s, `ALTER TABLE users ADD COLUMN mailbox_address TEXT`, `ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE users ADD COLUMN email_named TEXT NOT NULL DEFAULT ''`, `ALTER TABLE oauth_clients ADD COLUMN id_token_signed_response_alg TEXT NOT NULL DEFAULT ''`, clientRegionOriginsSQL)
+	tenancyExec(t, s, `ALTER TABLE users ADD COLUMN mailbox_address TEXT`, `ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE users ADD COLUMN email_named TEXT NOT NULL DEFAULT ''`, `ALTER TABLE users ADD COLUMN deleted_at BIGINT`, `ALTER TABLE users ADD COLUMN erase_after BIGINT`, `ALTER TABLE oauth_clients ADD COLUMN id_token_signed_response_alg TEXT NOT NULL DEFAULT ''`, clientRegionOriginsSQL)
 	stamp := "DATETIME"
 	if s.postgres {
 		stamp = "TIMESTAMPTZ"
@@ -398,7 +398,7 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 	copyFixture(t, s)
 	takeBack()
 	tenancyExec(t, s, `DROP TABLE app_session_links`, `ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`, `DROP VIEW mfa_session_access_v2`, `DROP VIEW enrolled_factors_v2`, `ALTER TABLE native_devices DROP COLUMN paired_at_ms`,
-		`ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE users DROP COLUMN email_unsettled`, `ALTER TABLE users DROP COLUMN email_named`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
+		`ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE users DROP COLUMN email_unsettled`, `ALTER TABLE users DROP COLUMN email_named`, `ALTER TABLE users DROP COLUMN deleted_at`, `ALTER TABLE users DROP COLUMN erase_after`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
 		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`,
 		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE user_authority`, `DROP TABLE session_authority`, `DROP TABLE opaque_records`, `DROP TABLE recovery_proofs`, `DROP TABLE recovery_outbox`,
 		`ALTER TABLE account_sync_events DROP COLUMN refused_at`, `ALTER TABLE account_tokens DROP COLUMN recipient`)

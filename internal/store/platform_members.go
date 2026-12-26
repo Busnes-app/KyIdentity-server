@@ -63,7 +63,7 @@ func (p *PlatformStore) PlatformMembers(org string) ([]PlatformMember, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := p.s.db.Query(`SELECT `+userColumns+` FROM users WHERE org_id=? AND role='user' ORDER BY email, id`, org)
+	rows, err := p.s.db.Query(`SELECT `+userColumns+` FROM users WHERE org_id=? AND role='user' AND erase_after IS NULL ORDER BY email, id`, org)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +247,9 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 		return 0, nil, nil, nil, err
 	}
 	if existing != nil {
+		if existing.Org().id == org && existing.EraseAfter != nil {
+			return 0, nil, nil, nil, ErrUserDeleted // RestoreMember or EraseMember first
+		}
 		// The same member only by sign-in email: a username left at an old address is not.
 		if existing.Org().id != org || existing.Role != "user" || existing.Email != email {
 			return 0, nil, nil, nil, ErrEmailInUse
@@ -362,6 +365,9 @@ func (p *PlatformStore) SetMemberEnabled(tx *sql.Tx, now time.Time, c PlatformCa
 	if enable && status != "active" {
 		return nil, nil, ErrOrgNotActive
 	}
+	if u.EraseAfter != nil {
+		return nil, nil, ErrUserDeleted
+	}
 	if u.Pending || u.SourceConnectorID != "" {
 		return nil, nil, ErrMemberState
 	}
@@ -383,9 +389,40 @@ func (p *PlatformStore) SetMemberEnabled(tx *sql.Tx, now time.Time, c PlatformCa
 	return &MemberResult{u.ID, memberStatus(stored)}, notice, nil
 }
 
-// RemoveMember deletes a member through the usual deletion, so apps are deprovisioned.
+// DeletedMember is one row of GET /orgs/{id}/deleted-members.
+type DeletedMember struct {
+	UserID     string    `json:"user_id"`
+	Email      string    `json:"email"`
+	DeletedAt  time.Time `json:"deleted_at"`
+	EraseAfter time.Time `json:"erase_after"`
+}
+
+// DeletedMembers lists a customer org's removed members who wait for their erasure.
+func (p *PlatformStore) DeletedMembers(org string) ([]DeletedMember, error) {
+	if _, _, err := customerOrgTx(p.s.db, org); err != nil {
+		return nil, err
+	}
+	users, err := p.s.Org(OrgID{org}).DeletedUsers()
+	out := []DeletedMember{}
+	for _, u := range users {
+		if u.Role == "user" {
+			out = append(out, DeletedMember{u.ID, u.Email, u.DeletedAt, u.EraseAfter})
+		}
+	}
+	return out, err
+}
+
+// RemovedMember is the answer of RemoveMember: EraseAfter is when the account is erased,
+// absent for one that was never activated and is erased already.
+type RemovedMember struct {
+	MemberResult
+	EraseAfter *time.Time `json:"erase_after,omitempty"`
+}
+
+// RemoveMember deletes a member through the usual deletion: their access ends in every app,
+// and RestoreMember can give the account back until it is erased.
 // The account holder cannot be removed (ErrAccountHolder).
-func (p *PlatformStore) RemoveMember(tx *sql.Tx, now time.Time, c PlatformCaller, org, userID string) (*MemberResult, *HolderNotice, error) {
+func (p *PlatformStore) RemoveMember(tx *sql.Tx, now time.Time, c PlatformCaller, org, userID string) (*RemovedMember, *HolderNotice, error) {
 	u, _, holder, err := memberTx(tx, org, userID)
 	if err != nil {
 		return nil, nil, err
@@ -393,14 +430,49 @@ func (p *PlatformStore) RemoveMember(tx *sql.Tx, now time.Time, c PlatformCaller
 	if u.ID == holder {
 		return nil, nil, ErrAccountHolder
 	}
-	if err := p.s.deleteUserTx(tx, org, u, now); err != nil {
+	at, err := p.s.deleteUserTx(tx, org, u, c.TokenID, now)
+	if err != nil {
 		return nil, nil, erasureError(err)
 	}
 	notice, err := memberWriteTx(tx, now, c, org, holder, u, "removed")
 	if err != nil {
 		return nil, nil, err
 	}
-	return &MemberResult{u.ID, "removed"}, notice, nil
+	return &RemovedMember{MemberResult{u.ID, "removed"}, at}, notice, nil
+}
+
+// RestoreMember gives a removed member's account back; it needs a free seat.
+func (p *PlatformStore) RestoreMember(tx *sql.Tx, now time.Time, c PlatformCaller, org, userID string) (*MemberResult, *HolderNotice, error) {
+	_, _, holder, err := memberTx(tx, org, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	u, err := p.s.restoreUserTx(tx, org, userID, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	notice, err := memberWriteTx(tx, now, c, org, holder, u, "restored")
+	if err != nil {
+		return nil, nil, err
+	}
+	return &MemberResult{u.ID, memberStatus(u)}, notice, nil
+}
+
+// EraseMember erases a removed member now. The holder proved a second factor just now
+// (CheckHolderStepUp) and typed the member's address.
+func (p *PlatformStore) EraseMember(tx *sql.Tx, now time.Time, c PlatformCaller, org, userID, confirm string, proof HolderTokenProof) (*MemberResult, error) {
+	if err := p.CheckHolderStepUp(tx, now, org, proof.UserID, proof.ClientID, proof.JTI); err != nil {
+		return nil, err
+	}
+	if _, _, _, err := memberTx(tx, org, userID); err != nil {
+		return nil, err
+	}
+	audit := c.audit("account.erased", userID, "user", now)
+	setAuditDetails(audit, map[string]any{"by": proof.UserID})
+	if err := p.s.eraseDeletedUserTx(tx, org, userID, confirm, audit, now); err != nil {
+		return nil, err
+	}
+	return &MemberResult{userID, "erased"}, nil
 }
 
 // queueCustomerMemberEventTx queues org.member_changed for a customer org's member; other

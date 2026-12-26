@@ -76,7 +76,7 @@ var replicaPerHost = []string{
 	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "PostgresPools", "MaxInflightRequests", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
 	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL",
-	"PlatformPortalClientID", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "DomainResolver", "SMSSender", "RecoveryTextsPerDay", "ActivationSink", "Verify", "Email", "PurgeKeys",
+	"PlatformPortalClientID", "EraseEarlierDeletions", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "DomainResolver", "SMSSender", "RecoveryTextsPerDay", "ActivationSink", "Verify", "Email", "PurgeKeys",
 }
 
 // The key files' public halves, reported under the variables that name the files.

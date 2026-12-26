@@ -107,7 +107,7 @@ func restoredNameApp(t *testing.T, names int) (e *Engine, s *store.Store, sys *s
 	}
 	settle(t, s, sys.ID, e)
 	for _, id := range backup {
-		if err := s.DefaultOrg().DeleteUserWithSyncEvents(id, nil); err != nil {
+		if err := s.DefaultOrg().DeleteUserAtOnceForTest(id, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

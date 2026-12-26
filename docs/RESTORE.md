@@ -319,13 +319,16 @@ Stop every KyIdentity replica **and every relying app** before a whole-install r
 Keep customer traffic closed throughout reconciliation. A capsule cannot establish
 which organisations or subjects were cancelled or erased after it was taken.
 
-Before you start, know three things:
+Before you start, know four things:
 
 - **The server's clock must be right.** Versions sent to the apps after a restore start from
   the current time. With a clock that is behind, an app can take a new update for an old one.
 - **Apps don't replace their organisation cache on their own yet** (step 2). Until an app does,
   its organisation polls answer `409 org_resync_required` and it learns of no change, so its
   stored position has to be reset before you reopen it. Most apps have no setting for that.
+- **Somebody erased after the capsule is here again,** waiting or even active. Never restore such an
+  account: the apps deleted its data and refuse its ID for good. Delete it if it is active, then
+  *Erase now*. No account is erased by itself in the first 7 days after a restore.
 - **An organisation created after the capsule is unknown to the restored server,** and creating
   it again gives it a new ID. Its data in the apps stays under the old one. Compare billing's
   list with the restored one, and keep the apps' data of a missing organisation: missing

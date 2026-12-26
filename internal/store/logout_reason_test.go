@@ -194,7 +194,7 @@ func TestLogoutReasonByCause(t *testing.T) {
 		{"signed out", func(f *reasonFixture) { f.ok(f.o.RevokeSession(f.member.ID, f.session, nil)) }, person, person},
 		{"signed out everywhere", func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, person, person},
 		{"disabled", func(f *reasonFixture) { f.disable() }, person, person},
-		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, person, person},
+		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, person, person},
 		{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, again, again},
 		{"one person loses the app", func(f *reasonFixture) {
 			tenancyExec(f.t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='app'`)
@@ -230,7 +230,7 @@ var personEnds = []struct {
 	other string // what the untouched app still has
 }{
 	{"disabled", func(f *reasonFixture) { f.disable() }, ""},
-	{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, ""},
+	{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, ""},
 	{"signed out everywhere", func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, ""},
 	{"other sessions signed out", func(f *reasonFixture) { f.ok(f.o.RevokeOtherSessions(f.member.ID, uuid.NewString(), nil)) }, ""},
 	{"account ends", func(f *reasonFixture) {

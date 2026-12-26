@@ -32,6 +32,8 @@ type Engine struct {
 	mailSource    mail.Source
 	// multiTenant adds org_id to signed suite webhook bodies; see SetMultiTenant.
 	multiTenant bool
+	// eraseEarlier also erases people deleted before schema version 71; see SetEraseEarlierDeletions.
+	eraseEarlier bool
 	// issuerURL is where an erase notice tells members to sign in; see SetIssuerURL.
 	issuerURL string
 	// platformEventsURL receives the events to billing; see SetPlatformEventsURL.
@@ -44,6 +46,10 @@ func (e *Engine) SetIssuerURL(u string) { e.issuerURL = u }
 
 // SetMultiTenant turns on org_id in signed suite webhook bodies. Call it before the worker.
 func (e *Engine) SetMultiTenant(on bool) { e.multiTenant = on }
+
+// SetEraseEarlierDeletions allows the erasure of people deleted before schema version 71. Call it
+// before the worker.
+func (e *Engine) SetEraseEarlierDeletions(on bool) { e.eraseEarlier = on }
 
 // SetMailSource must run before starting the worker.
 func (e *Engine) SetMailSource(source mail.Source) { e.mailSource = source }
@@ -85,12 +91,6 @@ func (e *Engine) CreateUserAndQueueSyncEvents(org *store.OrgStore, user *store.U
 // were protecting, and notifies every connector holding the account.
 func (e *Engine) ResetUserMFAAndRevoke(org *store.OrgStore, userID string, audit *store.AuditEvent) error {
 	return org.ResetUserMFA(userID, audit)
-}
-
-// DeleteUserAndQueueSyncEvents removes a user and queues its deletion atomically, so a
-// downstream product cannot retain an account when the source deletion succeeds.
-func (e *Engine) DeleteUserAndQueueSyncEvents(org *store.OrgStore, userID string, audit *store.AuditEvent) error {
-	return org.DeleteUserWithSyncEvents(userID, audit)
 }
 
 // SCIM Schema URIs and standard types (RFC 7643 / RFC 7644)
@@ -842,13 +842,18 @@ func (e *Engine) runAlerts(ctx context.Context) {
 		log.Printf("alert mail settings unreadable: %v", err)
 		return
 	}
-	if _, err := e.store.DeliverAlerts(ctx, now, alertSender(settings)); err != nil && ctx.Err() == nil {
+	send := alertSender(settings)
+	if _, err := e.store.DeliverAlerts(ctx, now, func(to, subject, body string) error {
+		if err := send(to, subject, body); err != nil {
+			return errors.New(mail.SafeError(err)) // stored and shown: a relay's answer can repeat the address
+		}
+		return nil
+	}); err != nil && ctx.Err() == nil {
 		log.Printf("alert delivery failed: %v", err)
 	}
 	if settings == nil {
 		return
 	}
-	send := alertSender(settings)
 	if err := e.store.DeliverHeldNotices(ctx, now, func(to, subject, body string) error {
 		err := send(to, subject, body)
 		if err != nil {
@@ -890,6 +895,11 @@ func (e *Engine) reconcileTick(ctx context.Context) {
 		if _, err := e.store.Platform().EndDueExports(); err != nil && ctx.Err() == nil {
 			log.Printf("export follow-up failed: %v", err)
 		}
+	}
+	if n, err := e.store.Platform().EraseDueUsers(ctx, e.eraseEarlier); err != nil && ctx.Err() == nil {
+		log.Printf("erasure of deleted accounts failed: %v", err)
+	} else if n > 0 {
+		log.Printf("erased %d deleted accounts", n)
 	}
 	if err := e.store.ScheduleReconcileJobs(time.Now().UTC()); err != nil && ctx.Err() == nil {
 		log.Printf("reconciliation scheduling failed: %v", err)

@@ -60,7 +60,7 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 			}
 			var err error
 			if deleted {
-				err = s.DefaultOrg().DeleteUserWithSyncEvents(lost.ID, nil)
+				err = s.DefaultOrg().DeleteUserAtOnceForTest(lost.ID, nil)
 			} else {
 				err = s.DefaultOrg().SetAppAssignment(app, "users", lost.ID, false, nil)
 			}

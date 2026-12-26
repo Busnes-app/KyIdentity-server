@@ -12,7 +12,9 @@ Events from before schema version 70 lost the usernames, device names and mail a
 they held at the upgrade. Every event stays, with its time, action, IDs and outcome.
 Events recorded before the version of 12 December 2026 also hold the caller's IP address
 and user agent. The upgrade leaves those, because they are evidence; they go when the event
-is deleted after 180 days.
+is deleted after 180 days. For a staff exception (a reserved name or a custom domain) the event
+holds the ticket number; the explanation is in the ticket. Schema version 71 took what staff
+had typed out of older events, and the source address out of older login alerts.
 
 The audit log page filters by actor (id or username), target id, action prefix (for
 example `oauth.` covers every OAuth event), outcome and a time range entered in the
@@ -90,7 +92,8 @@ staff administrators see a standing notice on Applications until one of them get
 and `kyidentity_alert_recipients` on the metrics listener counts those who do; nothing is
 refused meanwhile. Mail goes through the existing relay when one is
 configured, with growing retry delays and a visible failure after eight attempts, so a
-broken relay or a missing configuration shows on the alert rather than silently
+broken relay or a missing configuration shows on the alert (the relay's answer as its
+code only, because it can repeat an address) rather than silently
 dropping it. Administrators and auditors read the inbox (`GET /api/admin/alerts`), only
 administrators acknowledge (`POST /api/admin/alerts/{id}/acknowledge`), and both
 settings changes and acknowledgements are audited. Resolved alerts and finished

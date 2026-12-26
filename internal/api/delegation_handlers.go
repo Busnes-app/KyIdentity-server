@@ -50,6 +50,8 @@ func (h *AdminHandler) SetDelegations(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrStaffName):
 		writeNameError(w, err)
 		return
+	case writeUserDeleted(w, err):
+		return
 	case errors.Is(err, store.ErrUserMissing):
 		http.Error(w, `{"error":"user_not_found"}`, http.StatusNotFound)
 		return

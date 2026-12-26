@@ -207,6 +207,9 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 	if u == nil {
 		return nil, false, ErrNotFound
 	}
+	if u.EraseAfter != nil {
+		return nil, false, ErrUserDeleted
+	}
 	old := u.MailboxAddress
 	// Allocation, not an address suffix or a user-supplied profile field, proves a
 	// suite primary address. An idempotent staff rebind can repair pre-policy rows.

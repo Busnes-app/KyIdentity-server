@@ -187,6 +187,9 @@ type Config struct {
 	// opts in POST /api/auth/termination/request and suspended kyt_ redemption when billing
 	// has a live redemption path (multi-tenant only; requires platform listener and portal client).
 	TerminationGrantsEnabled bool
+	// EraseEarlierDeletions is KYIDENTITY_ERASE_EARLIER_DELETIONS (default false): also erase the
+	// data of people deleted before schema version 71. Only a hosted server has any.
+	EraseEarlierDeletions bool
 	// OrgOfficeNetworks is KYIDENTITY_ORG_OFFICE_NETWORKS (on/off, default off): customer
 	// office networks (docs/OFFICE-NETWORKS.md), multi-tenant only. Off is the kill switch:
 	// declared ranges are kept but nothing matches them and no route accepts a new one.
@@ -578,6 +581,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	eraseEarlierDeletions, err := loadBool("KYIDENTITY_ERASE_EARLIER_DELETIONS")
+	if err != nil {
+		return nil, err
+	}
 	orgOfficeNetworks, officeEdge, err := loadOfficeNetworks(tenancy)
 	if err != nil {
 		return nil, err
@@ -651,6 +658,7 @@ func Load() (*Config, error) {
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
 		TerminationGrantsEnabled:   terminationGrantsEnabled,
+		EraseEarlierDeletions:      eraseEarlierDeletions,
 		OrgOfficeNetworks:          orgOfficeNetworks,
 		OfficeEdgeCIDRs:            officeEdge,
 		HostedSMTP:                 hostedSMTP,

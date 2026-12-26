@@ -199,6 +199,13 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 				return err
 			}
 		}
+		// Whoever deleted an account did so on the server that made the backup, and its clock
+		// went on: a restored one leaves time to look before it erases anybody.
+		for _, table := range []string{"users", "earlier_deletions"} {
+			if _, err := tx.Exec(eraseNoSooner(table, "unixepoch()")); err != nil {
+				return err
+			}
+		}
 		// Every undelivered provisioning event is closed out rather than deleted: an
 		// operator reading the outbox after a restore should see why nothing was sent,
 		// and reconciliation re-derives the work. Back-channel logouts are the opposite

@@ -270,7 +270,7 @@ keys in `KYIDENTITY_PURGE_KEYS_FILE`.
 
 Per host, free to differ: port and listen host, data directory and SQLite path, the
 database URL (host lists may differ), key file paths, `TRUSTED_PROXY_CIDRS` and
-`KYIDENTITY_FORWARDED_HEADER` (single-tenant only), `KYIDENTITY_PLATFORM_LISTEN`, `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID` and `KYIDENTITY_DOMAIN_RESOLVER` (multi-tenant only), `KYIDENTITY_BACKUP_DIR`/`_KEEP`, `BOOTSTRAP_ADMIN_*` and
+`KYIDENTITY_FORWARDED_HEADER` (single-tenant only), `KYIDENTITY_PLATFORM_LISTEN`, `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`, `KYIDENTITY_DOMAIN_RESOLVER` and `KYIDENTITY_ERASE_EARLIER_DELETIONS` (multi-tenant only; one replica that has it on erases for all), `KYIDENTITY_BACKUP_DIR`/`_KEEP`, `BOOTSTRAP_ADMIN_*` and
 `KYIDENTITY_RECOVERY_KEY_ID`, so the rolling recovery-key replacement under Keys still works.
 
 Each value is an HMAC under a subkey of the encryption key, so someone who can read the

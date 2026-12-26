@@ -223,3 +223,68 @@ func (s *Store) AuditDetailsNamingPeopleForTest() ([]string, error) {
 	}
 	return found, rows.Err()
 }
+
+// DeleteUserAtOnceForTest is a deletion as releases before schema version 71 made it: the
+// account row goes at once and the apps are told user.deleted. People deleted so still exist.
+// Every connector that holds the account gets a deletion through its desired state, so
+// completion stays visible afterwards; connectors with no recorded account get a bare
+// deletion in case they hold one from whole-directory delivery that predates tracking.
+func (o *OrgStore) DeleteUserAtOnceForTest(userID string, audit *AuditEvent) error {
+	if !testing.Testing() {
+		panic("store: DeleteUserAtOnceForTest outside a test binary")
+	}
+	tx, err := o.beginCustomerWrite()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, o.org, userID))
+	if err != nil {
+		return err
+	}
+	if u == nil {
+		return sql.ErrNoRows
+	}
+	if err := o.s.deleteUserAtOnceTx(tx, o.org, u, time.Now().UTC()); err != nil {
+		return err
+	}
+	if err := recordAuditInOrgTx(tx, o.org, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// deleteUserAtOnceTx is DeleteUserAtOnceForTest's deletion of u, read in tx.
+func (s *Store) deleteUserAtOnceTx(tx *sql.Tx, org string, u *User, now time.Time) error {
+	userID := u.ID
+	if u.Role == "admin" && u.Status == "active" {
+		if err := requirePermanentAdminTx(tx, `id<>?`, userID); err != nil {
+			return err
+		}
+	}
+	if err := offboardUserTx(tx, u, true, now); err != nil {
+		return err
+	}
+	strangers, err := scanStrings(tx.Query(`SELECT s.id FROM paired_systems s WHERE s.status<>'disabled'
+ AND NOT EXISTS(SELECT 1 FROM sync_resource_state st WHERE st.system_id=s.id AND st.resource_id=? AND st.kind='user') ORDER BY s.id`, userID))
+	if err != nil {
+		return err
+	}
+	// The bare deletion is recorded as a target too, so the completion view cannot claim
+	// every connector is done while it is still queued.
+	for _, sys := range strangers {
+		if _, err := tx.Exec(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,?,?,'user',FALSE,FALSE,0)`, org, sys, userID); err != nil {
+			return err
+		}
+		if err := insertResourceEventTx(tx, sys, userID, "user.deleted", scimInactivePayload(userID), 0, now); err != nil {
+			return err
+		}
+	}
+	if err := s.retireAccountAddressesTx(tx, org, userID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM users WHERE org_id = ? AND id = ?`, org, userID); err != nil {
+		return err
+	}
+	return reconcileOrgProvisioningTx(tx, now, org)
+}

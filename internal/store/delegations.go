@@ -76,6 +76,9 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 		if !exists {
 			return ErrUserMissing
 		}
+		if err := requireUndeletedTx(tx, o.org, userID); err != nil {
+			return err
+		}
 		// The same set, in any order or with repeats, changes nothing: no write, no
 		// revocation and no audit row.
 		before, err := delegationSetTx(tx, userID)

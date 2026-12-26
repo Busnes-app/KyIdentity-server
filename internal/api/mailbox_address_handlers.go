@@ -33,6 +33,7 @@ func (h *AdminHandler) PutMailboxAddress(w http.ResponseWriter, r *http.Request)
 	event := h.audit.Prepare("admin.user_mailbox_address_changed", admin.ID, admin.Username, id, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	user, changed, err := orgStore(r).SetMailboxAddress(id, req.MailboxAddress, true, event.Row)
 	switch {
+	case writeUserDeleted(w, err):
 	case errors.Is(err, store.ErrNotFound):
 		writeAPIError(w, http.StatusNotFound, "user_not_found", "")
 	case errors.Is(err, store.ErrMailboxDomain):

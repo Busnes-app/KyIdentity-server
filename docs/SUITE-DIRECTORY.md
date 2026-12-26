@@ -235,9 +235,16 @@ Do not roll out enforcement cell-wide until every native mail claim, send-as pro
 ### Staff review
 
 - `GET /api/admin/reserved-names/report` with `X-Ky-Org` inventories the directory in pages of at most 100 accounts. Pass `next_cursor` back as `cursor` and restart if `policy_revision` changes. It returns target IDs, fields, statuses and matched rule IDs, not raw names, and does not change claims. Each downstream app must inventory its own addresses and sender records separately.
-- `POST /api/admin/reserved-names/exceptions` requires platform-admin step-up. After verification, submit `org_id`, `target`, `claim` (the exact stored field/value and sender `address` if applicable), `reason`, and `case_reference`. Revoke with stepped-up `DELETE /api/admin/reserved-names/exceptions/{id}`. Grants expire after seven days, never permit operator-only addresses, and stop matching if another rule hits. Local writes consume them atomically; suite use is bound to the pending claim UUID. Record sensitive evidence in the referenced staff case, not in the reason.
+- `POST /api/admin/reserved-names/exceptions` requires platform-admin step-up. After verification, submit `org_id`, `target`, `claim` (the exact stored field/value and sender `address` if applicable), and `case_reference` (see [Case references](#case-references)). Revoke with stepped-up `DELETE /api/admin/reserved-names/exceptions/{id}`. Grants expire after seven days, never permit operator-only addresses, and stop matching if another rule hits. Local writes consume them atomically; suite use is bound to the pending claim UUID. Record sensitive evidence in the referenced staff case, not in the reason.
 - For an existing account/org use its ID. For a provisional local claim, use `prefix:hex(SHA-256(parts joined with the NUL byte))`. `member-create` takes the normalized sign-in email, `admin-create` the requested stored username, and `scim-create` the connector ID and external ID. Uncreated orgs and holders use empty `org_id` with `org-create` or `holder-create`, with billing reference and normalized holder email as the parts. Preflight remains unavailable for a reserved address even if staff preapproved a specific write; use the original authorized provisioning flow for that case.
 - Stepped-up platform staff can add an exact rule with `POST /api/admin/reserved-names/rules` (`org_id`, `value`), and remove it with `DELETE /api/admin/reserved-names/rules/{id}` (the same `org_id`). Empty `org_id` means a deployment-wide rule. These additions cannot remove the built-in list. The hosted platform has no tenant-admin rule editor.
+
+### Case references
+
+`case_reference` is required and is the number of the ticket that explains the decision: at
+most 40 letters, digits, `-`, `#` or `/`, with at least one digit. It is all the audit log
+keeps, so the explanation belongs in the ticket. Never put a name, an address or a phone
+number into it. A `reason` that an older script still sends is accepted and dropped.
 
 ## Custom email domains (hosted only)
 
@@ -262,10 +269,11 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
   the install. No other org may add a subdomain of a bound domain.
 - **Staff** (platform administrator, staff org): `GET /api/admin/custom-domains[?domain=]`;
   with step-up, `PUT /api/admin/custom-domains/settings` `{"enabled"}`,
-  `POST /api/admin/custom-domains/overrides` `{"org_id","domain","reason","case_reference"}`
+  `POST /api/admin/custom-domains/overrides` `{"org_id","domain","case_reference"}`
   (a lookalike domain for one org, for the rules it matches now, spent by one add or
   expired after 7 days), `DELETE /api/admin/custom-domains/overrides/{id}` and
-  `POST /api/admin/custom-domains/{id}/end` `{"reason","case_reference"}`. Every change is
+  `POST /api/admin/custom-domains/{id}/end` `{"case_reference"}`
+  ([Case references](#case-references)). Every change is
   audited in the org's log and, for staff actions, the staff org's. Cases for staff
   (both proofs present, a parent over another org's subdomain) are
   `custom_domain.review_needed` audit rows.
@@ -476,7 +484,8 @@ second `emails` entry:
   another account has it or an administrator's is managed here: the refused value stays as it was
   (`emailKept`, `usernameKept`, `displayNameKept`). An upstream may repeat that,
   and its update that enables the account again is treated the same way. The next one that only
-  changes the email gets the `409`.
+  changes the email gets the `409`. A deleted account that can still be restored keeps all three
+  whatever the upstream sends, and only its active flag changes.
   Whenever another email was named and the present one stays, for whatever reason the change was
   refused (another account has the email, the account is an administrator's, or something else in
   the same request can't be applied), and whether or not KyPost has the account, it
@@ -832,7 +841,9 @@ rest.
 
 ### `GET /api/suite/erased`
 
-The people who used Delete everything (tenancy design, amendment 2026-11-21), and every
+The people who used Delete everything (tenancy design, amendment 2026-11-21), those whose
+account was deleted and whose 30 days are over
+([Deleting an account](ACCOUNTS-AND-ACCESS.md#deleting-an-account)), and every
 person of an organisation deleted after its account holder asked. Same authentication, rate
 limit and `no-store`. `404 {"error":"not_found"}` in a single-tenant install.
 
@@ -865,8 +876,9 @@ erasure covers, one line per entry: kind (`mailbox`, `subject` or `user`), tab, 
 for a `subject`), tab, ID, line feed. The lines ascend in byte order and none comes twice.
 
 KyIdentity signs only what it recorded as erased itself: the organisation is `deleted` (so
-its export window is over), or the member used Delete everything. Every listed subject must be
-one of that organisation's erased or deleted accounts. The answer:
+its export window is over), or the member is erased: they used Delete everything, or an
+administrator deleted them and the 30 days are over. Every listed subject must be one of that
+organisation's erased or deleted accounts. The answer:
 
 ```json
 {"order": "<base64>", "key_id": 1, "ed25519": "<base64, 64 bytes>", "slhdsa": "<base64, 16224 bytes>"}
@@ -889,7 +901,7 @@ A refusal is `409 {"error":"<reason>"}`, and nothing is signed:
 | Reason | Meaning |
 |---|---|
 | `not_erased` | KyIdentity has not recorded this organisation or member as erased |
-| `current_account` | the list has somebody who has an account now |
+| `current_account` | the list has somebody who has an account now, also a deleted one that can still be restored |
 | `unknown_member` | the list has somebody this organisation never had |
 | `other_members` | a member's list has another person, or not the member |
 | `other_issuer` | an issuer that is not this install |
@@ -905,9 +917,11 @@ cannot be stored is not sent. Each refusal also raises the `purge_refused` alert
 ### `user.erased`
 
 A signed suite webhook, sent to every enabled suite app when a member deletes their own
-account. The body is the bare inactive SCIM user (`id`, `externalId`, `active: false`) with
+account, or when an account somebody else deleted is erased at the end of its 30 days. Until then
+the person is only inactive (`access_ended`) and can come back; after it, never under this ID. The body is the bare inactive SCIM user (`id`, `externalId`, `active: false`) with
 `org_id`, covered by the `ky-primitives/syncauth` signature with the event type. It means
-"delete this person's data"; `user.deleted` keeps meaning "disable". Apply it idempotently
+"delete this person's data"; `user.deleted` keeps meaning "disable for good". The hosted platform
+sends that only to repeat an older one; a self-hosted install sends it instead of `user.erased`. Apply it idempotently
 and answer `2xx` (or `404` for a person you never held); it is retried until then. Generic
 SCIM and Active Directory targets get `user.deleted` instead.
 

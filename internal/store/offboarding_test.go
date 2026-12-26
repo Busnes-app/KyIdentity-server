@@ -77,7 +77,7 @@ func TestDeletingRevokesAccessQueuesLogoutAndKeepsCompletionState(t *testing.T) 
 	}
 	jti, _, _ := seedGrants(t, s, u.ID, sess, "tok")
 
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.DefaultOrg().GetUserByID(u.ID); got != nil {
@@ -147,7 +147,7 @@ func TestDeletionRollsBackWhenTheAuditRowCannotBeWritten(t *testing.T) {
 	if _, err := s.EnsureClientSession("app", sess, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, poisonedAudit(t, s, "admin.user_deleted", u.ID)); err == nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, poisonedAudit(t, s, "admin.user_deleted", u.ID)); err == nil {
 		t.Fatal("deletion succeeded without its audit row")
 	}
 	if got, _ := s.DefaultOrg().GetUserByID(u.ID); got == nil {
@@ -240,7 +240,7 @@ func TestUntrackedHolderKeepsDeletionOutOfComplete(t *testing.T) {
 	if err := s.CreatePairedSystem(&PairedSystem{ID: "untracked", Name: "untracked", SystemType: "scim", CallbackURL: "https://untracked.example/scim", Status: "active"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE account_sync_events SET status='delivered' WHERE user_id=? AND system_id='tracked'`, u.ID); err != nil {
