@@ -338,6 +338,8 @@ var orgSQLAllowlist = map[string]string{
 	"migrateOrgIDRequiredPostgres":                  "migration: lifts and restores the alerts org_id trigger around the platform-alert move",
 	"Store.DeliverHeldNotices":                      "one worker for the whole server; a notice names its account by ID",
 	"Store.AuditDetailsNamingPeopleForTest":         "test helper: every account and audit row of a test database",
+	"cleanStaffText":                                "migration: takes staff's free text out of every org's audit rows",
+	"cleanLoginAlertKeys":                           "migration: takes source addresses out of every org's login alerts",
 	"migrateAuditNames":                             "migration: takes names out of every org's audit rows",
 	"migrateMailUsers":                              "migration: adds users.email_unsettled for every org",
 	"migrateMailUsersPostgres":                      "migration: adds users.email_unsettled for every org",
