@@ -66,6 +66,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 	case errors.Is(err, store.ErrDomainUnavailable):
 		writeAPIError(w, http.StatusConflict, "domain_unavailable", domainUnavailableText)
+	case errors.Is(err, store.ErrDomainChanged):
+		writeAPIError(w, http.StatusConflict, "domain_changed", "This domain has changed since the page was loaded. Nothing was ended.")
 	case errors.Is(err, store.ErrRotationUnavailable):
 		writeAPIError(w, http.StatusConflict, "rotation_unavailable", "A new signing key can be requested once this domain is verified and its DKIM records are ready.")
 	case errors.Is(err, store.ErrRotationOpen):
@@ -297,8 +299,8 @@ func (h *CustomDomainHandler) StaffOverride(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]string{"id": id})
 }
 
-// StaffEnd is POST /api/admin/custom-domains/{id}/end {"case_reference"}, behind
-// step-up.
+// StaffEnd is POST /api/admin/custom-domains/{id}/end {"state","case_reference"},
+// behind step-up. state is the one the caller saw; another one now is refused.
 func (h *CustomDomainHandler) StaffEnd(w http.ResponseWriter, r *http.Request) {
 	u, actor := h.staff(w, r)
 	if u == nil {
@@ -306,12 +308,13 @@ func (h *CustomDomainHandler) StaffEnd(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Reason string `json:"reason"` // older callers send it; it is dropped
+		State  string `json:"state"`
 		Case   string `json:"case_reference"`
 	}
 	if !decodeNameRequest(w, r, &req) {
 		return
 	}
-	if err := h.store.Platform().EndDomainBinding(r.Context(), u.Org(), r.PathValue("id"), req.Case, actor); err != nil {
+	if err := h.store.Platform().EndDomainBinding(r.Context(), u.Org(), r.PathValue("id"), req.State, req.Case, actor); err != nil {
 		writeDomainError(w, err)
 		return
 	}

@@ -277,8 +277,9 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
   `POST /api/admin/custom-domains/overrides` `{"org_id","domain","case_reference"}`
   (a lookalike domain for one org, for the rules it matches now, spent by one add or
   expired after 7 days), `DELETE /api/admin/custom-domains/overrides/{id}` and
-  `POST /api/admin/custom-domains/{id}/end` `{"case_reference"}`
-  ([Case references](#case-references)). Every change is
+  `POST /api/admin/custom-domains/{id}/end` `{"state","case_reference"}`
+  ([Case references](#case-references)). `state` is the one the list showed; if the domain has
+  another one by now, nothing ends and the answer is 409 `domain_changed`. Every change is
   audited in the org's log and, for staff actions, the staff org's. The list also carries
   `reviews`, the open cases (both proofs present, or a parent over another org's subdomain),
   each with the claim and who holds the domain, and `overrides`, the exceptions that are

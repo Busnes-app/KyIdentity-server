@@ -532,10 +532,10 @@ func TestCustomDomainRemovalAndErasure(t *testing.T) {
 	}
 	// Staff end a binding with a ticket number.
 	d2 := f.mustAdd(org, h, "staff-end.com")
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, "abuse by J. Smith", &AuditEvent{ActorID: f.admin.ID}); !isInput(err) {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, DomainPending, "abuse by J. Smith", &AuditEvent{ActorID: f.admin.ID}); !isInput(err) {
 		t.Fatalf("end without a ticket number: %v", err)
 	}
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, "case-9", &AuditEvent{ActorID: f.admin.ID}); err != nil || f.state(org, d2.ID) != DomainRemoved {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, DomainPending, "case-9", &AuditEvent{ActorID: f.admin.ID}); err != nil || f.state(org, d2.ID) != DomainRemoved {
 		t.Fatal(err)
 	}
 	staffList, err := f.s.Platform().StaffListDomains(ctx, f.staff, "", &AuditEvent{ActorID: f.admin.ID})
@@ -798,7 +798,7 @@ func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
 		t.Fatalf("a fresh challenge took the disputed domain: %+v %v", got, err)
 	}
 	// Staff settle the dispute: the claim then binds even while the old record is published.
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, da2.ID, "case-7", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, da2.ID, DomainRemoved, "case-7", &AuditEvent{ActorID: f.admin.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.verify(c, ch, dc); err != nil || got.State != DomainVerified {

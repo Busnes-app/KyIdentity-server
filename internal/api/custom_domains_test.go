@@ -195,7 +195,14 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("add with override: %d %v", code, d2)
 	}
-	if rr := staffCall(t, srv, "POST", "/api/admin/custom-domains/"+d2["id"].(string)+"/end", staffSession, "", `{"reason":"customer asked","case_reference":"case-8"}`); rr.Code != http.StatusNoContent {
+	end := "/api/admin/custom-domains/" + d2["id"].(string) + "/end"
+	if rr := staffCall(t, srv, "POST", end, staffSession, "", `{"state":"verified","case_reference":"case-8"}`); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "domain_changed") {
+		t.Fatalf("staff end from a stale state: %d %s", rr.Code, rr.Body)
+	}
+	if rr := staffCall(t, srv, "POST", end, staffSession, "", `{"case_reference":"case-8"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("staff end without a state: %d %s", rr.Code, rr.Body)
+	}
+	if rr := staffCall(t, srv, "POST", end, staffSession, "", `{"reason":"customer asked","state":"pending","case_reference":"case-8"}`); rr.Code != http.StatusNoContent {
 		t.Fatalf("staff end: %d %s", rr.Code, rr.Body)
 	}
 

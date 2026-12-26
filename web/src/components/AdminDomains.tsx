@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { apiJson, apiRequest, errorMessage, isRecord } from '../api';
+import { ApiError, apiJson, apiRequest, errorMessage, isRecord } from '../api';
 import { day, parseEnabled, parseStaffDomains, reviewReason, StaffDomain, StaffDomains, StaffOverride, StaffReview, validCase } from '../customDomains';
 import { Modal } from './Modal';
 import { PageHead } from './PageHead';
@@ -133,7 +133,12 @@ export const AdminDomains: React.FC = () => {
       await load();
       return true;
     } catch (err) {
-      if (!isCancelled(err)) fail(errorMessage(err, 'The change was not saved'));
+      if (err instanceof ApiError && err.code === 'domain_changed') {
+        // The dialog describes a state that is gone: close it and show the new one.
+        setEnding(null);
+        await load();
+        setError(errorMessage(err, 'This domain has changed'));
+      } else if (!isCancelled(err)) fail(errorMessage(err, 'The change was not saved'));
       return false;
     } finally { setBusy(false); }
   };
@@ -172,7 +177,7 @@ export const AdminDomains: React.FC = () => {
         </StaffDomainsView>}
       </div>
       {ending && <EndDomain domain={ending} busy={busy} error={dialogError} onClose={() => setEnding(null)} onConfirm={ref => void (async () => {
-        if (await change(ending.state === 'pending' ? `End the claim on ${ending.display}.` : `Release ${ending.display} from ${ending.orgName}.`, 'POST', `${PATH}/${ending.id}/end`, { case_reference: ref },
+        if (await change(ending.state === 'pending' ? `End the claim on ${ending.display}.` : `Release ${ending.display} from ${ending.orgName}.`, 'POST', `${PATH}/${ending.id}/end`, { state: ending.state, case_reference: ref },
           ending.state === 'pending' ? `The claim on ${ending.display} has ended.` : `${ending.display} has been released.`, t => setDialogError(t || null))) setEnding(null);
       })()} />}
       {switching && data && <Modal title={data.enabled ? 'Switch custom domains off?' : 'Switch custom domains on?'} onClose={() => setSwitching(false)}>

@@ -65,6 +65,8 @@ var (
 	// ErrDomainsUnavailable is the feature switched off, or a caller who is not the
 	// active account holder of an active customer org. Answered as not found.
 	ErrDomainsUnavailable = errors.New("custom_domains_unavailable")
+	// ErrDomainChanged is a staff decision about a state the domain is no longer in.
+	ErrDomainChanged = errors.New("domain_changed")
 )
 
 // Platform domains are never bindable and no override applies to them or their
@@ -1215,8 +1217,14 @@ func (p *PlatformStore) RevokeDomainOverride(ctx context.Context, staff OrgID, i
 
 // EndDomainBinding is staff ending a binding after review (a transfer with evidence, a
 // both-proofs case, abuse), or settling a domain whose released holder put its record
-// back, so a claimant can bind. The org's mail and addresses are untouched.
-func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, caseRef string, actor *AuditEvent) error {
+// back, so a claimant can bind. The org's mail and addresses are untouched. seen is the
+// state staff decided on: a claim that became verified meanwhile is never ended as a claim.
+func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, seen, caseRef string, actor *AuditEvent) error {
+	switch seen {
+	case DomainPending, DomainVerified, DomainLapsed, DomainReleasing, DomainRemoved:
+	default:
+		return InputError("state must be the state shown in the staff list")
+	}
 	if err := requireCaseReference(caseRef); err != nil {
 		return err
 	}
@@ -1236,6 +1244,9 @@ func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, c
 	}
 	if err != nil {
 		return err
+	}
+	if state != seen {
+		return ErrDomainChanged
 	}
 	now := time.Now().UTC()
 	if state != DomainRemoved {

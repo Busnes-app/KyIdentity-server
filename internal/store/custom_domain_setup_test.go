@@ -196,7 +196,7 @@ func TestStaffDomainReviews(t *testing.T) {
 		t.Fatalf("subdomain case: %+v", r)
 	}
 	// Ending the holder's side settles it: nothing is left to decide.
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, child.ID, "case-1", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, child.ID, DomainVerified, "case-1", &AuditEvent{ActorID: f.admin.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := f.work(); len(r) != 0 {
@@ -218,8 +218,15 @@ func TestStaffDomainReviews(t *testing.T) {
 		t.Fatalf("both-proofs case: %+v", r)
 	}
 	// Ending the claimant's side settles it too, and leaves the holder alone.
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, claim.ID, "case-2", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, claim.ID, DomainPending, "case-2", &AuditEvent{ActorID: f.admin.ID}); err != nil {
 		t.Fatal(err)
+	}
+	// A decision about a claim never ends the domain the claim has become.
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, parent.ID, DomainPending, "case-3", &AuditEvent{ActorID: f.admin.ID}); !errors.Is(err, ErrDomainChanged) {
+		t.Fatalf("ended from a stale state: %v", err)
+	}
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, parent.ID, "", "case-3", &AuditEvent{ActorID: f.admin.ID}); !isInput(err) {
+		t.Fatalf("ended without a state: %v", err)
 	}
 	if r, _ := f.work(); len(r) != 0 || f.state(b, parent.ID) != DomainVerified {
 		t.Fatalf("after refusing the claim: %+v, holder %s", r, f.state(b, parent.ID))
