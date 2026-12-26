@@ -17,6 +17,7 @@ import type { User } from '../types';
 import { AuthFrame } from './AuthFrame';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
+import { withoutKey } from '../withoutKey';
 import { TransferRequest, useTransferRequest } from './TransferRequest';
 
 type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'locked' | 'ready_native' | 'native_fallback' | 'redirecting' | 'retry' | 'restart' | 'fatal';
@@ -132,7 +133,7 @@ export function NativeFallback({ state }: { state: NativeFallbackState }) {
 
 /**
  * /keyring-handoff: browser-bound step during OIDC authorization with `keyring_pk`.
- * Unlocks the member's zero-knowledge suite keyring (automatically on a trusted
+ * Unlocks the member's suite keyring (automatically on a trusted
  * browser, or interactively via passkey PRF / transfer / Emergency Kit), seals the
  * target app's subkey to the app's ephemeral P-256 key, binds it to the fresh
  * authorization code, and returns it strictly in the callback URL fragment.
@@ -173,13 +174,13 @@ export function KeyringHandoff({ user }: { user: User }) {
   const proveDelivery = async () => {
     if (!hosted || exportOnly || capabilityRef.current) return;
     if (deliveryGrantRef.current && deliveryGrantRef.current.until > Date.now()) return;
-    const token = await stepUp.requestGrant(`Unlock ${user.username}'s suite keyring in this browser once`, `POST ${ringPaths.handoffComplete(interaction)}`);
+    const token = await stepUp.requestGrant(`Open ${user.username}'s encrypted apps in this browser once`, `POST ${ringPaths.handoffComplete(interaction)}`);
     deliveryGrantRef.current = { token, until: Date.now() + DELIVERY_GRANT_MS };
   };
   // A root opened from another browser's approval goes the way every other unlock does.
   // Trusting this browser needs a step-up, and so does a one-time unlock on hosted; it is
   // taken before the claim, so cancelling it never spends the approval.
-  const trustGrant = () => stepUp.requestGrant(`Trust this browser for ${user.username}'s suite keyring`, `POST ${ringPaths.wrappers}`);
+  const trustGrant = () => stepUp.requestGrant(`Trust this browser to open ${user.username}'s encrypted apps`, `POST ${ringPaths.wrappers}`);
   const transfer = useTransferRequest<string | undefined>((root, grant) => run(async () => {
     if (!details) {
       root.fill(0);
@@ -590,7 +591,7 @@ export function KeyringHandoff({ user }: { user: User }) {
       const recoveryMaterial = await importKeyringSecret(recoveryBytes);
       const recoverySealed = await wrapRoot({ context, id: recoveryID, kind: 'recovery' }, recoveryMaterial, root);
       try {
-        const token = await stepUp.requestGrant('Initialize your suite keyring', `POST ${ringPaths.status}`);
+        const token = await stepUp.requestGrant('Set up encryption for your apps', `POST ${ringPaths.status}`);
         await writeRing(ringPaths.status, 'POST', {
           keyring_version: version,
           org_id: context.org_id,
@@ -600,6 +601,15 @@ export function KeyringHandoff({ user }: { user: User }) {
         }, token);
       } catch (err) {
         await forgetKeyringDevice(createdDevice.device.id).catch(() => {});
+        // A keyring exists meanwhile (another tab, or a lost answer), so the page must stop
+        // saying that only this kit counts: load again and ask for the one that does.
+        if (err instanceof ApiError && err.status === 409) {
+          clearSecrets();
+          setSetupCode(null);
+          setSetupConfirm('');
+          retry();
+          throw new Error('Encryption is already set up for this account. Unlock it with the Emergency Kit saved then. If you saved more than one, try each.');
+        }
         throw err;
       }
       capabilityRef.current = createdDevice.device.capability;
@@ -678,6 +688,17 @@ export function KeyringHandoff({ user }: { user: User }) {
     });
   };
 
+  const missing = details && withoutKey({ clientID: details.client_id, appName: details.app_name, role: user.role, hosted });
+  // An export-only session keeps its way on: it only reads, whatever the app.
+  const goOnWithoutKey = exportOnly
+    ? <button type="button" className="secondary-btn" disabled={busy} onClick={continueWithoutKey}>Continue without encryption key</button>
+    : missing && <>
+      <button type="button" className="secondary-btn" disabled={busy} aria-describedby="handoff-without-key" onClick={continueWithoutKey}>
+        Continue without encryption key
+      </button>
+      <p id="handoff-without-key" className="muted">{missing}</p>
+    </>;
+
   const hasPRF = prfAvailable && (details?.wrappers.some(w => w.kind === 'prf') ?? false);
   const hasRecovery = details?.wrappers.some(w => w.kind === 'recovery') ?? false;
 
@@ -687,7 +708,7 @@ export function KeyringHandoff({ user }: { user: User }) {
 
   return <AuthFrame notice>
     {stepUp.stepUpPrompt}
-    <h2>{details ? `Continue to ${details.app_name}` : 'Suite keyring'}</h2>
+    <h2>{details ? `Continue to ${details.app_name}` : 'Encryption for your apps'}</h2>
 
     {error && <div className="alert-box error" role="alert"><p>{error}</p></div>}
 
@@ -730,16 +751,14 @@ export function KeyringHandoff({ user }: { user: User }) {
     {stage === 'provision_app' && details && (
       <>
         <p>
-          <strong>{details.app_name}</strong> needs a dedicated encryption key wrapped by your suite keyring.
-          Your key is generated in this browser and never readable by the server.
+          <strong>{details.app_name}</strong> encrypts your data with a key of its own. It is made in this browser,
+          your Emergency Kit opens it too, and {names.account} can't read it.
         </p>
         <div className="action-row" style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           <button type="button" className="primary-btn" disabled={busy} onClick={provisionAppKey}>
             {busy ? 'Creating key…' : `Enable encryption for ${details.app_name}`}
           </button>
-          <button type="button" className="secondary-btn" disabled={busy} onClick={continueWithoutKey}>
-            Continue without encryption key
-          </button>
+          {goOnWithoutKey}
           <button type="button" className="secondary-btn" disabled={busy} onClick={handleCancel}>
             Cancel sign-in
           </button>
@@ -752,16 +771,15 @@ export function KeyringHandoff({ user }: { user: User }) {
         {!setupCode ? (
           <>
             <p>
-              <strong>{details.app_name}</strong> uses your zero-knowledge suite keyring so one Emergency Kit protects
-              all of your encrypted apps.
+              <strong>{details.app_name}</strong> encrypts your data so that the server can't read it. You set this up once and
+              get one <strong>Emergency Kit</strong>: a key that opens all your encrypted apps. Keep it safe, because
+              nobody can recover it for you, {names.account} included.
             </p>
             <div className="action-row" style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
               <button type="button" className="primary-btn" disabled={busy} onClick={beginKeyringSetup}>
-                Set up suite keyring
+                Set up encryption
               </button>
-              <button type="button" className="secondary-btn" disabled={busy} onClick={continueWithoutKey}>
-                Continue without encryption key
-              </button>
+              {goOnWithoutKey}
               <button type="button" className="secondary-btn" disabled={busy} onClick={handleCancel}>
                 Cancel sign-in
               </button>
@@ -770,8 +788,12 @@ export function KeyringHandoff({ user }: { user: User }) {
         ) : (
           <form onSubmit={completeKeyringSetup}>
             <p>
-              Save your <strong>Emergency Kit</strong> before continuing. {names.account} never stores this key and cannot
-              recover it if you lose access to all trusted browsers.
+              Save your <strong>Emergency Kit</strong> before you continue. It opens all your encrypted apps when you use a
+              new browser. {names.account} never stores it, so if you lose it and every browser you trust, nobody can
+              recover your encrypted data.
+            </p>
+            <p>
+              Only this kit counts. If you saved one in an earlier try that you didn't finish, you can throw it away.
             </p>
             <div className="alert-box" style={{ wordBreak: 'break-all' }}>
               <code className="font-mono">{setupCode}</code>
@@ -800,10 +822,11 @@ export function KeyringHandoff({ user }: { user: User }) {
             </div>
             <div className="action-row" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
               <button type="submit" className="primary-btn" disabled={busy || !setupConfirm.trim()}>
-                {busy ? 'Setting up…' : 'Save keyring & continue'}
+                {busy ? 'Setting up…' : 'Finish & continue'}
               </button>
-              <button type="button" className="secondary-btn" disabled={busy} onClick={continueWithoutKey}>
-                Continue without encryption key
+              {goOnWithoutKey}
+              <button type="button" className="secondary-btn" disabled={busy} onClick={handleCancel}>
+                Cancel sign-in
               </button>
             </div>
           </form>
@@ -814,7 +837,8 @@ export function KeyringHandoff({ user }: { user: User }) {
     {stage === 'unlock' && details && (
       <>
         <p>
-          Unlock your suite keyring to sign in to <strong>{details.app_name}</strong> as <strong>{user.username}</strong>.
+          Your encrypted apps are locked in this browser. Unlock them to open <strong>{details.app_name}</strong> as{' '}
+          <strong>{user.username}</strong>.
         </p>
 
         {!exportOnly && <label className="form-checkbox" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: '0.75rem 0' }}>
@@ -863,9 +887,7 @@ export function KeyringHandoff({ user }: { user: User }) {
         )}
 
         <div className="action-row" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.75rem' }}>
-          <button type="button" className="secondary-btn" disabled={busy} onClick={continueWithoutKey}>
-            Continue without encryption key
-          </button>
+          {goOnWithoutKey}
           <button type="button" className="secondary-btn" disabled={busy} onClick={handleCancel}>
             Cancel sign-in
           </button>
