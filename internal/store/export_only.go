@@ -30,8 +30,8 @@ func orgActiveSQL(u string) string {
 
 // orgExportSQL: org o is open for exports: suspended for payment, or waiting for its
 // deletion until that date. The reasons are listed, not excluded, so an org blocked for
-// abuse and any reason added later stay closed. So does one that a restore still holds
-// (restore_orgs.go), whatever the backup says.
+// abuse and any reason added later stay closed. While a restore holds it (restore_holds.go) it is
+// closed too, whatever the backup says.
 func orgExportSQL(o string) string {
 	return `(` + o + `.restore_hold='' AND (` + o + `.status='suspended' AND ` + o + `.status_reason='payment'
  OR ` + o + `.status='deletion_scheduled' AND ` + o + `.status_reason IN ('','payment') AND COALESCE(` + o + `.delete_after,0)>unixepoch()))`

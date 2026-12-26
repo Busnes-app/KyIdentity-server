@@ -2,7 +2,7 @@ import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api';
-import { initialOrg, OrgPickerView, parseStaffOrgs, type StaffOrg } from './OrgPicker';
+import { initialOrg, loadRestoreHolds, OrgPickerView, parseRestoreHolds, parseStaffOrgs, RestoreHoldsNotice, type StaffOrg } from './OrgPicker';
 
 const staff: StaffOrg = { id: 's', name: 'Staff', kind: 'staff', status: 'active', billingRef: '', seatsUsed: 1, maxSeats: 0 };
 
@@ -31,6 +31,26 @@ describe('org picker', () => {
     expect(render({ found: [staff], busy: false, error: null })).toMatch(/<button[^>]+class="secondary-btn">Work in this org<\/button>/);
     expect(render({ found: [], busy: false, error: null })).toContain('No organisation matches.');
     expect(render({ found: null, busy: false, error: null })).toBe('');
+  });
+
+  it('lists what a restore still holds, and nothing when nothing is held', async () => {
+    const org = (id: string, status: string, status_reason: string) => ({ id, name: `Org ${id}`, status, status_reason });
+    const holds = parseRestoreHolds({ restore_generation: 'r1', held: 7, orgs: [
+      org('a', 'suspended', 'restore_reconciliation'), org('b', 'suspended', 'payment'), org('c', 'deletion_scheduled', 'payment'), org('d', 'suspended', 'abuse'),
+    ] });
+    const html = renderToStaticMarkup(createElement(RestoreHoldsNotice, { holds, error: null }));
+    expect(html).toContain('7 organisations are held after a restore');
+    expect(html).toContain('First 4 of 7');
+    expect(html).toMatch(/Org a <code>a<\/code>: active in the backup/);
+    expect(html).toMatch(/Org b <code>b<\/code>: suspended: open payment in the backup/);
+    expect(html).toMatch(/Org c <code>c<\/code>: scheduled for deletion in the backup/);
+    expect(html).not.toContain('<button');
+
+    expect(renderToStaticMarkup(createElement(RestoreHoldsNotice, { holds: { held: 0, orgs: [] }, error: null }))).toBe('');
+    expect(await loadRestoreHolds(() => Promise.reject(new ApiError(404, { error: 'not_found' })))).toEqual({ holds: null, error: null });
+    const failed = await loadRestoreHolds(() => Promise.reject(new Error('offline')));
+    expect(renderToStaticMarkup(createElement(RestoreHoldsNotice, failed))).toContain('offline');
+    for (const bad of [null, {}, { held: 1, orgs: [{ id: 'a' }] }]) expect(() => parseRestoreHolds(bad)).toThrow();
   });
 
   it('refuses a malformed list', () => {

@@ -268,33 +268,112 @@ func TestHolderDirectoryExportOverHTTP(t *testing.T) {
 	}
 }
 
-// A billing retry from after the capsule can have a higher revision than the restored
-// row. It still must not reopen a restored org without acknowledging this restore.
-func TestRestoreRefusesOldBillingResume(t *testing.T) {
+// A held organisation answers every changing platform call with one code and stays as it is,
+// billing's number included, whatever the call and however high its revision,
+// until staff settle it on their page.
+func TestHeldOrgRefusesEveryPlatformWrite(t *testing.T) {
 	t.Parallel()
 	ps := newPlatformSuite(t)
-	org := ps.create("restore-resume", "restore-holder@example.test")
-	id := org["id"].(string)
+	id := ps.create("restore-resume", "restore-holder@example.test")["id"].(string)
+	holder := ps.activate("restore-holder@example.test")
+	held, _, _ := ps.holderToken(id, holder)
 	if err := ps.db.SetSetting(store.TenancySetting, "multi"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ps.db.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
 		t.Fatal(err)
 	}
-	for key, body := range map[string]string{"old-retry": `{"revision":999}`, "old-generation": `{"revision":999,"restore_generation":"before-restore"}`} {
-		code, _, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/resume", key, body)
-		if code != 409 || !strings.Contains(out, "restore_reconciliation_required") {
+	base := "/platform/v1/orgs/" + id
+	code, before, out := ps.call(ps.billing, "GET", base, "", "")
+	generation, _ := before["restore_hold"].(string)
+	if code != 200 || generation == "" || generation != before["restore_generation"] || before["status"] != "suspended" {
+		t.Fatal(code, out)
+	}
+	orgs, members := ps.token(store.ScopeOrgsWrite, store.ScopeOrgsDelete), ps.token(store.ScopeMembersWrite)
+	routes := 0
+	for _, c := range [][2]string{
+		{"PATCH ", `{"revision":999,"max_seats":9}`},
+		{"POST /suspend", `{"revision":999,"reason":"payment"}`},
+		{"POST /resume", `{"revision":999}`},
+		{"POST /resume", fmt.Sprintf(`{"revision":999,"restore_generation":%q}`, generation)},
+		{"POST /schedule-deletion", `{"revision":999,"grace_days":30}`},
+		{"POST /expire-hosted", `{"revision":999,"delete_after":9999999999}`},
+		{"POST /resume-hosted", `{"revision":999,"delete_after":9999999999}`},
+		{"DELETE ", ""},
+		{"POST /terminate", ""},
+		{"POST /members", `{"email":"new@example.test","name":"New"}`},
+		{"POST /members/" + holder.ID + "/resend-invite", ""},
+		{"POST /members/" + holder.ID + "/disable", ""},
+		{"POST /members/" + holder.ID + "/enable", ""},
+		{"DELETE /members/" + holder.ID, ""},
+		{"POST /members/" + holder.ID + "/restore", ""},
+		{"POST /members/" + holder.ID + "/erase", `{"confirm":"x"}`},
+	} {
+		method, path, _ := strings.Cut(c[0], " ")
+		routes++
+		token := orgs
+		if strings.HasPrefix(path, "/members") {
+			token = members
+		}
+		code, _, out := ps.callHolder(token, method, base+path, fmt.Sprintf("held-%d", routes), c[1], held)
+		if code != 409 || !strings.Contains(out, `"restore_reconciliation_required"`) {
+			t.Errorf("%s: %d %s", c[0], code, out)
+		}
+	}
+	// This one changes nothing here; it only hands out no grant.
+	if code, _, out := ps.callHolder(ps.token(store.ScopeKyPostOrgBlocks), "POST", base+"/kypost/org-blocks-grant", "", "", held); code != 403 {
+		t.Error(code, out)
+	}
+	if _, after, out := ps.call(ps.billing, "GET", base, "", ""); after["revision"] != before["revision"] || after["org_revision"] != before["org_revision"] || after["restore_hold"] != generation {
+		t.Fatal(out)
+	}
+
+	if code, _, out := ps.call(ps.billing, "POST", base+"/settle-restore", "gone", `{}`); code != 404 {
+		t.Fatal(code, out)
+	}
+	staffOrg, err := store.CreateOrgForTest(ps.db, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := newSession(t, ps.db, newOrgUser(t, ps.db, staffOrg, "admin"), time.Now().UTC().Add(time.Hour))
+	settle := func(body string) (int, map[string]any, string) {
+		res := staffCall(t, ps.srv, "POST", "/api/admin/org/restore-hold", admin, id, body)
+		var o map[string]any
+		_ = json.Unmarshal(res.Body.Bytes(), &o)
+		return res.Code, o, res.Body.String()
+	}
+	revision := int64(before["org_revision"].(float64))
+	for body, want := range map[string]string{
+		fmt.Sprintf(`{"restore_generation":"older","org_revision":%d,"status":"active"}`, revision):                      "restore_reconciliation_required",
+		fmt.Sprintf(`{"restore_generation":%q,"org_revision":0,"status":"active"}`, generation):                          "stale_revision",
+		fmt.Sprintf(`{"restore_generation":%q,"org_revision":%d,"status":"deletion_scheduled"}`, generation, revision):   "org_state",
+		fmt.Sprintf(`{"restore_generation":%q,"org_revision":%d,"status":"suspended"}`, generation, revision):            "invalid_request",
+		fmt.Sprintf(`{"restore_generation":%q,"org_revision":%d,"status":"active","max_seats":9}`, generation, revision): "invalid_request",
+	} {
+		if code, _, out := settle(body); code < 400 || !strings.Contains(out, want) {
+			t.Fatal(body, code, out)
+		}
+	}
+	open := fmt.Sprintf(`{"restore_generation":%q,"org_revision":%d,"status":"active"}`, generation, revision)
+	if res := staffRequest(t, ps.srv, "POST", "/api/admin/org/restore-hold", admin, id, open, false); res.Code != 403 {
+		t.Fatal("without a step-up", res.Code, res.Body.String())
+	}
+	for range 2 { // staff pressing again
+		code, o, out := settle(open)
+		if code != 200 || o["status"] != "active" || o["restore_hold"] != nil || o["revision"] != before["revision"] {
 			t.Fatal(code, out)
 		}
 	}
-	code, read, out := ps.call(ps.billing, "GET", "/platform/v1/orgs/"+id, "", "")
-	generation, _ := read["restore_generation"].(string)
-	if code != 200 || generation == "" || read["status"] != "suspended" {
+	// From here on the ordinary calls work again, whatever restore a caller still names.
+	if code, _, out := ps.call(ps.billing, "POST", base+"/suspend", "after", `{"revision":1000,"reason":"payment"}`); code != 200 {
 		t.Fatal(code, out)
 	}
-	body := fmt.Sprintf(`{"revision":999,"restore_generation":%q}`, generation)
-	code, resumed, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/resume", "confirmed", body)
-	if code != 200 || resumed["status"] != "active" {
+	if code, o, out := ps.call(ps.billing, "POST", base+"/resume", "after-old", `{"revision":1001,"restore_generation":"older"}`); code != 200 || o["status"] != "active" {
+		t.Fatal(code, out)
+	}
+	// Created after the restore, and never held.
+	later := ps.create("after-restore", "after-restore@example.test")["id"].(string)
+	if code, _, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+later+"/resume-hosted", "later", `{"revision":2,"delete_after":9999999999}`); strings.Contains(out, "restore_reconciliation_required") {
 		t.Fatal(code, out)
 	}
 }
@@ -322,7 +401,7 @@ func TestStaffResumeRefusesBillingSuspensionAndPreservesBillingRevision(t *testi
 	orgRev := int64(suspended["org_revision"].(float64))
 
 	// Staff admin cannot lift a billing-owned payment suspension.
-	res := staffCall(t, ps.srv, "POST", "/api/admin/org/resume", admin, id, fmt.Sprintf(`{"org_revision":%d}`, orgRev))
+	res := staffCall(t, ps.srv, "POST", "/api/admin/org/restore-hold", admin, id, fmt.Sprintf(`{"org_revision":%d,"status":"active"}`, orgRev))
 	if res.Code != 409 {
 		t.Fatalf("expected 409 for payment suspension, got %d: %s", res.Code, res.Body.String())
 	}
@@ -337,8 +416,7 @@ func TestStaffResumeRefusesBillingSuspensionAndPreservesBillingRevision(t *testi
 		t.Fatal(code, out)
 	}
 
-	// Also verify a billing-suspended org remains unresumable by staff even after a restore,
-	// while a restore-held org resumes via org_revision without advancing billing_revision.
+	// After a restore staff open a held org via org_revision, without advancing billing_revision.
 	other := ps.create("billing-payment-after-restore", "pay2-holder@example.test")
 	otherID := other["id"].(string)
 	code, otherSusp, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+otherID+"/suspend", "pay2-suspend", `{"revision":2,"reason":"payment"}`)
@@ -355,22 +433,29 @@ func TestStaffResumeRefusesBillingSuspensionAndPreservesBillingRevision(t *testi
 	}
 	generation := read["restore_generation"].(string)
 	heldOrgRev := int64(read["org_revision"].(float64))
-	otherOrgRev := int64(otherSusp["org_revision"].(float64))
 
-	// Payment-suspended org cannot be resumed by staff even with the current restore_generation.
-	res = staffCall(t, ps.srv, "POST", "/api/admin/org/resume", admin, otherID, fmt.Sprintf(`{"org_revision":%d,"restore_generation":%q}`, otherOrgRev, generation))
-	if res.Code != 409 {
-		t.Fatalf("expected 409 for payment org after restore, got %d: %s", res.Code, res.Body.String())
+	// The page says what can be opened, and an unpaid one can: billing may have been paid since.
+	res = staffCall(t, ps.srv, "GET", "/api/admin/org/limits", admin, otherID, "")
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"can_open":true`) {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	var otherHeld store.PlatformOrg
+	if err := json.Unmarshal(res.Body.Bytes(), &otherHeld); err != nil || otherHeld.StatusReason != "payment" {
+		t.Fatal(otherHeld, err)
+	}
+	res = staffCall(t, ps.srv, "POST", "/api/admin/org/restore-hold", admin, otherID, fmt.Sprintf(`{"org_revision":%d,"restore_generation":%q,"status":"active"}`, otherHeld.OrgRevision, generation))
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"status":"active"`) || strings.Contains(res.Body.String(), "can_open") {
+		t.Fatal(res.Code, res.Body.String())
 	}
 
 	// Stale org_revision is rejected with 409.
-	res = staffCall(t, ps.srv, "POST", "/api/admin/org/resume", admin, id, fmt.Sprintf(`{"org_revision":%d,"restore_generation":%q}`, heldOrgRev-1, generation))
+	res = staffCall(t, ps.srv, "POST", "/api/admin/org/restore-hold", admin, id, fmt.Sprintf(`{"org_revision":%d,"restore_generation":%q,"status":"active"}`, heldOrgRev-1, generation))
 	if res.Code != 409 {
 		t.Fatalf("expected 409 for stale org_revision, got %d: %s", res.Code, res.Body.String())
 	}
 
 	// Matching org_revision + restore_generation resumes the restore-held org without touching billing_revision (still 3).
-	res = staffCall(t, ps.srv, "POST", "/api/admin/org/resume", admin, id, fmt.Sprintf(`{"org_revision":%d,"restore_generation":%q}`, heldOrgRev, generation))
+	res = staffCall(t, ps.srv, "POST", "/api/admin/org/restore-hold", admin, id, fmt.Sprintf(`{"org_revision":%d,"restore_generation":%q,"status":"active"}`, heldOrgRev, generation))
 	if res.Code != 200 {
 		t.Fatalf("expected 200 for restore-held org, got %d: %s", res.Code, res.Body.String())
 	}

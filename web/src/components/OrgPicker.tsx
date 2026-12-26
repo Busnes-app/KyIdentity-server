@@ -1,4 +1,4 @@
-import { OrgLimits } from './OrgLimits';
+import { backupState, OrgLimits } from './OrgLimits';
 import { AdminEnrollmentPolicies } from './AdminEnrollmentPolicies';
 import React, { useEffect, useState } from 'react';
 import { ApiError, apiJson, errorMessage, isRecord, setStaffOrg } from '../api';
@@ -23,6 +23,50 @@ export function parseStaffOrgs(value: unknown): StaffOrg[] {
     }
     return { id: o.id, name: o.name, kind: o.kind, status: o.status, billingRef: o.billingRef, seatsUsed: o.seatsUsed, maxSeats: o.maxSeats };
   });
+}
+
+/** What the last restore still holds (GET /api/admin/restore-holds); orgs is a first part of held. */
+export interface RestoreHolds {
+  held: number;
+  orgs: { id: string; name: string; status: string; reason: string }[];
+}
+
+export function parseRestoreHolds(value: unknown): RestoreHolds {
+  if (!isRecord(value) || typeof value.held !== 'number' || !Array.isArray(value.orgs)) throw new Error('Restore list is malformed');
+  return {
+    held: value.held,
+    orgs: value.orgs.map(o => {
+      if (!isRecord(o) || typeof o.id !== 'string' || typeof o.name !== 'string' || typeof o.status !== 'string' || typeof o.status_reason !== 'string') {
+        throw new Error('Restore list is malformed');
+      }
+      return { id: o.id, name: o.name, status: o.status, reason: o.status_reason };
+    }),
+  };
+}
+
+/** A single-tenant install answers 404 and holds nothing. */
+export async function loadRestoreHolds(load: () => Promise<RestoreHolds>): Promise<{ holds: RestoreHolds | null; error: string | null }> {
+  try {
+    return { holds: await load(), error: null };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return { holds: null, error: null };
+    return { holds: null, error: errorMessage(err, 'Could not load what the restore holds') };
+  }
+}
+
+/** Every organisation the last restore still holds. RestoreHoldBox settles one. */
+export function RestoreHoldsNotice({ holds, error }: { holds: RestoreHolds | null; error: string | null }) {
+  if (error) return <div className="alert-box error" role="alert">{error}</div>;
+  if (!holds || holds.held === 0) return null;
+  return (
+    <section className="settings-card" aria-label="Held after a restore">
+      <p role="status"><strong>{holds.held} {holds.held === 1 ? 'organisation is' : 'organisations are'} held after a restore.</strong> Each stays closed until you settle it: find it by its ID, then open its section on seats, storage and restore hold. Nothing in it is deleted meanwhile.</p>
+      <details className="policy-note">
+        <summary>{holds.orgs.length < holds.held ? `First ${holds.orgs.length} of ${holds.held} held organisations` : 'Held organisations'}</summary>
+        <ul>{holds.orgs.map(o => <li key={o.id}>{o.name} <code>{o.id}</code>: {backupState(o.status, o.reason)} in the backup</li>)}</ul>
+      </details>
+    </section>
+  );
 }
 
 /**
@@ -54,6 +98,11 @@ export function OrgPicker({ onReady, canEdit = false }: { onReady: (org: string)
   const [found, setFound] = useState<StaffOrg[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [restore, setRestore] = useState<{ holds: RestoreHolds | null; error: string | null }>({ holds: null, error: null });
+
+  const loadHolds = async () => {
+    if (canEdit) setRestore(await loadRestoreHolds(() => apiJson('/api/admin/restore-holds', parseRestoreHolds)));
+  };
 
   const select = (o: StaffOrg) => {
     setStaffOrg(o.id);
@@ -62,6 +111,12 @@ export function OrgPicker({ onReady, canEdit = false }: { onReady: (org: string)
     setQuery('');
     onReady(o.id);
   };
+
+  // canEdit follows the signed-in account, which may still be loading when the picker appears.
+  useEffect(() => {
+    void loadHolds();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canEdit]);
 
   useEffect(() => {
     void initialOrg(() => apiJson('/api/admin/orgs', parseStaffOrgs)).then(({ org, error }) => {
@@ -90,10 +145,11 @@ export function OrgPicker({ onReady, canEdit = false }: { onReady: (org: string)
   };
 
   return (
-    <><OrgPickerView current={current} found={found} error={error} busy={busy} query={query}
+    <><RestoreHoldsNotice holds={restore.holds} error={restore.error} />
+    <OrgPickerView current={current} found={found} error={error} busy={busy} query={query}
       onQuery={setQuery} onSearch={search} onSelect={select} />
     {canEdit && current?.kind === 'customer' && <div key={current.id}>
-      <details className="policy-note"><summary>Organisation seats, storage and restore hold</summary><OrgLimits onResumed={() => setCurrent(value => value?.id === current.id ? { ...value, status: 'active' } : value)} /></details>
+      <details className="policy-note"><summary>Organisation seats, storage, restore hold and block</summary><OrgLimits onSettled={status => { setCurrent(value => value?.id === current.id ? { ...value, status } : value); void loadHolds(); }} /></details>
       <details className="policy-note"><summary>Organisation MFA policy</summary><AdminEnrollmentPolicies org /></details>
     </div>}</>
   );
