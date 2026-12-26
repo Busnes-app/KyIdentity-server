@@ -523,6 +523,93 @@ func TestDirectoryAndADeletedAccount(t *testing.T) {
 	}
 }
 
+// The names an account was deleted with stay its own until the erasure, whatever its directory
+// says meanwhile: the erasure looks for them. The directory's next update after a restore counts.
+func TestDirectoryRenamesNoDeletedAccount(t *testing.T) {
+	t.Parallel()
+	s, _ := setupTestStore(t) // the row about the old names is of the kind earlier releases wrote
+	defer s.Close()
+	o := s.DefaultOrg()
+	c, err := o.CreateSCIMConnector("renames", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := createTestUser(t, s)
+	read := func(id string) *User {
+		t.Helper()
+		u, err := o.GetUserByID(id)
+		if err != nil || u == nil {
+			t.Fatal(u, err)
+		}
+		return u
+	}
+	made := func(name string) *User {
+		t.Helper()
+		u := &User{Username: name, DisplayName: "Name of " + name, Email: name + "@test.invalid", SourceConnectorID: c.ID, ExternalID: name, SourceActive: true}
+		if err := s.CreateUpstreamUser(u, nil); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `UPDATE users SET pending=FALSE,status='active',email_verified_at=CURRENT_TIMESTAMP WHERE id=?`, u.ID)
+		return u
+	}
+	rename := func(email string, active bool) func(*User) error {
+		return func(u *User) error {
+			u.NameEmail(email)
+			u.Username, u.DisplayName, u.SourceActive = "new-"+u.ExternalID, "New", active
+			return nil
+		}
+	}
+	same := func(when string, u *User, active bool) {
+		t.Helper()
+		if got := read(u.ID); got.Username != u.Username || got.DisplayName != u.DisplayName || got.Email != u.Email || got.EmailUnsettled || got.EmailNamed != "" || got.EmailVerifiedAt == nil || got.Status != "disabled" || got.SourceActive != active {
+			t.Errorf("%s: %+v", when, got)
+		}
+	}
+	for _, active := range []bool{false, true} {
+		u := made(fmt.Sprint("waits-", active))
+		mustExec(t, s, `INSERT INTO audit_events(id,org_id,action,ip_address,user_agent,outcome,details_json,created_at) VALUES(?,?,'t.named','','','success',?,?)`, u.ID+"-row", DefaultOrgID, `{"username":"`+u.Username+`","email":"`+u.Email+`"}`, rowTime())
+		deleteUser(t, s, u)
+		for _, email := range []string{"new-" + u.Email, taken.Email} {
+			audit := &AuditEvent{ID: uuid.NewString(), Action: "scim.user_updated", TargetID: u.ID, Outcome: "success", DetailsJSON: `{}`}
+			if _, err := s.UpdateUpstreamUser(c.ID, u.ID, audit, rename(email, active)); err != nil {
+				t.Fatal(err)
+			}
+			for _, kept := range []string{"usernameKept", "displayNameKept", "emailKept"} {
+				if !strings.Contains(audit.DetailsJSON, `"`+kept+`":true`) {
+					t.Errorf("%s missing: %s", kept, audit.DetailsJSON)
+				}
+			}
+			same(email, u, active)
+		}
+		// A request that can't be applied says nothing about the email either.
+		bad := errors.New("bad request")
+		if _, err := s.UpdateUpstreamUser(c.ID, u.ID, nil, func(u *User) error { u.NameEmail("third@test.invalid"); return bad }); !errors.Is(err, bad) {
+			t.Errorf("a bad request: %v", err)
+		}
+		same("a bad request", u, active)
+
+		want := map[bool]string{false: "disabled", true: "active"}[active]
+		if got, err := o.RestoreUser(u.ID, nil); err != nil || got.Status != want || got.Email != u.Email {
+			t.Errorf("given back: %+v %v, want %s", got, err, want)
+		}
+		if got, err := s.UpdateUpstreamUser(c.ID, u.ID, nil, rename("late-"+u.Email, true)); err != nil || got.Status != "active" || got.Username != "new-"+u.ExternalID || got.DisplayName != "New" || got.Email != "late-"+u.Email {
+			t.Errorf("the next update: %+v %v", got, err)
+		}
+
+		// Again, up to the end this time.
+		gone := made(fmt.Sprint("goes-", active))
+		mustExec(t, s, `UPDATE audit_events SET details_json=? WHERE id=?`, `{"username":"`+gone.Username+`","email":"`+gone.Email+`"}`, u.ID+"-row")
+		deleteUser(t, s, gone)
+		if _, err := s.UpdateUpstreamUser(c.ID, gone.ID, nil, rename("new-"+gone.Email, active)); err != nil {
+			t.Fatal(err)
+		}
+		endErasureWait(t, s)
+		if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE details_json LIKE '%`+gone.Username+`%'`); n != 0 {
+			t.Errorf("%d audit entries still name the erased account", n)
+		}
+	}
+}
+
 // People earlier releases deleted on a hosted server: their data goes after the same wait. A
 // self-hosted server's apps know nothing they could still erase for them.
 func TestEarlierDeletions(t *testing.T) {
