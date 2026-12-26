@@ -195,7 +195,7 @@ func TestStaffNamesAreRefusedForCustomers(t *testing.T) {
 	if _, err := s.Org(org).EditUser(carl.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil }); err != nil {
 		t.Errorf("disable: %v", err)
 	}
-	if err := s.Org(org).DeleteUserWithSyncEvents(carl.ID, nil); err != nil {
+	if _, err := s.Org(org).DeleteUser(carl.ID, nil); err != nil {
 		t.Errorf("delete: %v", err)
 	}
 	report, err := s.Org(org).ReservedNameReport(context.Background(), "")
