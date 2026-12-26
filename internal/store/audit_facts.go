@@ -35,10 +35,10 @@ func migrateAuditFactsPostgres(tx *sql.Tx) error {
 // migrations and under their lease, fills them.
 func migrateAuditFactsWith(tx *sql.Tx, timestamp string, triggerSQL func(tenancyTrigger, string) string) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, `CREATE TABLE password_resets (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, reset_at %[1]s NOT NULL);
-CREATE TABLE logouts_given_up (id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id), user_id TEXT NOT NULL,
+	fmt.Fprintf(&b, `CREATE TABLE IF NOT EXISTS password_resets (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, reset_at %[1]s NOT NULL);
+CREATE TABLE IF NOT EXISTS logouts_given_up (id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id), user_id TEXT NOT NULL,
  app TEXT NOT NULL, deliveries BIGINT NOT NULL, given_up_at %[1]s NOT NULL);
-CREATE INDEX idx_logouts_given_up_user ON logouts_given_up(org_id, user_id, given_up_at);
+CREATE INDEX IF NOT EXISTS idx_logouts_given_up_user ON logouts_given_up(org_id, user_id, given_up_at);
 `, timestamp)
 	refusals := tenancyRefusals("")
 	for _, t := range []tenancyTrigger{
