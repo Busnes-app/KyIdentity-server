@@ -67,7 +67,7 @@ var replicaShared = map[string]string{
 	"LegacyUntil":                "KYIDENTITY_LEGACY_PASSWORD_UNTIL",
 }
 
-// Proxy trust, PlatformEventsURL, TerminationGrantsEnabled, OrgOfficeNetworks, OfficeEdgeCIDRs, HostedSMTP, SMSSender, RecoveryTextsPerDay, Verify, Email and PurgeKeys (its public halves) are compared only in multi-tenant mode.
+// Proxy trust, PlatformEventsURL, TerminationGrantsEnabled, OrgOfficeNetworks, OfficeEdgeCIDRs, HostedSMTP, DKIMSuffix, SMSSender, RecoveryTextsPerDay, Verify, Email and PurgeKeys (its public halves) are compared only in multi-tenant mode.
 // RSAKeyPath, MLDSAKeyPath and VAPIDKeyPath are paths, so per host; the keys they name are
 // compared as RSAPublicKeyField, MLDSAPublicKeyField and VAPIDPublicKeyField. RecoveryKeyID
 // stays per host so the documented rolling recovery-key replacement keeps working. RPID and
@@ -76,7 +76,7 @@ var replicaPerHost = []string{
 	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "PostgresPools", "MaxInflightRequests", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
 	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL",
-	"PlatformPortalClientID", "EraseEarlierDeletions", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "DomainResolver", "SMSSender", "RecoveryTextsPerDay", "ActivationSink", "Verify", "Email", "PurgeKeys",
+	"PlatformPortalClientID", "EraseEarlierDeletions", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "DomainResolver", "DKIMSuffix", "SMSSender", "RecoveryTextsPerDay", "ActivationSink", "Verify", "Email", "PurgeKeys",
 }
 
 // The key files' public halves, reported under the variables that name the files.
@@ -153,6 +153,7 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 			[2]string{"KYIDENTITY_ORG_OFFICE_NETWORKS", b(c.OrgOfficeNetworks)},
 			[2]string{"KYIDENTITY_OFFICE_EDGE_CIDRS", c.OfficeEdgeCIDRs},
 			[2]string{HostedSMTPFileEnv, c.HostedSMTP},
+			[2]string{DKIMSuffixEnv, c.DKIMSuffix},
 			[2]string{"KYIDENTITY_SMS_SENDER", c.SMSSender},
 			[2]string{RecoveryTextsEnv, strconv.Itoa(c.RecoveryTextsPerDay)})
 		verify := ""
