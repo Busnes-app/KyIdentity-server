@@ -170,7 +170,7 @@ func TestAuditEventsStayUntilFirstPasswordsAreChecked(t *testing.T) {
 	if n := countRows(t, s, audited); n != 1 {
 		t.Fatal("events left before the check:", n)
 	}
-	if err := s.migratePasswordChangeRequired(); err != nil {
+	if err := s.SetSetting(PasswordChangeMigrationSetting, "1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteAuditEventsOlderThan(now.Add(-24 * time.Hour)); err != nil {
