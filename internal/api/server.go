@@ -127,7 +127,7 @@ func NewServer(
 	srv.purge = newPurgeQueue(srv.admission)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
-	email, err := mail.DeploymentEmail(cfg.Email)
+	email, err := mail.DeploymentEmail(cfg.Email, cfg.IssuerURL)
 	if err != nil {
 		panic("invalid Twilio Email configuration")
 	}

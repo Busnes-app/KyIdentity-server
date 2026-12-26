@@ -408,7 +408,58 @@ for (const hosted of [false, true]) {
   await signIn(renewed);
   check(`${brand}: the new password and the same passkey sign in`, redeemed() === 1);
   check(`${brand}: no request carried the new password`, !p.all().some((r) => r.body.includes(renewed)));
+  await p.forgetCookies(); // the browser's pages share them, and the member has none
   await p.close();
+
+  // 9. An invited member, from the mailed link to an open app, doing only what the pages say.
+  const invite = await control('invite', 'POST');
+  if (!invite.ok) throw new Error(`no invitation: ${invite.status} ${await invite.text()}`);
+  const invited = await invite.json();
+  const m = await openPage(invited.link);
+  const chosen = 'member-e2e-' + randomBytes(12).toString('hex') + '-Aa1';
+  await m.waitFor(`!!document.querySelector('#new-password')`, 'the activation form');
+  await m.type('#new-password', chosen);
+  await m.type('#confirm-password', chosen);
+  await m.capture(`${brand}-10-activate`);
+  await m.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'the activation proof of work', 120_000);
+  await m.evaluate(`document.querySelector('form button[type=submit]').click()`);
+  await m.waitFor(m.text('Add a second factor'), 'the second factor, with no sign-in typed', 120_000);
+  check(`${brand}: the activation token left the address bar`, await m.evaluate(`location.href === location.origin + '/'`));
+  const reach = await m.evaluate(`fetch('/api/user/applications').then((r) => r.status)`);
+  check(`${brand}: before the second factor the session opens nothing`, reach === 403, String(reach));
+  check(`${brand}: the page names the account`, await m.text('You are signed in as')());
+  await m.capture(`${brand}-10-factor`);
+  await m.click('Use a passkey');
+  await m.waitFor(m.text('Continue with passkey'), 'the sign-in with the new passkey', 120_000);
+  await m.capture(`${brand}-10-sign-in`);
+  await m.click('Continue with passkey');
+  await m.waitFor(`!!document.querySelector('.ky-sidebar')`, 'the member’s apps', 60_000);
+  await m.capture(`${brand}-10-apps`);
+  const memberLogins = m.all().filter((r) => r.method === 'POST' && r.url.endsWith('/api/auth/opaque/login/finish') && r.status === 200).length;
+  check(`${brand}: the apps opened through two real sign-ins`, memberLogins === 2, String(memberLogins));
+  const { url: appURL } = await (await control('first-app', 'POST')).json();
+  await m.evaluate(`location.href = ${JSON.stringify(appURL)}`);
+  await m.waitFor(m.text('Set up suite keyring'), 'the member’s encryption set-up');
+  await m.click('Set up suite keyring');
+  await m.waitFor(`!!document.querySelector('#handoff-kit-confirm')`, 'the member’s Emergency Kit');
+  await m.type('#handoff-kit-confirm', await m.evaluate(`document.querySelector('.alert-box code').textContent`));
+  await m.click('Save keyring & continue');
+  const memberConfirms = async () => {
+    await m.waitFor(`!!document.querySelector('#admin-stepup-password') && !document.querySelector('.step-up-card [role=status]')`, 'the member’s confirmation');
+    await m.type('#admin-stepup-password', chosen);
+    await m.click('Continue');
+  };
+  await memberConfirms();
+  if (brand === 'ky') { // self-hosted asks before it makes each app's first key
+    await m.waitFor(m.text('Enable encryption for'), 'the app’s first key', 60_000);
+    await m.click('Enable encryption for KyVault');
+    await memberConfirms();
+  }
+  await m.waitFor(m.text('Signed in to the app'), 'the member’s first app', 60_000);
+  const opened = await (await control('first-app')).json();
+  check(`${brand}: an invited member gets from the link to an open app`, opened.delivered === true, JSON.stringify(opened));
+  check(`${brand}: no request carried the member’s password`, !m.all().some((r) => r.body.includes(chosen) || r.url.includes(encodeURIComponent(chosen))));
+  await m.close();
   await fetch(fx.origin + '/__fixture/stop', { method: 'POST', headers: { Authorization: 'Bearer ' + fx.control } });
   await new Promise((r) => fx.go.on('exit', r));
 }
