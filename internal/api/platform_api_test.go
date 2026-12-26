@@ -192,7 +192,7 @@ func TestPlatformCreateOrg(t *testing.T) {
 		{orgBody("x1", "x1@example.test", 1, "")[:20], "invalid_request"},
 		{strings.Replace(orgBody("x2", "x2@example.test", 1, ""), "us-east-2", "US East", 1), "invalid_home_region"},
 		{strings.Replace(orgBody("x3", "x3@example.test", 1, ""), `"max_seats":5`, `"max_seats":0`, 1), "invalid_max_seats"},
-		{strings.Replace(orgBody("x4", "x4@example.test", 1, ""), `"max_seats":5`, `"max_seats":1001`, 1), "invalid_max_seats"},
+		{strings.Replace(orgBody("x4", "x4@example.test", 1, ""), `"max_seats":5`, `"max_seats":251`, 1), "invalid_max_seats"},
 		{strings.Replace(orgBody("x5", "x5@example.test", 1, ""), `10737418240`, `1`, 1), "invalid_storage"},
 		{orgBody("x6", "holder@example.test", 1, ""), "email_in_use"},
 		{orgBody("x7", "x7@example.test", 1, `,"holder_mailbox_address":"x7@elsewhere.test"`), "mailbox_domain"},
