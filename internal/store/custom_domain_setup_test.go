@@ -178,6 +178,13 @@ func TestStaffDomainReviews(t *testing.T) {
 	child := f.mustAdd(a, ah, "eu.acme.com")
 	f.publish(child)
 	f.verify(a, ah, child)
+	// Ends in the same letters, but is no subdomain: never a holder.
+	n, nh := f.org("review-n")
+	near := f.mustAdd(n, nh, "notacme.com")
+	f.publish(near)
+	if got, err := f.verify(n, nh, near); err != nil || got.State != DomainVerified {
+		t.Fatalf("neighbour: %+v %v", got, err)
+	}
 	parent := f.mustAdd(b, bh, "acme.com")
 	if r, _ := f.work(); len(r) != 0 {
 		t.Fatalf("an unproved challenge is a case: %+v", r)
@@ -227,6 +234,21 @@ func TestStaffDomainReviews(t *testing.T) {
 	f.backdate(c, again.ID, "expires_at", time.Hour)
 	if r, _ := f.work(); len(r) != 0 {
 		t.Fatalf("an expired challenge is a case: %+v", r)
+	}
+	// Once the holder's record is gone the release runs by itself: no case any more.
+	d, dh := f.org("review-d")
+	last := f.mustAdd(d, dh, "acme.com")
+	f.publish(last)
+	f.verify(d, dh, last)
+	if r, _ := f.work(); len(r) != 1 || r[0].ID != last.ID {
+		t.Fatalf("third claim: %+v", r)
+	}
+	f.dns.set(last.RecordName, last.RecordText)
+	if _, err := f.verify(d, dh, last); err != nil || f.state(b, parent.ID) != DomainReleasing {
+		t.Fatalf("holder is %s: %v", f.state(b, parent.ID), err)
+	}
+	if r, _ := f.work(); len(r) != 0 {
+		t.Fatalf("a running release is a case: %+v", r)
 	}
 }
 
