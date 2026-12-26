@@ -842,13 +842,18 @@ func (e *Engine) runAlerts(ctx context.Context) {
 		log.Printf("alert mail settings unreadable: %v", err)
 		return
 	}
-	if _, err := e.store.DeliverAlerts(ctx, now, alertSender(settings)); err != nil && ctx.Err() == nil {
+	send := alertSender(settings)
+	if _, err := e.store.DeliverAlerts(ctx, now, func(to, subject, body string) error {
+		if err := send(to, subject, body); err != nil {
+			return errors.New(mail.SafeError(err)) // stored and shown: a relay's answer can repeat the address
+		}
+		return nil
+	}); err != nil && ctx.Err() == nil {
 		log.Printf("alert delivery failed: %v", err)
 	}
 	if settings == nil {
 		return
 	}
-	send := alertSender(settings)
 	if err := e.store.DeliverHeldNotices(ctx, now, func(to, subject, body string) error {
 		err := send(to, subject, body)
 		if err != nil {

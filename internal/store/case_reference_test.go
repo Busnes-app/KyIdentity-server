@@ -60,6 +60,10 @@ func TestUpgradeCleansStaffTextAndLoginAlertKeys(t *testing.T) {
 		alert("login_failures", source, []string{"open", "acknowledged", "resolved", "resolved"}[i])
 	}
 	alert("connector_credentials", "mail", "open")
+	for i, text := range []string{"550 <boss@example.test> unknown", alertHeldBack, alertNoReader} {
+		mustExec(t, s, `INSERT INTO alert_deliveries(alert_id,kind,status,user_id,last_error,next_attempt_at,created_at,updated_at) VALUES('al-connector_credentialsmail','opened','failed',?,?,?,?,?)`,
+			string(rune('a'+i)), text, now, now, now)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +89,11 @@ func TestUpgradeCleansStaffTextAndLoginAlertKeys(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT COUNT(DISTINCT key) FROM alerts WHERE key LIKE 'earlier-source:%'`); n != len(sources) {
 		t.Errorf("%d neutral keys", n)
+	}
+
+	left, err := scanStrings(s.db.Query(`SELECT last_error FROM alert_deliveries ORDER BY user_id`))
+	if err != nil || !slices.Equal(left, []string{"", alertHeldBack, alertNoReader}) {
+		t.Errorf("errors of the deliveries: %q %v", left, err)
 	}
 
 	// The same source fails again: an alert of its own, and the old one resolves.

@@ -111,6 +111,51 @@ func TestDeletedUsersOverHTTP(t *testing.T) {
 	}
 }
 
+// A directory still switches a deleted account off and on, for the time after a restore, but
+// can't rename it.
+func TestDirectoryUpdatesOfADeletedAccount(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	o := db.DefaultOrg()
+	cookie := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
+	_, token := connectorWithToken(t, srv, db, cookie, "write")
+	put := func(name, active string) string {
+		return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"` + name + `","displayName":"` + name + `","active":` + active + `,"emails":[{"value":"` + name + `@x.test","primary":true}]}`
+	}
+	patch := func(name, active string) string {
+		return `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"userName","value":"` + name + `"},{"op":"replace","path":"displayName","value":"` + name + `"},{"op":"replace","path":"emails","value":[{"value":"` + name + `@x.test","primary":true}]},{"op":"replace","path":"active","value":` + active + `}]}`
+	}
+	for _, tc := range []struct {
+		method string
+		body   func(name, active string) string
+	}{{"PUT", put}, {"PATCH", patch}} {
+		for active, status := range map[string]string{"false": "disabled", "true": "active"} {
+			name := strings.ToLower(tc.method) + "-" + active
+			made := scimCall(t, srv, token, "POST", "/scim/v2/Users", strings.Replace(put(name, "true"), `"userName"`, `"externalId":"`+name+`","userName"`, 1))
+			if made.Code != http.StatusCreated {
+				t.Fatalf("create: %d %s", made.Code, made.Body)
+			}
+			id := scimUser(t, made.Body.Bytes())["id"].(string)
+			execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active' WHERE id='`+id+`'`)
+			path := "/api/admin/users/" + id
+			if w := adminRequest(t, srv, "DELETE", path, cookie, ""); w.Code != 200 {
+				t.Fatalf("delete: %d %s", w.Code, w.Body)
+			}
+			check := func(when string, w *httptest.ResponseRecorder, name, status string) {
+				t.Helper()
+				u, err := o.GetUserByID(id)
+				if err != nil || w.Code != 200 || u.Username != name || u.DisplayName != name || u.Email != name+"@x.test" || u.EmailUnsettled || u.Status != status {
+					t.Errorf("%s active %s, %s: %d %s, stored %+v %v", tc.method, active, when, w.Code, w.Body, u, err)
+				}
+			}
+			check("while it waits", scimCall(t, srv, token, tc.method, "/scim/v2/Users/"+id, tc.body("new-"+name, active)), name, "disabled")
+			check("given back", adminRequest(t, srv, "POST", path+"/restore", cookie, ""), name, status)
+			check("the next update", scimCall(t, srv, token, tc.method, "/scim/v2/Users/"+id, tc.body("new-"+name, "true")), "new-"+name, "active")
+		}
+	}
+}
+
 // While an account waits for its erasure nobody gets in or at its keys: no sign-in, no link sent
 // before, no recovery, no session, no app token. The keys are still there, and giving the
 // account back gives them back to its owner.

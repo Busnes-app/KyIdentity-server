@@ -95,6 +95,23 @@ func TestHRStagingVersionsAndLifecycle(t *testing.T) {
 	if u.Status != "active" || u.Email != "alice.adams@example.test" {
 		t.Fatal("rehire changed identity/address", u)
 	}
+	// A deleted account keeps its name until it is given back.
+	deleteUser(t, s, u)
+	for i, name := range []string{"Alice Renamed", "Alice Restored"} {
+		in.SourceVersion, in.DisplayName = in.SourceVersion+1, name
+		if _, err := s.ImportHR(c, in, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.DefaultOrg().GetUserByID(w.ID)
+		if want := []string{"Alice", name}[i]; err != nil || got.DisplayName != want {
+			t.Fatalf("%s: %+v %v, want %q", name, got, err, want)
+		}
+		if i == 0 {
+			if _, err := s.DefaultOrg().RestoreUser(w.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 func TestHRLeaseSupersessionAuditAndRestore(t *testing.T) {

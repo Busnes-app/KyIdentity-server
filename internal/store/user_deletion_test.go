@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -275,6 +276,45 @@ func TestPersonKeysAreSearched(t *testing.T) {
 	}
 }
 
+// The search for one person and the search for many find the same rows.
+func TestAuditNamingFindsTheSameForOneAndForMany(t *testing.T) {
+	t.Parallel()
+	s, _ := setupTestStore(t) // the rows are of the kind earlier releases wrote, with names
+	defer s.Close()
+	erasureOrg(t, s, "home", nil)
+	u := &User{ID: "home-1", Username: `a_b%"c&d`, Email: "One_1@example.test"}
+	other := &User{ID: "home-2", Username: "axb", Email: "two@example.test"}
+	want := []string{}
+	for i, row := range []struct {
+		details map[string]any
+		named   bool
+	}{
+		{map[string]any{"userId": u.ID}, true},
+		{map[string]any{"change": map[string]any{"username": u.Username}}, true},
+		{map[string]any{"emails": []string{"x", u.Email}}, true},
+		{map[string]any{"email": "one_1@example.test"}, false}, // another spelling is another person's
+		{map[string]any{"username": `axb%"c&d`}, false},
+		{map[string]any{"groupId": u.ID}, false},
+		{map[string]any{"userId": "home-10"}, false},
+	} {
+		details, err := json.Marshal(row.details)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := fmt.Sprint("n-", i)
+		mustExec(t, s, `INSERT INTO audit_events(id,org_id,action,ip_address,user_agent,outcome,details_json,created_at) VALUES(?,'home','t.named','','','success',?,?)`, id, string(details), rowTime())
+		if row.named {
+			want = append(want, id)
+		}
+	}
+	for _, users := range [][]*User{{u}, {u, other}} {
+		found, err := auditNaming(context.Background(), s.db, "home", users, time.Time{})
+		if got := slices.Sorted(slices.Values(found[u.ID])); err != nil || !slices.Equal(got, want) {
+			t.Errorf("for %d: %v (%v), want %v", len(users), got, err, want)
+		}
+	}
+}
+
 // A deletion of somebody who never activated their account has nothing to give back.
 func TestDeletingAnInvitationErasesAtOnce(t *testing.T) {
 	t.Parallel()
@@ -479,6 +519,93 @@ func TestDirectoryAndADeletedAccount(t *testing.T) {
 			if got, err := o.RestoreUser(u.ID, nil); err != nil || got.Status != w {
 				t.Errorf("%s given back: %+v %v, want %s", u.Username, got, err, w)
 			}
+		}
+	}
+}
+
+// The names an account was deleted with stay its own until the erasure, whatever its directory
+// says meanwhile: the erasure looks for them. The directory's next update after a restore counts.
+func TestDirectoryRenamesNoDeletedAccount(t *testing.T) {
+	t.Parallel()
+	s, _ := setupTestStore(t) // the row about the old names is of the kind earlier releases wrote
+	defer s.Close()
+	o := s.DefaultOrg()
+	c, err := o.CreateSCIMConnector("renames", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := createTestUser(t, s)
+	read := func(id string) *User {
+		t.Helper()
+		u, err := o.GetUserByID(id)
+		if err != nil || u == nil {
+			t.Fatal(u, err)
+		}
+		return u
+	}
+	made := func(name string) *User {
+		t.Helper()
+		u := &User{Username: name, DisplayName: "Name of " + name, Email: name + "@test.invalid", SourceConnectorID: c.ID, ExternalID: name, SourceActive: true}
+		if err := s.CreateUpstreamUser(u, nil); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `UPDATE users SET pending=FALSE,status='active',email_verified_at=CURRENT_TIMESTAMP WHERE id=?`, u.ID)
+		return u
+	}
+	rename := func(email string, active bool) func(*User) error {
+		return func(u *User) error {
+			u.NameEmail(email)
+			u.Username, u.DisplayName, u.SourceActive = "new-"+u.ExternalID, "New", active
+			return nil
+		}
+	}
+	same := func(when string, u *User, active bool) {
+		t.Helper()
+		if got := read(u.ID); got.Username != u.Username || got.DisplayName != u.DisplayName || got.Email != u.Email || got.EmailUnsettled || got.EmailNamed != "" || got.EmailVerifiedAt == nil || got.Status != "disabled" || got.SourceActive != active {
+			t.Errorf("%s: %+v", when, got)
+		}
+	}
+	for _, active := range []bool{false, true} {
+		u := made(fmt.Sprint("waits-", active))
+		mustExec(t, s, `INSERT INTO audit_events(id,org_id,action,ip_address,user_agent,outcome,details_json,created_at) VALUES(?,?,'t.named','','','success',?,?)`, u.ID+"-row", DefaultOrgID, `{"username":"`+u.Username+`","email":"`+u.Email+`"}`, rowTime())
+		deleteUser(t, s, u)
+		for _, email := range []string{"new-" + u.Email, taken.Email} {
+			audit := &AuditEvent{ID: uuid.NewString(), Action: "scim.user_updated", TargetID: u.ID, Outcome: "success", DetailsJSON: `{}`}
+			if _, err := s.UpdateUpstreamUser(c.ID, u.ID, audit, rename(email, active)); err != nil {
+				t.Fatal(err)
+			}
+			for _, kept := range []string{"usernameKept", "displayNameKept", "emailKept"} {
+				if !strings.Contains(audit.DetailsJSON, `"`+kept+`":true`) {
+					t.Errorf("%s missing: %s", kept, audit.DetailsJSON)
+				}
+			}
+			same(email, u, active)
+		}
+		// A request that can't be applied says nothing about the email either.
+		bad := errors.New("bad request")
+		if _, err := s.UpdateUpstreamUser(c.ID, u.ID, nil, func(u *User) error { u.NameEmail("third@test.invalid"); return bad }); !errors.Is(err, bad) {
+			t.Errorf("a bad request: %v", err)
+		}
+		same("a bad request", u, active)
+
+		want := map[bool]string{false: "disabled", true: "active"}[active]
+		if got, err := o.RestoreUser(u.ID, nil); err != nil || got.Status != want || got.Email != u.Email {
+			t.Errorf("given back: %+v %v, want %s", got, err, want)
+		}
+		if got, err := s.UpdateUpstreamUser(c.ID, u.ID, nil, rename("late-"+u.Email, true)); err != nil || got.Status != "active" || got.Username != "new-"+u.ExternalID || got.DisplayName != "New" || got.Email != "late-"+u.Email {
+			t.Errorf("the next update: %+v %v", got, err)
+		}
+
+		// Again, up to the end this time.
+		gone := made(fmt.Sprint("goes-", active))
+		mustExec(t, s, `UPDATE audit_events SET details_json=? WHERE id=?`, `{"username":"`+gone.Username+`","email":"`+gone.Email+`"}`, u.ID+"-row")
+		deleteUser(t, s, gone)
+		if _, err := s.UpdateUpstreamUser(c.ID, gone.ID, nil, rename("new-"+gone.Email, active)); err != nil {
+			t.Fatal(err)
+		}
+		endErasureWait(t, s)
+		if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE details_json LIKE '%`+gone.Username+`%'`); n != 0 {
+			t.Errorf("%d audit entries still name the erased account", n)
 		}
 	}
 }
@@ -786,6 +913,30 @@ func TestManyErasuresOnOneDay(t *testing.T) {
 	} {
 		if got := count(t, s, q); got != want {
 			t.Errorf("%s = %d, want %d", q, got, want)
+		}
+	}
+}
+
+// Somebody who becomes due while a pass runs waits for the next one, whose search covers them.
+func TestErasureLeavesWhoTheSearchMissed(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	if s.postgres {
+		t.Skip("the trigger that makes them due is SQLite syntax; the pass is the same code on both")
+	}
+	erasureOrg(t, s, "home", nil)
+	mustExec(t, s, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+ INSERT INTO users(id,username,display_name,email,password_hash,role,status,org_id,deleted_at,erase_after,deleted_status)
+ SELECT 'p'||i,'p'||i,'P','p'||i||'@test.invalid','','user','disabled','home',1,CASE WHEN i=1 THEN 4000000000 ELSE i END,'active' FROM n`, erasureBatch+1)
+	mustExec(t, s, `INSERT INTO audit_events(id,org_id,action,ip_address,user_agent,outcome,details_json,created_at) VALUES('late','home','group.shared','','','success','{"userId":"p1"}',?)`, rowTime().Add(-time.Hour))
+	mustExec(t, s, `CREATE TRIGGER late AFTER DELETE ON users WHEN OLD.id='p2' BEGIN UPDATE users SET erase_after=1 WHERE id='p1'; END`)
+	for i, want := range []int{erasureBatch, 1} {
+		if n := erasurePass(t, s); n != want {
+			t.Fatalf("pass %d erased %d, want %d", i, n, want)
+		}
+		if users, rows := count(t, s, `SELECT COUNT(*) FROM users WHERE id='p1'`), count(t, s, `SELECT COUNT(*) FROM audit_events WHERE id='late'`); users != rows {
+			t.Errorf("pass %d: %d accounts and %d audit rows that name them", i, users, rows)
 		}
 	}
 }

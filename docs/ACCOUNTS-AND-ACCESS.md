@@ -399,7 +399,9 @@ question before it names the day and what each app does then.
   username and can't be undone. Both actions need a step-up. On the hosted platform only the
   account holder erases a member early; staff can restore one.
 - Nobody signs in to a waiting account, resets it, or reads its keys, and nothing about it can be
-  changed. It counts as no administrator. An upstream directory can't bring it back either.
+  changed. It counts as no administrator. An upstream directory can't bring it back either: until
+  *Restore*, only its active flag is taken over, and the audit entry says which names were kept
+  (`usernameKept`, `emailKept`, `displayNameKept`). Its next update after that applies in full.
 - **What only that person manages stays without a manager until then,** for example a notebook they
   alone own. The apps settle that at the end.
 - An account that was never activated is erased at once.

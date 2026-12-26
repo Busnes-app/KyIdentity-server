@@ -2,6 +2,10 @@ package sync
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/textproto"
+	"slices"
 	"testing"
 	"time"
 
@@ -65,6 +69,43 @@ func TestAlertPassReturnsAtItsBudget(t *testing.T) {
 	}
 	if sent != 1 || delivered != 1 || pending != 2 {
 		t.Fatalf("cancellation must leave the remaining mail pending: sent=%d delivered=%d pending=%d", sent, delivered, pending)
+	}
+}
+
+// What a relay answered is stored as its code only: it can repeat the address. That there is no
+// relay stays readable.
+func TestAlertDeliveryErrorNamesNobody(t *testing.T) {
+	e, db, admin, cleanup := setupSync(t)
+	defer cleanup()
+	if err := db.SetAlertSettings(store.AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, Recipients: []string{admin.ID}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	oldSender := alertSender
+	defer func() { alertSender = oldSender }()
+	for i, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&textproto.Error{Code: 550, Msg: "<" + admin.Email + "> unknown"}, "smtp_550"},
+		{errors.New("rejected " + admin.Email), "mail_delivery_failed"},
+		{(*mail.Settings)(nil).Send(admin.Email, "s", "b"), "mail delivery is not configured"},
+	} {
+		alertSender = func(*mail.Settings) func(string, string, string) error {
+			return func(string, string, string) error { return tc.err }
+		}
+		target := fmt.Sprint("c", i)
+		if err := db.RecordAuditEvent(&store.AuditEvent{ID: "ev" + target, Action: "admin.scim_token_issued", TargetID: target, TargetType: "scim_connector", Outcome: "success", CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		e.runAlerts(context.Background())
+		alerts, _, err := db.DefaultOrg().ListAlerts("open", 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := slices.IndexFunc(alerts, func(a store.Alert) bool { return a.Key == target })
+		if j < 0 || alerts[j].Delivery.LastError != tc.want {
+			t.Errorf("%v: %+v", tc.err, alerts)
+		}
 	}
 }
 
