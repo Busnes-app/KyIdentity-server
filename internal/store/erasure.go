@@ -349,7 +349,7 @@ func (s *Store) eraseUsersTx(tx *sql.Tx, org string, users []*User, naming map[s
 }
 
 // personKeys are the audit detail keys whose values name a person.
-var personKeys = map[string]bool{"member": true, "members": true, "user": true, "users": true, "userId": true, "userIds": true,
+var personKeys = map[string]bool{"member": true, "members": true, "user": true, "users": true, "userId": true, "userIds": true, "user_id": true,
 	"username": true, "usernames": true, "email": true, "emails": true, "recipients": true, "principalId": true}
 
 // namedPeople returns the users details names, once each: who maps a name to its user, and
