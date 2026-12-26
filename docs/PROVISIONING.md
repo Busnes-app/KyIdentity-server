@@ -216,6 +216,8 @@ nothing is ever deleted. Retrying somebody follows the same rule. Repeating a re
 nothing extra. Both ask for your password and second factor, because a deletion in an app can't be
 undone. The answer, the server's log and the command below say how many people go out as active,
 inactive, deleted and erased. **Retry** also sends a deletion at once that waits for its next attempt.
+A connector whose status is `disabled` is told nothing meanwhile, erasures included. KyIdentity sets
+that status nowhere itself; whoever switches such a connector on again must resync it.
 Removals go out first. Everybody else waits until the app has answered each removal queued before
 theirs once, in the same organisation. No answer within the time of the request (5 seconds for a suite
 app, 20 for SCIM and Active Directory) counts too. So an app that still holds a deleted

@@ -92,7 +92,8 @@ staff administrators see a standing notice on Applications until one of them get
 and `kyidentity_alert_recipients` on the metrics listener counts those who do; nothing is
 refused meanwhile. Mail goes through the existing relay when one is
 configured, with growing retry delays and a visible failure after eight attempts, so a
-broken relay or a missing configuration shows on the alert rather than silently
+broken relay or a missing configuration shows on the alert (the relay's answer as its
+code only, because it can repeat an address) rather than silently
 dropping it. Administrators and auditors read the inbox (`GET /api/admin/alerts`), only
 administrators acknowledge (`POST /api/admin/alerts/{id}/acknowledge`), and both
 settings changes and acknowledgements are audited. Resolved alerts and finished
