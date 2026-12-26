@@ -231,7 +231,7 @@ func TestCustomDomainOverride(t *testing.T) {
 	org, h := f.org("override")
 	other, oh := f.org("override-other")
 	grant := func(o, domain string) (string, error) {
-		return p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: o, Domain: domain, Reason: "Registered trading name", Case: "case-1"}, actor)
+		return p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: o, Domain: domain, Case: "case-1"}, actor)
 	}
 	if _, err := grant(org, "acme.com"); !isInput(err) {
 		t.Fatalf("override for a non-lookalike: %v", err)
@@ -241,7 +241,7 @@ func TestCustomDomainOverride(t *testing.T) {
 			t.Fatalf("override for platform domain %s: %v", d, err)
 		}
 	}
-	if _, err := p.GrantDomainOverride(ctx, OrgID{org}, DomainOverride{Org: org, Domain: "paypal-billing.com", Reason: "x", Case: "y"}, &AuditEvent{ActorID: h.ID}); !errors.Is(err, ErrNotFound) {
+	if _, err := p.GrantDomainOverride(ctx, OrgID{org}, DomainOverride{Org: org, Domain: "paypal-billing.com", Case: "case-1"}, &AuditEvent{ActorID: h.ID}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("customer granted an override: %v", err)
 	}
 	id, err := grant(org, "paypal-billing.com")
@@ -530,12 +530,12 @@ func TestCustomDomainRemovalAndErasure(t *testing.T) {
 	if err != nil || len(list) != 0 {
 		t.Fatalf("removed domain listed: %v %v", list, err)
 	}
-	// Staff end a binding with a reason and case.
+	// Staff end a binding with a ticket number.
 	d2 := f.mustAdd(org, h, "staff-end.com")
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, "", "", &AuditEvent{ActorID: f.admin.ID}); !isInput(err) {
-		t.Fatalf("end without reason: %v", err)
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, "abuse by J. Smith", &AuditEvent{ActorID: f.admin.ID}); !isInput(err) {
+		t.Fatalf("end without a ticket number: %v", err)
 	}
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, "abuse", "case-9", &AuditEvent{ActorID: f.admin.ID}); err != nil || f.state(org, d2.ID) != DomainRemoved {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, "case-9", &AuditEvent{ActorID: f.admin.ID}); err != nil || f.state(org, d2.ID) != DomainRemoved {
 		t.Fatal(err)
 	}
 	staffList, err := f.s.Platform().StaffListDomains(ctx, f.staff, "", &AuditEvent{ActorID: f.admin.ID})
@@ -553,7 +553,7 @@ func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
 	p := f.s.Platform()
 	actor := &AuditEvent{ActorID: f.admin.ID}
 	org, h := f.org("revoked")
-	id, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: org, Domain: "paypal-billing.com", Reason: "Registered trading name", Case: "case-2"}, actor)
+	id, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: org, Domain: "paypal-billing.com", Case: "case-2"}, actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,7 +576,7 @@ func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
 		t.Fatalf("scheduled proof restored it: %s %v", f.state(org, d.ID), err)
 	}
 	// A fresh grant attaches to the existing binding at its next proof.
-	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: org, Domain: "paypal-billing.com", Reason: "Re-verified", Case: "case-2b"}, actor); err != nil {
+	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: org, Domain: "paypal-billing.com", Case: "case-2b"}, actor); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.verify(org, h, d); err != nil || got.State != DomainVerified {
@@ -585,7 +585,7 @@ func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
 	// The same holds when the override row goes some other way: a verified binding whose
 	// admission fails at its next proof lapses then.
 	other, oh := f.org("revoked-other")
-	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: other, Domain: "g00gle-shop.com", Reason: "Trading name", Case: "case-3"}, actor); err != nil {
+	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: other, Domain: "g00gle-shop.com", Case: "case-3"}, actor); err != nil {
 		t.Fatal(err)
 	}
 	d2 := f.mustAdd(other, oh, "g00gle-shop.com")
@@ -641,7 +641,7 @@ func TestCustomDomainIneligibleReclaimLeavesIncumbent(t *testing.T) {
 	a, ah := f.org("incumbent")
 	b, bh := f.org("claimant")
 	for _, o := range []string{a, b} {
-		if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: o, Domain: "paypal-billing.com", Reason: "Trading name", Case: "case-4"}, actor); err != nil {
+		if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: o, Domain: "paypal-billing.com", Case: "case-4"}, actor); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -798,7 +798,7 @@ func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
 		t.Fatalf("a fresh challenge took the disputed domain: %+v %v", got, err)
 	}
 	// Staff settle the dispute: the claim then binds even while the old record is published.
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, da2.ID, "transfer approved", "case-7", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, da2.ID, "case-7", &AuditEvent{ActorID: f.admin.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.verify(c, ch, dc); err != nil || got.State != DomainVerified {
@@ -836,11 +836,11 @@ func TestCustomDomainRestoreNeedsAdmission(t *testing.T) {
 	actor := &AuditEvent{ActorID: f.admin.ID}
 	a, ah := f.org("restore-a")
 	b, bh := f.org("restore-b")
-	grant, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: a, Domain: "paypal-shop.com", Reason: "Trading name", Case: "case-5"}, actor)
+	grant, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: a, Domain: "paypal-shop.com", Case: "case-5"}, actor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: b, Domain: "paypal-shop.com", Reason: "Trading name", Case: "case-6"}, actor); err != nil {
+	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: b, Domain: "paypal-shop.com", Case: "case-6"}, actor); err != nil {
 		t.Fatal(err)
 	}
 	da := f.mustAdd(a, ah, "paypal-shop.com")
