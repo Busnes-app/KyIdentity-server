@@ -17,7 +17,7 @@ const [binary, shots] = process.argv.slice(2);
 if (!binary) throw new Error('usage: node web/e2e/pow-browser.mjs <kyidentity binary> [screenshot directory]');
 const dir = mkdtempSync(join(tmpdir(), 'kypow-'));
 const children = [];
-process.on('exit', () => { for (const c of children) c.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+process.on('exit', () => { for (const c of children) c.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 const deadline = setTimeout(() => { console.error('FAIL: timed out'); process.exit(1); }, 240_000);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((resolve) => {
