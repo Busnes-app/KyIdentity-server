@@ -95,7 +95,7 @@ var migrations = []migration{
 	{version: 70, name: "audit_names", up: migrateAuditNames},
 	{version: 71, name: "user_deletion", up: migrateUserDeletion, pgUp: migrateUserDeletionPostgres},
 	{version: 73, name: "restore_holds", up: migrateRestoreHolds, pgUp: migrateRestoreHoldsPostgres},
-	{version: 74, name: "unknown_orgs", up: migrateUnknownOrgs},
+	{version: 76, name: "unknown_orgs", up: migrateUnknownOrgs},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
