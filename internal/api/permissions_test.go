@@ -31,6 +31,24 @@ func TestPermissionMatrixCoversEveryAdminRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// They administer an app, one directly and one through a group.
+	targetAppAdmin, targetGroupAdmin := newUser(t, db, "user"), newUser(t, db, "user")
+	if err := db.DefaultOrg().CreateGroup(&store.Group{ID: "keepers", Name: "Keepers"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DefaultOrg().SetGroupMembership("keepers", targetGroupAdmin.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	role, err := db.CreateAppRole(appA[0].ID, "app.admin", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, principal := range map[string]string{"users": targetAppAdmin.ID, "groups": "keepers"} {
+		if err := db.DefaultOrg().SetAppRoleAssignment(appA[0].ID, role.ID, kind, principal, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	delegate := func(d store.Delegations) (*store.User, string) {
 		u := newUser(t, db, "user")
 		if err := db.DefaultOrg().SetDelegations(u.ID, d, nil); err != nil {
@@ -87,6 +105,17 @@ func TestPermissionMatrixCoversEveryAdminRoute(t *testing.T) {
 			want := !containsName(expect, name)
 			if got := forbidden(rt.method, path, cookie); got != want {
 				t.Errorf("%s %s as %s: forbidden=%v want %v", rt.method, path, name, got, want)
+			}
+		}
+		// Nor does it recover anyone who administers an app; it may look at them.
+		if rt.perm.protectAdmins {
+			for what, id := range map[string]string{"directly": targetAppAdmin.ID, "through a group": targetGroupAdmin.ID} {
+				if got := forbidden(rt.method, pathFor(rt, id), helpdesk); got != (rt.perm.name == "recovery") {
+					t.Errorf("%s %s: helpdesk forbidden=%v for an app's administrator %s", rt.method, rt.path, got, what)
+				}
+				if forbidden(rt.method, pathFor(rt, id), admin) {
+					t.Errorf("%s %s: admin blocked from an app's administrator %s", rt.method, rt.path, what)
+				}
 			}
 		}
 		// Helpdesk may recover ordinary accounts, never administrators or other delegates.
