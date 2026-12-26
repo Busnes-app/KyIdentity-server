@@ -35,8 +35,11 @@ func evenAnswer(next http.Handler) http.Handler {
 
 // holdAnswers keeps the answer of a route marked by evenAnswer back until s.answerMinimum has
 // passed, or the client has gone. It belongs outside admission and inside withDeadline, which
-// sends nothing before it returns: by then the handler has given its place, connections and
-// locks back, and a waiting answer costs its buffer and a timer.
+// sends nothing before it returns. The wait itself holds nothing: the handler has returned, and an
+// answer costs its buffer and a timer. Work the handler started with goDB keeps its place until
+// it is done, with or without the wait. The deadline starts before the body is read, so a body
+// sent for nearly all of it ends in the deadline's 503, for every name alike, and not in a full
+// minimum.
 func (s *Server) holdAnswers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clock := &answerClock{}
