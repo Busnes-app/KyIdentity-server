@@ -88,6 +88,9 @@ link (step-up required); it is shown once for hand-over, or mailed when mail del
 configured. Activation links last 24 hours, reset links 30 minutes, and a new link of
 the same kind retires the previous one. The token is stored as a hash; emailed links also
 retain their canonical recipient so they can only prove that same current primary.
+In a hosted customer organization, the invitation also tells a member that the person who
+manages the organization's account can see their email address. The account holder's own
+invitation does not say this, and neither does any mail from a self-hosted server.
 On a single-tenant install, changing the email of somebody who uses Mail needs a confirmation:
 if Mail hosts their mailbox at that address, it can't move it yet, and they are locked out of
 their mail until the old email is back. An upstream directory (SCIM) can't confirm, so its
