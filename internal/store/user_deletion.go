@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -520,7 +521,8 @@ const administrativeAct = `(action LIKE 'admin.%' OR action LIKE 'platform.%' OR
 var personKeyPrefixes = []string{`"user`, `"member`, `"email`, `"recipients"`, `"principalId"`}
 
 // auditNaming finds, for each of users, the org's audit rows since from whose details name them
-// under a personKeys key. It reads every row once, however many users there are.
+// under a personKeys key. It searches the log once, however many users there are: for one, who is
+// erased under the org's lock, by their names; for more, by the keys.
 func auditNaming(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, org string, users []*User, from time.Time) (map[string][]string, error) {
@@ -534,11 +536,21 @@ func auditNaming(ctx context.Context, q interface {
 			who[name] = u.ID
 		}
 	}
-	likes := make([]string, len(personKeyPrefixes))
-	for i, k := range personKeyPrefixes {
-		likes[i] = `details_json LIKE '%` + k + `%'`
+	likes, args := []string{}, []any{org, from}
+	if len(users) == 1 {
+		for name := range who {
+			quoted, err := json.Marshal(name)
+			if err != nil {
+				return nil, err
+			}
+			likes, args = append(likes, `details_json LIKE ? ESCAPE '\'`), append(args, "%"+likePrefix(string(quoted)))
+		}
+	} else {
+		for _, k := range personKeyPrefixes {
+			likes = append(likes, `details_json LIKE '%`+k+`%'`)
+		}
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id,details_json FROM audit_events WHERE org_id=? AND created_at>=? AND (`+strings.Join(likes, ` OR `)+`)`, org, from)
+	rows, err := q.QueryContext(ctx, `SELECT id,details_json FROM audit_events WHERE org_id=? AND created_at>=? AND (`+strings.Join(likes, ` OR `)+`)`, args...)
 	if err != nil {
 		return nil, err
 	}

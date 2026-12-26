@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -271,6 +272,45 @@ func TestPersonKeysAreSearched(t *testing.T) {
 	for key := range personKeys {
 		if !slices.ContainsFunc(personKeyPrefixes, func(p string) bool { return strings.HasPrefix(`"`+key+`"`, p) }) {
 			t.Errorf("auditNaming never reads rows that name somebody under %q", key)
+		}
+	}
+}
+
+// The search for one person and the search for many find the same rows.
+func TestAuditNamingFindsTheSameForOneAndForMany(t *testing.T) {
+	t.Parallel()
+	s, _ := setupTestStore(t) // the rows are of the kind earlier releases wrote, with names
+	defer s.Close()
+	erasureOrg(t, s, "home", nil)
+	u := &User{ID: "home-1", Username: `a_b%"c&d`, Email: "One_1@example.test"}
+	other := &User{ID: "home-2", Username: "axb", Email: "two@example.test"}
+	want := []string{}
+	for i, row := range []struct {
+		details map[string]any
+		named   bool
+	}{
+		{map[string]any{"userId": u.ID}, true},
+		{map[string]any{"change": map[string]any{"username": u.Username}}, true},
+		{map[string]any{"emails": []string{"x", u.Email}}, true},
+		{map[string]any{"email": "one_1@example.test"}, false}, // another spelling is another person's
+		{map[string]any{"username": `axb%"c&d`}, false},
+		{map[string]any{"groupId": u.ID}, false},
+		{map[string]any{"userId": "home-10"}, false},
+	} {
+		details, err := json.Marshal(row.details)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := fmt.Sprint("n-", i)
+		mustExec(t, s, `INSERT INTO audit_events(id,org_id,action,ip_address,user_agent,outcome,details_json,created_at) VALUES(?,'home','t.named','','','success',?,?)`, id, string(details), rowTime())
+		if row.named {
+			want = append(want, id)
+		}
+	}
+	for _, users := range [][]*User{{u}, {u, other}} {
+		found, err := auditNaming(context.Background(), s.db, "home", users, time.Time{})
+		if got := slices.Sorted(slices.Values(found[u.ID])); err != nil || !slices.Equal(got, want) {
+			t.Errorf("for %d: %v (%v), want %v", len(users), got, err, want)
 		}
 	}
 }
