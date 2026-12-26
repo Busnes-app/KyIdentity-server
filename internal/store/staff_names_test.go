@@ -353,6 +353,25 @@ func TestHandedOutLinksEndWithAdministratorRights(t *testing.T) {
 			}
 		}
 	}
+	t.Run("none is made for them", func(t *testing.T) {
+		f, _, carol := staffRightsFixture(t, "")
+		issue := func(ordinaryOnly bool) error {
+			_, err := f.o.IssueManualTokenIf(carol.ID, "reset", time.Hour, nil, ordinaryOnly, nil)
+			return err
+		}
+		if err := issue(true); err != nil {
+			t.Fatalf("an ordinary account: %v", err)
+		}
+		if err := f.give(carol)["joins the group"](); err != nil {
+			t.Fatal(err)
+		}
+		if err := issue(true); !errors.Is(err, ErrAdminAccount) {
+			t.Fatalf("for helpdesk: %v", err)
+		}
+		if err := issue(false); err != nil {
+			t.Fatalf("for an administrator: %v", err)
+		}
+	})
 	t.Run("a mailed link stays", func(t *testing.T) {
 		f, _, carol := staffRightsFixture(t, "")
 		raw, _, err := f.o.IssueAccountTokenToEmail(carol.ID, "reset", time.Hour, nil)

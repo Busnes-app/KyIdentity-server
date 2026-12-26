@@ -334,6 +334,8 @@ var orgSQLAllowlist = map[string]string{
 	"Store.evaluateOutages":                         "platform: the alert worker over every org; each alert carries its org_id",
 	"migrateOrgIDRequiredPostgres":                  "migration: lifts and restores the alerts org_id trigger around the platform-alert move",
 	"Store.DeliverHeldNotices":                      "one worker for the whole server; a notice names its account by ID",
+	"Store.AuditDetailsNamingPeopleForTest":         "test helper: every account and audit row of a test database",
+	"migrateAuditNames":                             "migration: takes names out of every org's audit rows",
 	"migrateMailUsers":                              "migration: adds users.email_unsettled for every org",
 	"migrateMailUsersPostgres":                      "migration: adds users.email_unsettled for every org",
 	"migrateMailboxAddress":                         "migration: the users column, its global unique index and the triggers that compare it across the install",

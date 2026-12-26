@@ -339,7 +339,7 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 	table, column, source, name := "", "", "", ""
 	switch kind {
 	case "users":
-		table, column, source, name = "app_role_user_assignments", "user_id", "users", "username"
+		table, column, source, name = "app_role_user_assignments", "user_id", "users", "''"
 	case "groups":
 		table, column, source, name = "app_role_group_assignments", "group_id", "directory_groups", "name"
 	default:
@@ -351,14 +351,14 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 		if err != nil {
 			return err
 		}
-		var roleLabel, principalName string
+		var roleLabel, groupName string
 		if err := tx.QueryRow(`SELECT name FROM app_roles WHERE id=? AND app_id=?`, roleID, appID).Scan(&roleLabel); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrAppRecordMissing
 			}
 			return err
 		}
-		if err := tx.QueryRow(`SELECT `+name+` FROM `+source+` WHERE org_id=? AND id=?`, o.org, principal).Scan(&principalName); err != nil {
+		if err := tx.QueryRow(`SELECT `+name+` FROM `+source+` WHERE org_id=? AND id=?`, o.org, principal).Scan(&groupName); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrAppRecordMissing
 			}
@@ -389,7 +389,7 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 				return err
 			}
 		}
-		return appRegistryAudit(audit, map[string]any{"app": app.ID, "roleId": roleID, "role": roleLabel, "kind": kind, "principalId": principal, "principalName": principalName, "assigned": assigned})
+		return appRegistryAudit(audit, withGroupName(map[string]any{"app": app.ID, "roleId": roleID, "role": roleLabel, "kind": kind, "principalId": principal, "assigned": assigned}, groupName))
 	})
 }
 

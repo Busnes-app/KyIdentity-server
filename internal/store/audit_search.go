@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -143,7 +144,10 @@ func (o *OrgStore) SearchAuditEventsContext(ctx context.Context, f AuditFilter) 
 		}
 		events = append(events, e)
 	}
-	return events, total, rows.Err()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, 0, err
+	}
+	return events, total, o.namePeople(ctx, events)
 }
 
 func (o *OrgStore) ListAuditEvents(limit, offset int) ([]AuditEvent, int, error) {
