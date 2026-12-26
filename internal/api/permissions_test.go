@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -219,4 +221,42 @@ func containsName(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// The rights are read again in the issuing transaction: somebody who became an app's
+// administrator after the route's check gets no link from helpdesk.
+func TestHelpdeskLinkRaceAppAdministrator(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	helpdesk, target := newUser(t, db, "user"), newUser(t, db, "user")
+	if err := db.CreateOAuthClient(&store.OAuthClient{ID: "app", ClientName: "app", ClientType: "public", RedirectURIsJSON: `["https://a/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	apps, _, err := db.ListAppRecords("app", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, err := db.CreateAppRole(apps[0].ID, "app.admin", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DefaultOrg().SetAppRoleAssignment(apps[0].ID, role.ID, "users", target.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	link := func(a Access) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`))
+		req.SetPathValue("id", target.ID)
+		ctx := context.WithValue(context.WithValue(req.Context(), userContextKey, helpdesk), orgContextKey, db.DefaultOrg())
+		ctx = context.WithValue(ctx, accessContextKey, a)
+		rr := httptest.NewRecorder()
+		srv.onboarding.AdminIssueLink("reset")(rr, req.WithContext(ctx))
+		return rr
+	}
+	if rr := link(Access{Helpdesk: true}); rr.Code != http.StatusForbidden {
+		t.Fatalf("helpdesk: %d %s", rr.Code, rr.Body)
+	}
+	if rr := link(Access{Admin: true}); rr.Code != http.StatusOK {
+		t.Fatalf("administrator: %d %s", rr.Code, rr.Body)
+	}
 }
