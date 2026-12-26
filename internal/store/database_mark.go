@@ -65,8 +65,10 @@ func readMark(q rowQuerier, key string) (raw string, m databaseMark, err error) 
 }
 
 // databaseNow reads the present mark and when the database server started. A managed
-// PostgreSQL that doesn't tell its timeline (a missing function or right) answers ok false.
-func (s *Store) databaseNow(q rowQuerier) (m databaseMark, started int64, ok bool, err error) {
+// PostgreSQL that doesn't tell its timeline (a missing function or right) answers ok false; it
+// is asked outside a transaction, which the refused question would end.
+func (s *Store) databaseNow() (m databaseMark, started int64, ok bool, err error) {
+	q := s.atomicDB()
 	if !s.postgres {
 		err = q.QueryRow(`SELECT ` + s.leaseNow()).Scan(&m.At)
 		m.At *= 1000
@@ -100,7 +102,7 @@ func (s *Store) MarkDatabase() (ok bool, err error) {
 	if !s.postgres {
 		return false, nil
 	}
-	now, started, ok, err := s.databaseNow(s.atomicDB())
+	now, started, ok, err := s.databaseNow()
 	if err != nil || !ok {
 		return false, err
 	}
@@ -196,12 +198,13 @@ func (s *Store) SchemaIsOlder() (bool, error) {
 // which would otherwise be ready to serve if the fence then failed. It works on every schema
 // version, and refuses a restore that was fenced before unless again.
 func (s *Store) BeginFence(again bool) error {
+	// Not in the transaction: a refused timeline would end it.
+	now, _, _, err := s.databaseNow()
+	if err != nil {
+		return err
+	}
 	return s.inTx(func(tx *sql.Tx) error {
 		if !again {
-			now, _, _, err := s.databaseNow(tx)
-			if err != nil {
-				return err
-			}
 			if err := notFenced(tx, now); err != nil {
 				return err
 			}
@@ -279,7 +282,7 @@ var errDryRun = errors.New("dry run")
 
 // settleRestoreTx runs fn, makes the present the noted mark and closes the alerts about it.
 func (s *Store) settleRestoreTx(audit *AuditEvent, dryRun bool, fn func(*sql.Tx, databaseMark) error) error {
-	now, _, ok, err := s.databaseNow(s.atomicDB())
+	now, _, ok, err := s.databaseNow()
 	if err != nil {
 		return err
 	}
