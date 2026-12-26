@@ -181,3 +181,82 @@ func TestAuditFactsEndAfterTheirPeriod(t *testing.T) {
 		}
 	}
 }
+
+// A replica on an earlier release writes audit rows alone, also after this one has started:
+// housekeeping keeps their facts before it deletes the rows. A row without details, which
+// older databases may hold, stops neither.
+func TestAuditRowsEndOnlyOnceTheirFactsAreKept(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	at := time.Now().UTC().Truncate(time.Second).Add(-48 * time.Hour)
+	org, user := f.holder.orgID, f.member.ID
+	f.auditRow(org, "auth.password_reset", user, "success", "{}", at)
+	f.auditRow(org, logoutGivenUpAction, user, "failure", `{"app":"App","count":3}`, at)
+	mustExec(t, f.s, `INSERT INTO audit_events(org_id,id,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES(?,'bare',?,?,'user','','','failure',NULL,?)`,
+		org, logoutGivenUpAction, user, at)
+	f.ok(f.s.DeleteAuditEventsOlderThan(at.Add(time.Hour)))
+	if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE target_id=? AND action IN ('auth.password_reset',?)`, user, logoutGivenUpAction); n != 0 {
+		t.Fatalf("%d old rows left", n)
+	}
+	if got := resetAt(t, f.s, user); !got.Equal(at) {
+		t.Fatalf("reset at %v, want %v", got, at)
+	}
+	got, err := f.o.logoutsGivenUp(user)
+	f.ok(err)
+	if len(got) != 1 || got[0].App != "App" || got[0].Count != 3 || !got[0].At.Equal(at) {
+		t.Fatalf("given up: %+v", got)
+	}
+
+	// While the facts can't be kept, the rows stay.
+	f.auditRow(org, logoutGivenUpAction, user, "failure", `{"app":"Later","count":1}`, at)
+	mustExec(t, f.s, `ALTER TABLE logouts_given_up RENAME TO away`)
+	if err := f.s.DeleteAuditEventsOlderThan(at.Add(time.Hour)); err == nil {
+		t.Fatal("rows were deleted without their facts")
+	}
+	if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE target_id=? AND action=?`, user, logoutGivenUpAction); n != 1 {
+		t.Fatalf("%d rows, want the one not copied", n)
+	}
+}
+
+// Rows that can't be copied neither end the copy early nor repeat it for ever.
+func TestAuditFactsAreCopiedInBatches(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	now := time.Now().UTC()
+	const rows = 2*auditFactsBatch + 1
+	mustExec(t, f.s, `INSERT INTO audit_events(org_id,id,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at)
+ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+ SELECT ?,'row-'||(10000+i),?,?,'user','','','failure',CASE WHEN i<=? THEN 'not json' ELSE '{"app":"App","count":1}' END,? FROM n`,
+		rows, f.holder.orgID, logoutGivenUpAction, f.member.ID, auditFactsBatch, now)
+	for range 2 {
+		f.ok(f.s.copyAuditFacts(now))
+		if n := count(t, f.s, `SELECT COUNT(*) FROM logouts_given_up`); n != rows-auditFactsBatch {
+			t.Fatalf("%d facts, want %d", n, rows-auditFactsBatch)
+		}
+	}
+}
+
+// An app that is still not told 90 days after an erasure brings the person back nowhere, also
+// when a replica on an earlier release wrote the audit row.
+func TestLogoutGivenUpAfterErasureNamesNobody(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.disable()
+	_, err := f.o.DeleteUser(f.member.ID, nil)
+	f.ok(err)
+	f.ok(f.o.EraseDeletedUser(f.member.ID, f.member.Username, nil))
+	now := time.Now().UTC()
+	mustExec(t, f.s, `UPDATE logout_deliveries SET created_at=?`, now.Add(-logoutWaitLimit-time.Hour))
+	f.ok(f.s.Platform().GiveUpOldLogouts(now))
+	if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE action=? AND COALESCE(target_id,'')='' AND org_id=?`, logoutGivenUpAction, f.holder.orgID); n == 0 {
+		t.Fatal("the given-up sign-outs are not audited")
+	}
+	if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE action=? AND target_id=?`, logoutGivenUpAction, f.member.ID); n != 0 {
+		t.Fatalf("%d audit rows name the erased person", n)
+	}
+	f.auditRow(f.holder.orgID, logoutGivenUpAction, f.member.ID, "failure", `{"app":"App","count":1}`, now)
+	f.ok(f.s.copyAuditFacts(now))
+	if n := count(t, f.s, `SELECT COUNT(*) FROM logouts_given_up`); n != 0 {
+		t.Fatalf("%d facts name the erased person", n)
+	}
+}
