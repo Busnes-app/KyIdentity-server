@@ -277,6 +277,7 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 	if err := grantMemberAppsTx(tx, org, inv.UserID, MemberApps{Portal: portal}, c.audit("platform.member_apps_assigned", inv.UserID, "user", now), now); err != nil {
 		return 0, nil, nil, nil, err
 	}
+	inv.Member = true
 	u := &User{ID: inv.UserID, Email: email}
 	notice, err := memberWriteTx(tx, now, c, org, holder, u, "added")
 	if err != nil {
@@ -300,7 +301,7 @@ func memberTx(tx *sql.Tx, org, userID string) (*User, string, string, error) {
 
 // ResendInvite issues a pending member a new activation link, which ends the old one.
 func (p *PlatformStore) ResendInvite(tx *sql.Tx, now time.Time, c PlatformCaller, org, userID string) (*MemberResult, *Invite, *HolderNotice, error) {
-	u, status, _, err := memberTx(tx, org, userID)
+	u, status, holder, err := memberTx(tx, org, userID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -317,7 +318,7 @@ func (p *PlatformStore) ResendInvite(tx *sql.Tx, now time.Time, c PlatformCaller
 	if err := orgAuditTx(tx, org, c.audit("platform.member_invite_resent", u.ID, "user", now), map[string]any{"user_id": u.ID}, now); err != nil {
 		return nil, nil, nil, err
 	}
-	return &MemberResult{u.ID, "pending"}, &Invite{UserID: u.ID, Email: recipient, Name: u.DisplayName, Raw: raw}, nil, nil
+	return &MemberResult{u.ID, "pending"}, &Invite{UserID: u.ID, Email: recipient, Name: u.DisplayName, Raw: raw, Member: u.ID != holder}, nil, nil
 }
 
 // ResendHolderActivation is the self-service resend (tenancy design, "Self-service

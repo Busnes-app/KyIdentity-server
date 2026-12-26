@@ -88,6 +88,16 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 			return nil, errMailNotConfigured
 		}
 	}
+	notice := ""
+	if settings != nil && kind == "activation" && staffCustomerOrg(r) {
+		holder, err := org.AccountHolder(u.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !holder {
+			notice = memberAddressNotice
+		}
+	}
 	delivery := "manual"
 	if settings != nil {
 		delivery = "email"
@@ -107,7 +117,7 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 		out["link"] = h.link(kind, raw)
 		return out, nil
 	}
-	if err := settings.Send(recipient, h.subject(kind), h.body(u, kind, raw)); err != nil {
+	if err := settings.Send(recipient, h.subject(kind), h.body(u, kind, raw, notice)); err != nil {
 		h.audit.Observe("admin.account_link_delivery", actor.ID, "", u.ID, "user", h.middleware.ClientIP(r), "", "failure", map[string]any{"kind": kind, "reason": mail.SafeError(err)})
 		return nil, errMailFailed
 	}
@@ -126,9 +136,11 @@ func (h *OnboardingHandler) subject(kind string) string {
 	return "Reset your password"
 }
 
-func (h *OnboardingHandler) body(u *store.User, kind, raw string) string {
+// body is the mail with a link. notice is memberAddressNotice in an activation mail to a
+// customer org's member, otherwise empty; a reset mail has none.
+func (h *OnboardingHandler) body(u *store.User, kind, raw, notice string) string {
 	if kind == "activation" {
-		return "Hello " + u.DisplayName + ",\r\n\r\nAn account named " + u.Username + " was created for you. Open this link within 24 hours to choose a password:\r\n\r\n" + h.link(kind, raw) + "\r\n\r\nIf you did not expect this, ignore this message.\r\n"
+		return "Hello " + u.DisplayName + ",\r\n\r\nAn account named " + u.Username + " was created for you. Open this link within 24 hours to choose a password:\r\n\r\n" + h.link(kind, raw) + "\r\n\r\n" + notice + "If you did not expect this, ignore this message.\r\n"
 	}
 	return "Hello " + u.DisplayName + ",\r\n\r\nA password reset was requested for " + u.Username + ". Open this link within 30 minutes to choose a new password:\r\n\r\n" + h.link(kind, raw) + "\r\n\r\nIf you did not request this, ignore this message; your password is unchanged.\r\n"
 }
@@ -286,7 +298,7 @@ func (h *OnboardingHandler) forgot(id, ip, ua string) {
 		return
 	}
 	pending.Committed()
-	if err := settings.Send(recipient, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
+	if err := settings.Send(recipient, h.subject("reset"), h.body(u, "reset", raw, "")); err != nil {
 		h.audit.Observe("auth.password_reset_delivery", u.ID, "", u.ID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
 		return
 	}

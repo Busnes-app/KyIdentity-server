@@ -29,6 +29,8 @@ type permission struct {
 	// protectAdmins: {id} names a user; only a global admin may act on an administrator
 	// or on anyone holding a delegation, since recovering such an account inherits it.
 	protectAdmins bool
+	// protectAppAdmins: the same for anyone who administers an app, also through a group.
+	protectAppAdmins bool
 }
 
 var (
@@ -36,7 +38,7 @@ var (
 	permRead      = permission{name: "read", auditor: true}
 	permDirectory = permission{name: "directory", auditor: true, helpdesk: true, anyOwner: true}
 	permUserRead  = permission{name: "user_read", auditor: true, helpdesk: true, protectAdmins: true}
-	permRecovery  = permission{name: "recovery", helpdesk: true, protectAdmins: true}
+	permRecovery  = permission{name: "recovery", helpdesk: true, protectAdmins: true, protectAppAdmins: true}
 	permAppRead   = permission{name: "app_read", auditor: true, appOwner: true}
 	permAppGrants = permission{name: "app_grants", appOwner: true}
 	// requests: the inbox and decisions; the store narrows an owner to their apps.
@@ -113,25 +115,14 @@ func (s *Server) require(p permission, scope routeScope, stepUp bool, h http.Han
 			}
 		}
 		if p.protectAdmins && !a.Admin {
-			target, err := orgStore(r).GetUserByID(r.PathValue("id"))
+			protected, err := orgStore(r).HasAdminRights(r.PathValue("id"), p.protectAppAdmins)
 			if err != nil {
 				http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 				return
 			}
-			if target != nil && target.Role == "admin" {
+			if protected {
 				writeForbidden(w)
 				return
-			}
-			if target != nil {
-				d, err := orgStore(r).Delegations(target.ID)
-				if err != nil {
-					http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-					return
-				}
-				if d.Helpdesk || d.Auditor || len(d.AppOwner) > 0 {
-					writeForbidden(w)
-					return
-				}
 			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), accessContextKey, a))

@@ -68,14 +68,12 @@ var ignorables = func() map[rune]bool {
 var leetL = strings.NewReplacer("0", "o", "1", "l", "3", "e", "4", "a", "5", "s", "7", "t", "8", "b")
 var leetI = strings.NewReplacer("0", "o", "1", "i", "3", "e", "4", "a", "5", "s", "7", "t", "8", "b")
 
+// hiddenControl is a control character, or one that changes the direction of the text.
+func hiddenControl(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) }
+
 func reservedKeys(value string) ([]string, error) {
-	if len(value) > 512 || !utf8.ValidString(value) || strings.ContainsRune(value, '�') {
+	if len(value) > 512 || !utf8.ValidString(value) || strings.ContainsRune(value, '�') || strings.ContainsFunc(value, hiddenControl) {
 		return nil, errInvalidName
-	}
-	for _, r := range value {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			return nil, errInvalidName
-		}
 	}
 	// Bound expansion by the input limit and the pinned Unicode tables. Neither the
 	// stored spelling nor the address uniqueness key uses these comparison keys.
