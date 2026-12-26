@@ -146,6 +146,15 @@ func LeaseTicksForTest(t testing.TB, ticks <-chan time.Time) {
 	t.Cleanup(func() { leaseTicks.Store(nil) })
 }
 
+// WithOlderSchemaForTest runs fn as a release that doesn't know the last schema version yet. The
+// migrations are shared, so the test can't be parallel.
+func WithOlderSchemaForTest(fn func()) {
+	all := migrations
+	defer func() { migrations = all }()
+	migrations = all[:len(all)-1]
+	fn()
+}
+
 // fixedWordKeys are audit fields holding one of the server's own words. A test account may
 // be called "admin" or "reset" as well.
 var fixedWordKeys = map[string]bool{"role": true, "kind": true, "reason": true, "status": true}
