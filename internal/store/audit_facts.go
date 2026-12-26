@@ -78,7 +78,7 @@ const (
  WHERE a.action='` + logoutGivenUpAction + `' AND COALESCE(a.target_id,'')<>'' AND a.created_at>=?`
 	erasedTargetSQL = ` EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=a.target_id)`
 	// Nobody who was erased gets a row again.
-	givenUpFactsSQL = givenUpSQL + ` AND NOT EXISTS(SELECT 1 FROM logouts_given_up g WHERE g.id=a.id) AND NOT` + erasedTargetSQL
+	givenUpFactsSQL = givenUpSQL + ` AND NOT EXISTS(SELECT 1 FROM logouts_given_up g WHERE g.id=a.id AND g.org_id=a.org_id) AND NOT` + erasedTargetSQL
 	// Somebody who was erased is named by such a row only if an earlier release wrote it.
 	givenUpErasedSQL = givenUpSQL + ` AND` + erasedTargetSQL
 )
