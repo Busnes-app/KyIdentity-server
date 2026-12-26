@@ -945,17 +945,18 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	return sent, nil
 }
 
-// DeleteAlertsOlderThan trims resolved alerts (their deliveries cascade) and finished
-// deliveries of live alerts past the cutoff. Live alerts are kept whatever their age.
+// DeleteAlertsOlderThan trims finished deliveries past the cutoff, then resolved alerts past
+// it that have no delivery left: a message still to be sent, or finished less than the period
+// ago, keeps its alert. Live alerts are kept whatever their age.
 func (s *Store) DeleteAlertsOlderThan(cutoff time.Time) error {
 	if err := s.deleteExpiredBatched(
-		`DELETE FROM alerts WHERE status='resolved' AND resolved_at<?`,
-		`DELETE FROM alerts WHERE ctid IN (SELECT ctid FROM alerts WHERE status='resolved' AND resolved_at<? LIMIT 1000)`,
+		`DELETE FROM alert_deliveries WHERE status<>'pending' AND updated_at<?`,
+		`DELETE FROM alert_deliveries WHERE ctid IN (SELECT ctid FROM alert_deliveries WHERE status<>'pending' AND updated_at<? LIMIT 1000)`,
 		cutoff); err != nil {
 		return err
 	}
 	return s.deleteExpiredBatched(
-		`DELETE FROM alert_deliveries WHERE status<>'pending' AND updated_at<?`,
-		`DELETE FROM alert_deliveries WHERE ctid IN (SELECT ctid FROM alert_deliveries WHERE status<>'pending' AND updated_at<? LIMIT 1000)`,
+		`DELETE FROM alerts WHERE status='resolved' AND resolved_at<? AND id NOT IN (SELECT alert_id FROM alert_deliveries)`,
+		`DELETE FROM alerts WHERE ctid IN (SELECT ctid FROM alerts a WHERE status='resolved' AND resolved_at<? AND NOT EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.alert_id=a.id) LIMIT 1000)`,
 		cutoff)
 }

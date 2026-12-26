@@ -39,8 +39,9 @@ return are prefixed with a quote so no spreadsheet treats them as formulas, and 
 recorded rows carry the filter and row count. Administrators
 and auditors may search and export; nobody else. `KYIDENTITY_AUDIT_RETENTION` sets
 how long events are kept: 180 days (`4320h`) unless set, at least `24h`. An event stays for
-the whole period and goes within about 15 minutes after it; search and every export then no
-longer have it. Shortening the period deletes the older events at the next start, for good.
+the whole period and goes within about 15 minutes after it, or later if the alert rules
+have not read it yet; search and every export then no longer have it. A resolved alert stays
+until its mails are sent and as old as the period too. Shortening the period deletes the older events at the next start, for good.
 The minimum is also the longest window an alert rule may count over. A multi-tenant install
 has two more deletion paths, both from Delete everything (tenancy design, amendment
 2026-11-21): deleting an org removes its whole log and leaves one platform row with the

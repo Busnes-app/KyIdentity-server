@@ -454,6 +454,33 @@ func TestAlertRetention(t *testing.T) {
 	}
 }
 
+// An event the rules have not read outlives its period, so a pass that fell behind still
+// raises its alert; the event goes once it has been read.
+func TestAuditEventsStayUntilTheAlertRulesReadThem(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	now := time.Now().UTC()
+	auditedAt(t, s, now.Add(-48*time.Hour), "", "admin.delegations_updated", "root", u.ID, "user", "success", "")
+	left := func() int {
+		t.Helper()
+		if err := s.DeleteAuditEventsOlderThan(now.Add(-24 * time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		return countRows(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='admin.delegations_updated'`)
+	}
+	if n := left(); n != 1 {
+		t.Fatal("unread events left:", n)
+	}
+	evaluate(t, s)
+	if _, ok := openAlerts(t, s)["privilege_change/"+u.ID]; !ok {
+		t.Fatal("the late pass raised no alert")
+	}
+	if n := left(); n != 0 {
+		t.Fatal("read events left:", n)
+	}
+}
+
 func TestAlertAcknowledgeAndReopen(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()

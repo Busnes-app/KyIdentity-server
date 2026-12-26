@@ -161,6 +161,7 @@ func TestAuditEventsStayUntilFirstPasswordsAreChecked(t *testing.T) {
 	now := time.Now().UTC()
 	audited := `SELECT COUNT(*) FROM audit_events WHERE action='test.old'`
 	auditedAt(t, s, now.Add(-48*time.Hour), "", "test.old", "root", "", "user", "success", "")
+	evaluate(t, s)
 	if _, err := s.db.Exec(`DELETE FROM system_settings WHERE key=?`, PasswordChangeMigrationSetting); err != nil {
 		t.Fatal(err)
 	}

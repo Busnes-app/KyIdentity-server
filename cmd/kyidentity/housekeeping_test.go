@@ -110,6 +110,23 @@ func TestHousekeepingKeepsTheConfiguredAuditPeriod(t *testing.T) {
 				name+"-open", kind, status, at, at, at)
 		}
 	}
+	// The alert rules have read both events, but not this one.
+	exec(`DELETE FROM alert_queue`)
+	old := now.Add(-config.MinAuditRetention - time.Minute)
+	if err := s.RecordAuditEvent(&store.AuditEvent{ID: "unread", Action: "test.event", TargetID: "u", TargetType: "user", Outcome: "success", CreatedAt: old}); err != nil {
+		t.Fatal(err)
+	}
+	// Alerts resolved before the cutoff: one message is still to be sent, one was sent after
+	// the cutoff, one before it.
+	for alert, d := range map[string]struct {
+		status string
+		at     time.Time
+	}{"unsent": {"pending", old}, "sent-late": {"delivered", now.Add(-time.Hour)}, "sent-early": {"delivered", old}} {
+		exec(`INSERT INTO alerts(org_id,id,rule,key,severity,title,summary,status,count,first_seen,last_seen,resolved_at) VALUES(?,?,'test',?,'warning','t','s','resolved',1,?,?,?)`,
+			store.DefaultOrgID, alert, alert, old, old, old)
+		exec(`INSERT INTO alert_deliveries(alert_id,user_id,kind,status,next_attempt_at,created_at,updated_at) VALUES(?,'u','resolved',?,?,?,?)`,
+			alert, d.status, old, old, d.at)
+	}
 	exec(`INSERT INTO password_resets(user_id,reset_at) VALUES('u',?)`, now.Add(-48*time.Hour))
 	exec(`INSERT INTO logouts_given_up(id,org_id,user_id,app,deliveries,given_up_at) VALUES('g',?,'u','a',1,?)`, store.DefaultOrgID, now.Add(-48*time.Hour))
 
@@ -118,9 +135,9 @@ func TestHousekeepingKeepsTheConfiguredAuditPeriod(t *testing.T) {
 	}
 
 	for query, want := range map[string]string{
-		`SELECT id FROM audit_events WHERE action='test.event' ORDER BY id`:                        "young",
-		`SELECT id FROM alerts ORDER BY id`:                                                        "old-open young-open young-resolved",
-		`SELECT alert_id||':'||status FROM alert_deliveries ORDER BY alert_id,status`:              "old-open:pending young-open:delivered young-open:pending",
+		`SELECT id FROM audit_events WHERE action='test.event' ORDER BY id`:                        "unread young",
+		`SELECT id FROM alerts ORDER BY id`:                                                        "old-open sent-late unsent young-open young-resolved",
+		`SELECT alert_id||':'||status FROM alert_deliveries ORDER BY alert_id,status`:              "old-open:pending sent-late:delivered unsent:pending young-open:delivered young-open:pending",
 		`SELECT user_id FROM password_resets UNION ALL SELECT id FROM logouts_given_up ORDER BY 1`: "g u",
 	} {
 		rows, err := raw.Query(query)
