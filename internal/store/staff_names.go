@@ -158,19 +158,18 @@ func checkStaffNamesTx(tx *sql.Tx, org string, users ...string) error {
 	return nil
 }
 
-// checkStaffRoleTx is checkStaffNamesTx for users who just got the role; a role that doesn't
-// administer its app needs no staff name.
-func checkStaffRoleTx(tx *sql.Tx, org, roleID string, users ...string) error {
+// appRoleGivenTx runs after users got the role. If it administers its app, their names are
+// checked and links handed out for them end; another role needs neither.
+func appRoleGivenTx(tx *sql.Tx, org, roleID string, users ...string) error {
 	var admin bool
 	if err := tx.QueryRow(`SELECT `+adminAppRoleSQL+` FROM app_roles r WHERE r.id=?`, roleID).Scan(&admin); err != nil || !admin {
 		return err
 	}
-	return checkStaffNamesTx(tx, org, users...)
+	return appAdminsAddedTx(tx, org, users)
 }
 
-// checkStaffGroupTx is checkStaffNamesTx for users who just joined the group, or stay in it
-// for longer; a group without an administrator's role needs no staff name.
-func checkStaffGroupTx(tx *sql.Tx, org, groupID string, users ...string) error {
+// groupJoinedTx is appRoleGivenTx for users who just joined the group, or stay in it for longer.
+func groupJoinedTx(tx *sql.Tx, org, groupID string, users ...string) error {
 	if len(users) == 0 {
 		return nil
 	}
@@ -179,7 +178,22 @@ func checkStaffGroupTx(tx *sql.Tx, org, groupID string, users ...string) error {
  WHERE a.group_id=? AND `+adminAppRoleSQL+`)`, groupID).Scan(&admin); err != nil || !admin {
 		return err
 	}
-	return checkStaffNamesTx(tx, org, users...)
+	return appAdminsAddedTx(tx, org, users)
+}
+
+func appAdminsAddedTx(tx *sql.Tx, org string, users []string) error {
+	if err := checkStaffNamesTx(tx, org, users...); err != nil {
+		return err
+	}
+	return expireHandedLinksTx(tx, users)
+}
+
+// expireHandedLinksTx ends the open activation and reset links of users who now administer an
+// app: helpdesk may no longer recover them (permRecovery), also not with a link from before. A
+// mailed link stays, only the person has it.
+func expireHandedLinksTx(tx *sql.Tx, users []string) error {
+	theirs, ids := inListSQL(`user_id`, users)
+	return expireAccountTokensTx(tx, time.Now().UTC(), `delivery='manual' AND `+theirs, ids)
 }
 
 // staffNameKept is how long nobody else can take a staff name an account was renamed from or

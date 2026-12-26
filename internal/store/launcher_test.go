@@ -52,6 +52,17 @@ func TestSetInstallerLauncherSettings(t *testing.T) {
 	if _, err := s.SetInstallerLauncherName(uuid.NewString(), "kydrive", "Drive", launcherEvent()); err != ErrNotFound {
 		t.Fatal("another setup set the launcher name", err)
 	}
+	// Its role counts as an administrator's from now on, so a link handed out before ends.
+	holder, _ := s.GetUserByUsername(p.Admin.Username)
+	link, err := s.DefaultOrg().IssueAccountToken(holder.ID, "reset", "manual", time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if live, err := s.AccountTokenLive(link, "reset"); err != nil || live {
+			t.Errorf("the link is still live: %v", err)
+		}
+	}()
 	audits := auditCount(t, s)
 	for _, want := range []bool{true, false} {
 		if changed, err := s.SetInstallerLauncherName(p.ID, "kydrive", "Drive", launcherEvent()); err != nil || changed != want {
