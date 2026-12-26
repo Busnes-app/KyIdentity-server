@@ -119,11 +119,11 @@ func (o *OrgStore) RequestMFAReset(userID, staffID string, audit *AuditEvent) (s
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		if err := refuseOnlyPasskeyTx(tx, userID); err != nil {
-			return err
-		}
 		now := time.Now().UTC()
 		if err := checkResetParticipant(tx, staffID, now, ErrRequesterNotEligible); err != nil {
+			return err
+		}
+		if err := refuseOnlyPasskeyTx(tx, userID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO mfa_reset_requests(user_id, requested_by, created_at) VALUES(?,?,?)

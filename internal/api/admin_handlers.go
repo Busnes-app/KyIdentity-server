@@ -466,7 +466,7 @@ func (h *AdminHandler) requestMFAReset(w http.ResponseWriter, r *http.Request, a
 
 func (h *AdminHandler) refuseOnlyPasskey(w http.ResponseWriter, r *http.Request, action string, admin, user *store.User) {
 	h.audit.Observe(action, admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"userId": user.ID, "reason": "only_passkey"})
-	writeAPIError(w, http.StatusConflict, "only_passkey", "Nothing was changed. This account has no password and signs in only with its passkey, so a reset would lock the person out. They can recover it themselves with \"Forgot your password?\" on the sign-in page.")
+	writeAPIError(w, http.StatusConflict, "only_passkey", "Nothing was changed. This account has no password and signs in only with its passkey, so a reset would lock the person out. There is no reset for such an account.")
 }
 
 // RevokeUserSessions revokes all sessions for a user.
