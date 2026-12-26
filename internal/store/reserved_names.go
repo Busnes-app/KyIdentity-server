@@ -83,6 +83,8 @@ type namePolicy struct {
 	// custom are the org's verified custom domains: its own namespace, where roles are
 	// allowed and only its additions reserve local parts (design section 5).
 	custom []string
+	// staff: the org is the staff org, whose accounts carry StaffNamePrefix.
+	staff bool
 }
 
 func loadNamePolicy(tx *sql.Tx, org string) (p namePolicy, err error) {
@@ -101,6 +103,9 @@ func loadNamePolicy(tx *sql.Tx, org string) (p namePolicy, err error) {
 		return p, err
 	}
 	if org != "" {
+		if p.staff, err = isStaffOrgTx(tx, org); err != nil {
+			return p, err
+		}
 		if p.custom, err = scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state='verified' ORDER BY domain LIMIT 64`, org)); err != nil {
 			return p, err
 		}
@@ -128,6 +133,10 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 	value := c.Value
 	isAddress := c.Field == nameLogin || c.Field == nameMailbox || c.Field == nameNative || c.Field == nameSendAs
 	if isAddress {
+		// They can make an address read as another one; reservedKeys refuses them in the rest.
+		if strings.ContainsFunc(value, hiddenControl) {
+			return nil, false, errInvalidName
+		}
 		at := strings.LastIndexByte(value, '@')
 		if at < 1 || !validMemberEmail(value) {
 			return nil, false, errInvalidName
@@ -136,19 +145,34 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 		if err != nil {
 			return nil, false, errInvalidName
 		}
-		custom := c.Field == nameNative && slices.Contains(p.custom, domain)
-		if !slices.Contains(p.domains, domain) && !custom {
-			if c.Field == nameNative || c.Field == nameMailbox {
+		own := slices.Contains(p.custom, domain)
+		custom := own && c.Field == nameNative
+		if !slices.Contains(p.domains, domain) {
+			if !custom && (c.Field == nameNative || c.Field == nameMailbox) {
 				return nil, false, ErrMailboxDomain
 			}
-			return nil, false, nil
+			// A sign-in address is also the account's user name here, and the org's own
+			// domain gets its mail from here, so the staff rule counts there too. Only the
+			// underscore does, as in free text: "adm.smith" is somebody's own address and
+			// shown as one. A send-as address elsewhere stays its owner's business.
+			if (own || c.Field == nameLogin) && !p.staff && looksLikeStaffName(value[:at], true) {
+				return []string{staffNameRule}, true, nil
+			}
+			if !custom {
+				return nil, false, nil
+			}
 		}
 		value, _, _ = strings.Cut(value[:at], "+")
 		if custom {
 			return p.matchRules(value, [][]reservedRule{p.additions}, false)
 		}
 	}
-	return p.matchRules(value, [][]reservedRule{reservedDefaults, p.additions}, isAddress)
+	ids, operatorOnly, err = p.matchRules(value, [][]reservedRule{reservedDefaults, p.additions}, isAddress)
+	if err == nil && !p.staff && staffNameClaimed(c, value) {
+		// No exception: nobody but staff has such a name.
+		ids, operatorOnly = append(ids, staffNameRule), true
+	}
+	return ids, operatorOnly, err
 }
 
 func (p namePolicy) matchRules(value string, ruleSets [][]reservedRule, isAddress bool) (ids []string, operatorOnly bool, err error) {

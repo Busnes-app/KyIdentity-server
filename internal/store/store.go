@@ -1009,6 +1009,12 @@ func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstra
 		}
 		return staffOrgError(err)
 	}
+	if err := checkStaffNamesTx(tx, o.org, u.ID); err != nil {
+		return err
+	}
+	if err := o.s.moveStaffNameTx(tx, o.org, u.ID, "", u.Username, false, now); err != nil {
+		return err
+	}
 	if apps != nil && u.Role == "user" {
 		granted := &AuditEvent{Action: "admin.user_apps_assigned", TargetID: u.ID, TargetType: "user"}
 		if audit != nil {
@@ -1152,6 +1158,14 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 			return nil, ErrUserConflict
 		}
 		return nil, staffOrgError(enrollmentMutationError(err))
+	}
+	if oldRole != u.Role && u.Role == "admin" || current.Username != u.Username {
+		if err := checkStaffNamesTx(tx, org, u.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.moveStaffNameTx(tx, org, u.ID, current.Username, u.Username, !current.Pending, now); err != nil {
+		return nil, err
 	}
 	if oldRole != u.Role {
 		// An administrator's age counts from the promotion (MFA reset approvers, ApproverMinAge).
@@ -3993,6 +4007,9 @@ func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx 
 		if err := check(tx, now); err != nil {
 			return err
 		}
+	}
+	if err := refuseOnlyPasskeyTx(tx, userID); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM mfa_reset_requests WHERE user_id=?`, userID); err != nil {
 		return err

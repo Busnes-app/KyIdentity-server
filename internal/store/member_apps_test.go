@@ -302,6 +302,9 @@ func TestOnlyCustomerMembersGetApps(t *testing.T) {
 		}
 		for _, role := range []string{"admin", "user"} {
 			u := newMember("new-" + name + "-" + role)
+			if name == "staff" && role == "admin" {
+				u.Username = "adm_" + u.Username
+			}
 			u.Role = role
 			if err := o.CreateMemberWithSyncEvents(u, MemberApps{Portal: "portal"}, nil); err != nil {
 				t.Fatal(err)

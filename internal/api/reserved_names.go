@@ -29,6 +29,8 @@ func decodeNameRequest(w http.ResponseWriter, r *http.Request, req any) bool {
 func writeNameError(w http.ResponseWriter, err error) bool {
 	var input store.InputError
 	switch {
+	case errors.Is(err, store.ErrStaffName):
+		writeAPIError(w, http.StatusBadRequest, "staff_name_required", store.ErrStaffName.Error())
 	case errors.Is(err, store.ErrReservedName):
 		writeAPIError(w, http.StatusConflict, "name_unavailable", unavailableName)
 	case errors.Is(err, store.ErrNamePolicy):

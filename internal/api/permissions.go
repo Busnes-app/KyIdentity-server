@@ -29,6 +29,8 @@ type permission struct {
 	// protectAdmins: {id} names a user; only a global admin may act on an administrator
 	// or on anyone holding a delegation, since recovering such an account inherits it.
 	protectAdmins bool
+	// protectAppAdmins: the same for anyone who administers an app, also through a group.
+	protectAppAdmins bool
 }
 
 var (
@@ -36,7 +38,7 @@ var (
 	permRead      = permission{name: "read", auditor: true}
 	permDirectory = permission{name: "directory", auditor: true, helpdesk: true, anyOwner: true}
 	permUserRead  = permission{name: "user_read", auditor: true, helpdesk: true, protectAdmins: true}
-	permRecovery  = permission{name: "recovery", helpdesk: true, protectAdmins: true}
+	permRecovery  = permission{name: "recovery", helpdesk: true, protectAdmins: true, protectAppAdmins: true}
 	permAppRead   = permission{name: "app_read", auditor: true, appOwner: true}
 	permAppGrants = permission{name: "app_grants", appOwner: true}
 	// requests: the inbox and decisions; the store narrows an owner to their apps.
@@ -90,6 +92,11 @@ func writeForbidden(w http.ResponseWriter) {
 // require gates an admin route on a permission, then optionally on a step-up grant.
 // Authorization runs before the grant is spent: a forbidden call must not consume one.
 func (s *Server) require(p permission, scope routeScope, stepUp bool, h http.Handler) http.Handler {
+	if scope == selfHostedRoute && s.cfg.Tenancy == "multi" { // before the sign-in: the same answer for everybody
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeAPIError(w, http.StatusNotFound, "not_found", "")
+		})
+	}
 	return s.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := GetUserFromContext(r.Context())
 		a, err := accessFor(s.store, user)
@@ -108,25 +115,14 @@ func (s *Server) require(p permission, scope routeScope, stepUp bool, h http.Han
 			}
 		}
 		if p.protectAdmins && !a.Admin {
-			target, err := orgStore(r).GetUserByID(r.PathValue("id"))
+			protected, err := orgStore(r).HasAdminRights(r.PathValue("id"), p.protectAppAdmins)
 			if err != nil {
 				http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 				return
 			}
-			if target != nil && target.Role == "admin" {
+			if protected {
 				writeForbidden(w)
 				return
-			}
-			if target != nil {
-				d, err := orgStore(r).Delegations(target.ID)
-				if err != nil {
-					http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-					return
-				}
-				if d.Helpdesk || d.Auditor || len(d.AppOwner) > 0 {
-					writeForbidden(w)
-					return
-				}
 			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), accessContextKey, a))
@@ -154,6 +150,9 @@ const (
 	// crossOrgRoute reads across orgs for staff (the org finder) with no OrgStore of its
 	// own; multi-tenant only, every route of the class answers 404 in a single-tenant install.
 	crossOrgRoute
+	// selfHostedRoute manages what a hosted server's operator does on the server itself
+	// (backup): every route of the class answers 404 in a multi-tenant install.
+	selfHostedRoute
 )
 
 // OrgHeader names the org a staff member works in on an org route (multi-tenant).

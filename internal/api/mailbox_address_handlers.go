@@ -39,6 +39,8 @@ func (h *AdminHandler) PutMailboxAddress(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, http.StatusBadRequest, "mailbox_domain", "The mailbox address must be on one of the suite mail domains")
 	case errors.Is(err, store.ErrMailAddressInUse):
 		writeAPIError(w, http.StatusConflict, "mail_address_in_use", "The address was not changed. This person already uses Mail, and Mail can't move a mailbox to another address yet: they would get no mail and could not open it.")
+	case errors.Is(err, store.ErrMailboxSignsIn):
+		writeAPIError(w, http.StatusConflict, "mailbox_signs_in", "The address was not changed. This person signs in with it, and the sign-in address can't move along: it would no longer be confirmed, and apps could refuse them.")
 	case errors.Is(err, store.ErrMailboxAddressTaken), errors.Is(err, store.ErrReservedName):
 		writeAPIError(w, http.StatusConflict, "mailbox_address_taken", unavailableName)
 	case errors.Is(err, store.ErrMailboxCustomerOnly):

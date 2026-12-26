@@ -107,7 +107,8 @@ settled; a notice waits 30 days at most. It can't be chosen as a new alert recip
 address again, or when an administrator ticks the box under the email in *Edit user* and saves
 it, or the right one.
 That decision lasts while the upstream goes on sending the same other email.
-Until then an administrator can hand a link over personally. After that, "forgot password" works
+Until then an administrator can hand a link over personally. Such a link stops working
+when its account gets a delegation or administers an app; the administrator makes a new one. After that, "forgot password" works
 again once the person has used a link mailed to the address.
 Changing the primary or moving a suite mailbox expires outstanding emailed links.
 Recipient canonicalization preserves local-part bytes and normalizes the domain.
@@ -162,6 +163,9 @@ the account exists or mail is configured, is limited per address and per account
 mails a 30-minute reset link when it can. Redeeming a reset link signs the account out
 everywhere and clears the lockout counter; it never removes a second factor. Losing a
 factor is a recovery-code sign-in or an administrator MFA reset, not a password reset.
+Hosted, an MFA reset is refused (`409 only_passkey`) for an account that has no password:
+its passkey is all it signs in with. There is no reset for such an account, and the link above
+isn't sent to it either.
 
 On a hosted server the same link opens a form for the sign-in address and the recovery
 contact. A plan holder who signed up alone gets a 15-minute link to `/recover` by email, or a
@@ -326,7 +330,7 @@ on that user's next call without waiting for their session to end.
 
 | Delegation | May | May not |
 |---|---|---|
-| Helpdesk | List users and groups; view a user's sessions and offboarding status; reset MFA, revoke sessions and app grants, retry logouts, issue activation and reset links, for ordinary users | Touch an administrator's or another delegate's account in any of those ways; create, edit or delete users; assign privileges |
+| Helpdesk | List users and groups; view a user's sessions and offboarding status; reset MFA, revoke sessions and app grants, retry logouts, issue activation and reset links, for ordinary users | Touch an administrator's or another delegate's account in any of those ways; reset, revoke, retry or issue a link for somebody who administers an app, directly or through a group; create, edit or delete users; assign privileges |
 | Auditor | Read every administration page: users, groups, app connections, provisioning, connectors, clients, policies, mail settings, backup status, audit log | Change anything, including step-up protected writes and the recovery capsule export |
 | App owner (per app) | List users and groups to pick principals; see the owned app's access, roles and access explanations; assign users and groups to the app; create and delete its roles and map principals to them; decide access requests for the app | See or touch any other app; change the app's access mode, authentication policy, claim switches, links, OAuth credentials or provisioning connection |
 

@@ -45,7 +45,7 @@ Nobody can log in as an administrator.
    row and prints a one-time activation link (24 hours; run it again for a fresh one). No
    password is read or accepted: `-password` is refused. It never resets a password,
    promotes or re-enables an account: a name that exists and is not an administrator is an
-   error, so pick an unused one.
+   error, so pick an unused one. On a hosted server it must start with `adm_`.
 3. Open the one-time link `bootstrap-admin` printed and choose the new administrator's
    password in the browser. If mail is configured, use it to send the locked-out one a
    password reset link.

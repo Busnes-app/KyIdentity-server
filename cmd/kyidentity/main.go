@@ -56,8 +56,9 @@ const attestationSweepInterval = 24 * time.Hour
 // there refuses every mode but multi; the others would open a single-tenant install.
 // healthcheck (the image HEALTHCHECK) opens nothing: it only asks /readyz on loopback.
 // purge-key opens nothing either: it makes or reads one key file.
-var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "purge-key", "bootstrap-admin", "backup-drill",
-	"export-capsule", "deposit", "accept-replica-config", "healthcheck"}
+// The backup commands are missing: a hosted server is backed up outside this program.
+var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "purge-key", "bootstrap-admin",
+	"accept-replica-config", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
 	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {
@@ -327,6 +328,7 @@ func main() {
 	if err := bootstrapOnStart(dbStore, cfg.BootstrapUser, cfg.BootstrapPass, cfg.DataDir, cfg.IssuerURL, cfg.Replicated); err != nil {
 		log.Fatalf("Bootstrap failed: %v", err)
 	}
+	warnStaffNames(dbStore, log.Printf)
 	legacyUntil, err := startLegacyPasswords(dbStore, cfg, time.Now())
 	if err != nil {
 		log.Fatalf("Legacy passwords: %v", err)
@@ -569,6 +571,17 @@ func bootstrapOnStart(dbStore *store.Store, username, password, dataDir, issuerU
 	if adminCount > 0 {
 		return nil
 	}
+	if err := checkBootstrapName(dbStore, username); err != nil {
+		if !errors.Is(err, errBootstrapName) {
+			return err
+		}
+		// Only a new server refuses to start; one that has its staff org goes on serving.
+		if started, serr := dbStore.HasStaffOrg(); serr != nil || !started {
+			return errors.Join(err, serr)
+		}
+		log.Printf("No active administrator, and none is created: %v", err)
+		return nil
+	}
 	if replicated {
 		// A link file would land in one pod's own directory, where nobody looks for it, and a
 		// link in the log is a credential in collected output. Serve, and say what to do.
@@ -695,6 +708,43 @@ func runBootstrap(args []string) {
 	}
 }
 
+// warnStaffNames names, by account ID, the staff accounts whose user names are from before
+// the staff prefix. Nothing is renamed by itself.
+func warnStaffNames(dbStore *store.Store, printf func(string, ...any)) {
+	ids, err := dbStore.Platform().StaffNamesToChange()
+	if err != nil {
+		printf("staff account names: %v", err)
+	} else if len(ids) > 0 {
+		printf("WARNING: these staff accounts have administrator rights and a user name that does not start with %s; change it under Users: %s", store.StaffNamePrefix, strings.Join(ids, ", "))
+	}
+}
+
+var errBootstrapName = errors.New("the first administrator of a hosted server needs a user name that starts with " + store.StaffNamePrefix +
+	": set BOOTSTRAP_ADMIN_USER, or -username for `kyidentity bootstrap-admin`")
+
+// checkBootstrapName is errBootstrapName when a hosted server would create username as an
+// administrator and it is no staff name. An account that exists already keeps its name.
+func checkBootstrapName(dbStore *store.Store, username string) error {
+	if store.IsStaffName(username) {
+		return nil
+	}
+	mode, err := dbStore.GetSetting(store.TenancySetting)
+	if err != nil {
+		return fmt.Errorf("failed to read tenancy mode: %w", err)
+	}
+	if mode != "multi" {
+		return nil
+	}
+	existing, err := dbStore.GetUserByUsername(username)
+	if err != nil {
+		return fmt.Errorf("failed to check for an existing bootstrap account: %w", err)
+	}
+	if existing != nil {
+		return nil
+	}
+	return errBootstrapName
+}
+
 // bootstrapAdmin creates a pending administrator, or finds the pending one an earlier
 // bootstrap created, and issues it a fresh activation link (raw). An active administrator
 // of that name is left alone and raw is "". An existing account that is not an
@@ -729,6 +779,9 @@ func bootstrapAdmin(dbStore *store.Store, username, email, via string) (string, 
 		return issueBootstrapLink(dbStore, existing, via)
 	case existing != nil:
 		return "", store.OrgID{}, errors.New("bootstrap account exists but is not an active administrator; bootstrap will not promote or re-enable it")
+	}
+	if err := checkBootstrapName(dbStore, username); err != nil {
+		return "", store.OrgID{}, err
 	}
 	if email == "" {
 		email = username + "@local.kysecurity"
@@ -968,6 +1021,16 @@ func describe(res backup.Result) string {
 // database. It starts nothing once sched ends; a run in progress then ends with work, at the
 // shutdown's cancel phase, and records its failure before backupLoop returns.
 func backupLoop(sched, work context.Context, cfg *config.Config, dbStore *store.Store, client backup.Depositor, auditLogger *audit.Logger, tick time.Duration) {
+	// A hosted server is backed up by its operator, outside this process.
+	if cfg.Tenancy == "multi" {
+		switch names, err := backup.StoredSettings(dbStore); {
+		case err != nil:
+			log.Printf("[BACKUP] stored settings: %v", err)
+		case len(names) > 0:
+			log.Printf("[BACKUP] no scheduled backup runs on a hosted server; these stored settings are not used: %s", strings.Join(names, ", "))
+		}
+		return
+	}
 	// An install paired before the key was kept in the database shares it now, before
 	// another replica's backup comes due and needs it.
 	if _, err := backup.LoadRecoveryKey(cfg, dbStore); err != nil && !errors.Is(err, backup.ErrNotPaired) {

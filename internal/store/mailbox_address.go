@@ -32,6 +32,9 @@ const msgMailboxCustomerOnly = "mailbox addresses belong to customer accounts on
 var (
 	ErrMailboxAddressSet   = errors.New("the account already has another mailbox address")
 	ErrMailboxAddressTaken = errors.New("mailbox address already in use")
+	// ErrMailboxSignsIn refuses moving a mailbox whose address is the account's sign-in address
+	// and all that confirms it.
+	ErrMailboxSignsIn      = errors.New("the account signs in with its mailbox address")
 	ErrMailboxCustomerOnly = errors.New(msgMailboxCustomerOnly)
 	ErrMailboxDomain       = errors.New("the mailbox address must be on a suite mail domain")
 )
@@ -236,11 +239,10 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 	if primaryAllocated && verified == nil {
 		verified = &now
 		source = "suite_allocation"
-	} else if source == "suite_allocation" && !primaryAllocated && old != "" && old != addr {
-		// The binding no longer proves this primary. Independent email or installer
-		// verification survives a binding change. SQL enforces the same rule.
-		verified = nil
-		source = ""
+	} else if old != "" && old != addr && (source == "suite_allocation" || deliveryMailbox(u.Email) == old) {
+		// The primary address stays, whatever confirmed it: the person would go on signing in
+		// with a mailbox that is no longer theirs.
+		return nil, false, ErrMailboxSignsIn
 	}
 	if _, err := tx.Exec(`UPDATE users SET mailbox_address=?, email_verified_at=?, email_verified_source=?, updated_at=? WHERE org_id=? AND id=?`, addr, verified, source, now, org, userID); err != nil {
 		switch {

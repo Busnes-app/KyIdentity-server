@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -368,4 +372,35 @@ func TestTerminationGrantRefusedWithoutRedemptionPath(t *testing.T) {
 			t.Fatalf("termination_grants rows: %d, %v", grants, err)
 		}
 	})
+}
+
+// The code goes out the way every other mail of the server does: hosted, the database holds
+// no mail settings.
+func TestTerminationCodeUsesTheServersMail(t *testing.T) {
+	t.Parallel()
+	srv, _, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	if srv.onboarding.loadTerminationMailer() != nil {
+		t.Fatal("a mailer without any mail settings")
+	}
+	sent := make(chan string, 1)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sent <- string(body)
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprintf(w, `{"operationId":%q}`, emailOperationForTest)
+	}))
+	defer fake.Close()
+	target, _ := url.Parse(fake.URL)
+	sender, err := mail.NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", twilioFake{target: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.onboarding.mailSource = mail.RuntimeSource(nil, nil, true, "", sender)
+	if err := srv.onboarding.loadTerminationMailer()("holder@example.test", "Code", "code-1"); err != nil {
+		t.Fatal(err)
+	}
+	if body := <-sent; !strings.Contains(body, "holder@example.test") || !strings.Contains(body, "code-1") {
+		t.Fatalf("sent %s", body)
+	}
 }

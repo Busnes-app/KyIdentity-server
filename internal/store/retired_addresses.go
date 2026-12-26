@@ -14,7 +14,8 @@ import (
 // nobody else, so an address an account leaves behind stays unavailable here too: every
 // check answers it as it answers a living account's. The table holds a keyed hash and a
 // date, never the address. Entries never expire. An account that was never activated
-// leaves nothing: no app was told its address.
+// leaves nothing: no app was told its address. Staff names an account left are kept in the
+// same table for staffNameKept (moveStaffNameTx).
 const retiredAddressLabel = "kyidentity:retired-mailbox-address:v1"
 
 // retiredAddressKeySetting proves the key. Under another key every entry would stop
@@ -40,6 +41,12 @@ func (s *Store) retiredAddressHash(tx *sql.Tx, address string, record bool) (str
 	if address == "" {
 		return "", nil
 	}
+	return s.retiredHash(tx, address, record)
+}
+
+// retiredHash is value's entry under the proven key. A mailbox address has an "@" and a
+// staff name (staffNameEntry) starts with a space, so the two never share an entry.
+func (s *Store) retiredHash(tx *sql.Tx, value string, record bool) (string, error) {
 	if len(s.sealKey) != 32 {
 		return "", errRetiredAddressKey
 	}
@@ -69,7 +76,7 @@ func (s *Store) retiredAddressHash(tx *sql.Tx, address string, record bool) (str
 	case have != want:
 		return "", errRetiredAddressKey
 	}
-	return hex.EncodeToString(crypto.DeriveKey(key, address)), nil
+	return hex.EncodeToString(crypto.DeriveKey(key, value)), nil
 }
 
 // lockAddressTx orders a retirement and a claim of the same address: writers of two orgs
@@ -90,16 +97,20 @@ func (s *Store) retireAddressTx(tx *sql.Tx, address, userID string, now time.Tim
 	if err != nil || hash == "" {
 		return err
 	}
+	return s.retireHashTx(tx, hash, userID, now)
+}
+
+func (s *Store) retireHashTx(tx *sql.Tx, hash, userID string, now time.Time) error {
 	if err := s.lockAddressTx(tx, hash); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO retired_mailbox_addresses(hash,retired_at,user_id) VALUES(?,?,NULLIF(?,''))
+	_, err := tx.Exec(`INSERT INTO retired_mailbox_addresses(hash,retired_at,user_id) VALUES(?,?,NULLIF(?,''))
  ON CONFLICT (hash) DO UPDATE SET retired_at=excluded.retired_at,user_id=excluded.user_id`, hash, now.Unix(), userID)
 	return err
 }
 
 // retireAccountAddressesTx runs before a deletion of userID, or of every account of org
-// when userID is "".
+// when userID is "". It keeps the accounts' staff names too.
 func (s *Store) retireAccountAddressesTx(tx *sql.Tx, org, userID string, now time.Time) error {
 	const accounts = ` FROM users WHERE org_id=? AND (?='' OR id=?)`
 	addresses, err := scanStrings(tx.Query(`SELECT mailbox_address`+accounts+` AND mailbox_address IS NOT NULL AND NOT pending ORDER BY mailbox_address`, org, userID, userID))
@@ -110,6 +121,9 @@ func (s *Store) retireAccountAddressesTx(tx *sql.Tx, org, userID string, now tim
 		if err := s.retireAddressTx(tx, address, "", now); err != nil {
 			return err
 		}
+	}
+	if err := s.retireStaffNamesTx(tx, org, userID, now); err != nil {
+		return err
 	}
 	_, err = tx.Exec(`UPDATE retired_mailbox_addresses SET user_id=NULL WHERE user_id IN (SELECT id`+accounts+`)`, org, userID, userID)
 	return err

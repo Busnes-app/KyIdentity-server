@@ -10,6 +10,8 @@ import (
 
 func writeAppRoleError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrStaffName):
+		writeNameError(w, err)
 	case errors.Is(err, store.ErrAppRoleExists):
 		http.Error(w, `{"error":"role_exists","error_description":"A role with that name already exists for this app"}`, http.StatusConflict)
 	case errors.Is(err, store.ErrAppRoleInvalid):

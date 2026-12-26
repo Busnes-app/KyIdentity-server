@@ -96,6 +96,21 @@ func adminSince(role string, now time.Time) any {
 	return nil
 }
 
+// ErrOnlyPasskey refuses to reset the factors of a hosted account without a password: its
+// passkey is all it signs in with.
+var ErrOnlyPasskey = errors.New("store: the account signs in only with its passkey")
+
+func refuseOnlyPasskeyTx(tx *sql.Tx, userID string) error {
+	var only bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.hosted_passkey AND u.password_hash=''
+ AND NOT EXISTS(SELECT 1 FROM opaque_records o WHERE o.org_id=u.org_id AND o.user_id=u.id)
+ AND EXISTS(SELECT 1 FROM webauthn_credentials c WHERE c.user_id=u.id))`, userID).Scan(&only)
+	if err == nil && only {
+		err = ErrOnlyPasskey
+	}
+	return err
+}
+
 // RequestMFAReset records staffID's request to reset userID's MFA, replacing one that has
 // expired; a live request stands. It reports who holds the live request.
 func (o *OrgStore) RequestMFAReset(userID, staffID string, audit *AuditEvent) (string, error) {
@@ -106,6 +121,9 @@ func (o *OrgStore) RequestMFAReset(userID, staffID string, audit *AuditEvent) (s
 		}
 		now := time.Now().UTC()
 		if err := checkResetParticipant(tx, staffID, now, ErrRequesterNotEligible); err != nil {
+			return err
+		}
+		if err := refuseOnlyPasskeyTx(tx, userID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO mfa_reset_requests(user_id, requested_by, created_at) VALUES(?,?,?)

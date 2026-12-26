@@ -111,6 +111,8 @@ func (h *SCIMHandler) groupError(w http.ResponseWriter, err error) {
 		scimError(w, http.StatusConflict, "", "a member cannot satisfy this group's MFA policy; the change was not applied")
 	case errors.Is(err, store.ErrEmergencyAdministrator):
 		scimError(w, http.StatusConflict, "", "this group carries a required MFA policy that only a local administrator may change; the change was not applied")
+	case errors.Is(err, store.ErrStaffName):
+		scimError(w, http.StatusConflict, "", "this group gives administrator rights, which need a userName that starts with "+store.StaffNamePrefix+"; the change was not applied")
 	case err != nil && strings.Contains(err.Error(), "immutable"):
 		scimError(w, http.StatusBadRequest, "mutability", "externalId is immutable")
 	default:

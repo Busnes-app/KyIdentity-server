@@ -205,7 +205,7 @@ export const App: React.FC = () => {
             {activeTab === 'admin-systems' && <AdminSystems canSign={currentUser.access?.admin} />}
             {activeTab === 'admin-clients' && <AdminClients />}
             {activeTab === 'admin-audit' && <AdminAudit />}
-            {activeTab === 'admin-backup' && <AdminBackup />}
+            {activeTab === 'admin-backup' && (currentUser.keyringEligible === undefined ? <AdminBackup /> : <p className="text-muted">This server is backed up by its operator.</p>)}
             {activeTab === 'admin-mail' && <AdminMail />}
             {activeTab === 'admin-branding' && <AdminBranding />}
             {activeTab === 'admin-suite' && <AdminSuiteSettings />}

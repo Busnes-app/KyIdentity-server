@@ -61,6 +61,21 @@ func TestCustomDomainNativeNamespace(t *testing.T) {
 	if _, _, err := pa.matches(NameClaim{Field: nameMailbox, Value: "alice@acme.com"}); !errors.Is(err, ErrMailboxDomain) {
 		t.Errorf("custom domain as mailbox address (owner answer 4): %v", err)
 	}
+	// The staff prefix is nobody's there either, with an underscore or its look-alikes.
+	for _, field := range []string{nameNative, nameLogin, nameSendAs} {
+		for local, refused := range map[string]bool{"adm_smith": true, "ADM_": true, "\u0430dm_smith": true, "adm.smith": false, "adm-office": false, "admiral": false} {
+			if field == nameNative && local != "adm_smith" && refused {
+				continue // never a canonical address
+			}
+			ids, op, err := pa.matches(NameClaim{Field: field, Value: local + "@acme.com"})
+			if err != nil || op != refused || (len(ids) != 0) != refused {
+				t.Errorf("%s %q on own domain: %v %v %v", field, local, ids, op, err)
+			}
+		}
+	}
+	if ids, _, err := pb.matches(NameClaim{Field: nameSendAs, Value: "adm_smith@acme.com"}); err != nil || len(ids) != 0 {
+		t.Errorf("a send-as address elsewhere: %v %v", ids, err)
+	}
 	// Sender labels keep the brand checks on every domain.
 	if ids, _, err := pa.matches(NameClaim{Field: nameSender, Value: "PayPal Support", Address: "help@acme.com"}); err != nil || len(ids) == 0 {
 		t.Errorf("brand label on own domain: %v %v", ids, err)

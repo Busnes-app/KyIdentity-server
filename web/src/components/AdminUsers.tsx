@@ -75,6 +75,8 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [memberApps, setMemberApps] = useState<MemberApp[] | undefined>(undefined);
   const [appsUnavailable, setAppsUnavailable] = useState(false);
   const [withheld, setWithheld] = useState<string[]>([]);
+  // Set only for a hosted server's staff: whose name must change, and that names can be edited.
+  const [staffNamesToChange, setStaffNamesToChange] = useState<string[] | undefined>(undefined);
   const [mailboxUser, setMailboxUser] = useState<User | null>(null);
   const [mailboxValue, setMailboxValue] = useState('');
   // Mail can't move a mailbox yet, so the server refuses a new sign-in email for somebody who
@@ -101,6 +103,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       setMailboxDomains(directory.mailboxDomains);
       setMemberApps(directory.memberApps);
       setAppsUnavailable(directory.memberAppsUnavailable);
+      setStaffNamesToChange(directory.staffNamesToChange);
       setListError(null);
     } catch (err) {
       setListError(errorMessage(err, 'Could not load users'));
@@ -183,7 +186,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
         `Changing '${selectedUser.username}' can alter their role or access.`, `PUT /api/admin/users/${selectedUser.id}`);
       await apiRequest(`/api/admin/users/${selectedUser.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '', mailAddressConfirmed: mailConfirmed }),
+        body: JSON.stringify({ ...(staffNamesToChange && { username }), displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '', mailAddressConfirmed: mailConfirmed }),
         stepUpToken: grant,
       });
       setShowEditModal(false);
@@ -390,6 +393,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
                   <td data-label="Email" className="text-muted">{u.email}{u.mailboxAddress && <span className="cell-meta">Mailbox {u.mailboxAddress}</span>}</td>
                   <td data-label="Role">
                     {u.role === 'admin' ? 'Administrator' : 'User'}
+                    {staffNamesToChange?.includes(u.id) && <span className="cell-meta">User name must start with adm_</span>}
                   </td>
                   <td data-label="Status">
                     {u.pending ? (
@@ -586,6 +590,13 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
           <form onSubmit={handleUpdateUser} className="modal-body">
             {formError && <div className="alert-box error sm">{formError}</div>}
             {selectedUser.sourceConnectorId && <p className="text-muted">Name and email are managed by the upstream directory. Disabling here is an override the upstream cannot lift.</p>}
+
+            {staffNamesToChange && <div className="form-group">
+              <label className="form-label" htmlFor="edit-username">Username</label>
+              <input id="edit-username" type="text" className="form-input" value={username} onChange={(e) => setUsername(e.target.value)}
+                readOnly={Boolean(selectedUser.sourceConnectorId)} aria-describedby="edit-username-help" autoCapitalize="none" spellCheck={false} required />
+              <p id="edit-username-help" className="text-muted text-sm">An account with administrator rights needs a user name that starts with adm_. The person signs in with the new name; their password and second factors stay.</p>
+            </div>}
 
             <div className="form-group">
               <label className="form-label">Display name</label>

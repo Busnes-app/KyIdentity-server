@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -265,6 +266,15 @@ func applyGroupMembersTx(tx *sql.Tx, org, groupID string, users []string, member
 		return "", nil, nil
 	}
 	var changed []string
+	shorter := map[string]bool{}
+	if member && expiresAt != nil {
+		// An earlier end only takes rights away.
+		theirs, ids := inListSQL(`user_id`, users)
+		if shorter, err = idSet(tx.Query(`SELECT user_id FROM group_memberships WHERE org_id=? AND group_id=? AND `+theirs+` AND (expires_at IS NULL OR expires_at>?)`,
+			org, groupID, ids, expiresAt.Unix())); err != nil {
+			return "", nil, err
+		}
+	}
 	if member {
 		// A changed instant counts as a change: it re-runs the policy checks and the
 		// role follow-up like a fresh addition would.
@@ -321,6 +331,12 @@ func applyGroupMembersTx(tx *sql.Tx, org, groupID string, users []string, member
 			return "", nil, ErrEmergencyAdministrator
 		}
 		if err = invalidateUserEnrollmentTx(tx, changed...); err != nil {
+			return "", nil, err
+		}
+	}
+	if member {
+		longer := slices.DeleteFunc(slices.Clone(changed), func(id string) bool { return shorter[id] })
+		if err = groupJoinedTx(tx, org, groupID, longer...); err != nil {
 			return "", nil, err
 		}
 	}
