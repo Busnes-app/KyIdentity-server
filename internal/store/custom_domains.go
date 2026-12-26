@@ -1093,7 +1093,7 @@ func (p *PlatformStore) SetCustomDomainsEnabled(ctx context.Context, staff OrgID
 type DomainOverride struct {
 	Org    string `json:"org_id"`
 	Domain string `json:"domain"`
-	Reason string `json:"reason"`
+	Reason string `json:"reason"` // older callers send it; it is dropped
 	Case   string `json:"case_reference"`
 }
 
@@ -1105,8 +1105,8 @@ func (p *PlatformStore) GrantDomainOverride(ctx context.Context, staff OrgID, in
 	if err != nil {
 		return "", err
 	}
-	if len(strings.TrimSpace(in.Reason)) == 0 || len(in.Reason) > 512 || len(strings.TrimSpace(in.Case)) == 0 || len(in.Case) > 128 {
-		return "", InputError("reason and case_reference are required")
+	if err := requireCaseReference(in.Case); err != nil {
+		return "", err
 	}
 	tx, err := p.s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1144,7 +1144,7 @@ func (p *PlatformStore) GrantDomainOverride(ctx context.Context, staff OrgID, in
 	}
 	for _, org := range []string{staff.id, in.Org} {
 		if err := domainAudit(tx, org, id, "custom_domain.override_granted", actor, map[string]any{
-			"org_id": in.Org, "domain": domain, "rules": ids, "reason": in.Reason, "case_reference": in.Case}, now); err != nil {
+			"org_id": in.Org, "domain": domain, "rules": ids, "case_reference": in.Case}, now); err != nil {
 			return "", err
 		}
 	}
@@ -1200,9 +1200,9 @@ func (p *PlatformStore) RevokeDomainOverride(ctx context.Context, staff OrgID, i
 // EndDomainBinding is staff ending a binding after review (a transfer with evidence, a
 // both-proofs case, abuse), or settling a domain whose released holder put its record
 // back, so a claimant can bind. The org's mail and addresses are untouched.
-func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, reason, caseRef string, actor *AuditEvent) error {
-	if len(strings.TrimSpace(reason)) == 0 || len(reason) > 512 || len(strings.TrimSpace(caseRef)) == 0 || len(caseRef) > 128 {
-		return InputError("reason and case_reference are required")
+func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, caseRef string, actor *AuditEvent) error {
+	if err := requireCaseReference(caseRef); err != nil {
+		return err
 	}
 	tx, err := p.s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1232,7 +1232,7 @@ func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, r
 	}
 	for _, o := range []string{staff.id, org} {
 		if err := domainAudit(tx, o, id, "custom_domain.ended_by_staff", actor, map[string]any{
-			"org_id": org, "domain": domain, "reason": reason, "case_reference": caseRef}, now); err != nil {
+			"org_id": org, "domain": domain, "case_reference": caseRef}, now); err != nil {
 			return err
 		}
 	}

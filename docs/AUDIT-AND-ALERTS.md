@@ -12,7 +12,9 @@ Events from before schema version 70 lost the usernames, device names and mail a
 they held at the upgrade. Every event stays, with its time, action, IDs and outcome.
 Events recorded before the version of 12 December 2026 also hold the caller's IP address
 and user agent. The upgrade leaves those, because they are evidence; they go when the event
-is deleted after 180 days.
+is deleted after 180 days. For a staff exception (a reserved name or a custom domain) the event
+holds the ticket number; the explanation is in the ticket. Schema version 71 took what staff
+had typed out of older events, and the source address out of older login alerts.
 
 The audit log page filters by actor (id or username), target id, action prefix (for
 example `oauth.` covers every OAuth event), outcome and a time range entered in the

@@ -145,6 +145,16 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 		t.Fatalf("staff end: %d %s", rr.Code, rr.Body)
 	}
 
+	// Only the ticket number reaches a log: a reason is accepted from older callers and dropped.
+	for _, action := range []string{"custom_domain.override_granted", "custom_domain.ended_by_staff"} {
+		for _, o := range []store.OrgID{org, staffOrg} {
+			events := staffAudit(t, db, o, action)
+			if len(events) != 1 || !strings.Contains(events[0].DetailsJSON, `"case_reference":"case-`) || strings.Contains(events[0].DetailsJSON, "reason") {
+				t.Fatalf("%s: %+v", action, events)
+			}
+		}
+	}
+
 	// Removal needs step-up and is the holder's alone.
 	del := "/api/user/org-domains/" + id
 	if rr := staffRequest(t, srv, "DELETE", del, hc, "", "", false); rr.Code != http.StatusForbidden {
