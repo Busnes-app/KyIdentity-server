@@ -390,14 +390,21 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 		writeStepUpJSON(w, map[string]any{"codeRequired": true, "upgrade": sealed})
 		// After the answer: a slow relay never holds the request.
 		ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-		goDB(r.Context(), func() {
-			outcome := "success"
-			if err := send(user.MailTo(), "Your sign-in code",
-				"Your one-time code to finish signing in is "+code+". It expires in 10 minutes.\n\nIf this wasn't you, change your password: someone knows it."); err != nil {
-				log.Printf("legacy upgrade: mailing the code to %s: %s", user.ID, mail.SafeError(err))
-				outcome = "failure"
+		h.outbox.goSend(r.Context(), func() *outgoing {
+			return &outgoing{
+				send: func() error {
+					return send(user.MailTo(), "Your sign-in code",
+						"Your one-time code to finish signing in is "+code+". It expires in 10 minutes.\n\nIf this wasn't you, change your password: someone knows it.")
+				},
+				done: func(err error) {
+					outcome := "success"
+					if err != nil {
+						log.Printf("legacy upgrade: mailing the code to %s: %s", user.ID, mail.SafeError(err))
+						outcome = "failure"
+					}
+					h.audit.Observe("auth.legacy_code_sent", user.ID, user.Username, user.ID, "user", ip, ua, outcome, nil)
+				},
 			}
-			h.audit.Observe("auth.legacy_code_sent", user.ID, user.Username, user.ID, "user", ip, ua, outcome, nil)
 		})
 	default:
 		writeAPIError(w, http.StatusForbidden, "reset_required", "Your password needs to be set again. Ask your administrator for a reset link.")
@@ -518,10 +525,14 @@ func (h *AuthHandler) legacyUpgraded(r *http.Request, user *store.User) {
 		return
 	}
 	if send, err := h.legacy.mailer(); err == nil && send != nil {
-		goDB(r.Context(), func() {
-			if err := send(user.MailTo(), subject, body); err != nil {
-				log.Printf("legacy upgrade: notice to %s: %s", user.ID, mail.SafeError(err))
-			}
+		h.outbox.goSend(r.Context(), func() *outgoing {
+			return &outgoing{send: func() error {
+				err := send(user.MailTo(), subject, body)
+				if err != nil {
+					log.Printf("legacy upgrade: notice to %s: %s", user.ID, mail.SafeError(err))
+				}
+				return err
+			}}
 		})
 	}
 }

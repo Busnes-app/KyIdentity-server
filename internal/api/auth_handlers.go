@@ -41,6 +41,7 @@ type AuthHandler struct {
 	// later runs work after the answer (afterAnswer); tests replace it to hold that work.
 	later      func(func())
 	background sync.WaitGroup // work later started; tests wait on it
+	outbox     *outbox
 }
 
 func NewAuthHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, mm *MiddlewareManager, secureCookies bool) *AuthHandler {

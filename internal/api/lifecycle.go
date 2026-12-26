@@ -157,7 +157,7 @@ func (s *Server) CancelBackups() { s.work.cancel() }
 func (s *Server) WaitBackups(done context.Context) bool { return waitGroup(done, &s.work.wg) }
 
 // WaitResets waits like WaitBackups for the password resets that were answered but are still
-// being looked up and queued. Call it after Shutdown.
+// being looked up and sent, and for everything else in the outbox. Call it after Shutdown.
 func (s *Server) WaitResets(done context.Context) bool {
 	return waitGroup(done, &s.onboarding.background)
 }
