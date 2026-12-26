@@ -43,24 +43,30 @@ func (s *Store) migrateOnboarding() error {
 // returned by IssueAccountTokenToEmail (or the verified self-service variant).
 // Another org's user is ErrNotFound, as an ineligible one is.
 func (o *OrgStore) IssueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent) (string, error) {
-	raw, _, err := o.issueAccountToken(userID, kind, delivery, ttl, audit, nil, false)
+	raw, _, err := o.issueAccountToken(userID, kind, delivery, ttl, audit, nil, false, false)
 	return raw, err
 }
 
 // ErrAddressChanged means the recorded address no longer satisfies the caller's check.
 var ErrAddressChanged = errors.New("store: recorded address changed")
 
-// IssueManualTokenIf issues a hand-over token only if accept approves the address read in
-// the issuing transaction; otherwise nothing is written and the error is ErrAddressChanged.
-func (o *OrgStore) IssueManualTokenIf(userID, kind string, ttl time.Duration, audit *AuditEvent, accept func(email string) bool) (string, error) {
-	raw, _, err := o.issueAccountToken(userID, kind, "manual", ttl, audit, accept, false)
+// ErrAdminAccount means the account has administrator rights, so only an administrator may
+// have a link for it.
+var ErrAdminAccount = errors.New("store: the account has administrator rights")
+
+// IssueManualTokenIf issues a hand-over token only if accept (nil: any) approves the address
+// read in the issuing transaction, else it is ErrAddressChanged. For somebody who is no
+// administrator (ordinaryOnly) it is ErrAdminAccount if the account has administrator rights
+// by then, also in an app. Refused, nothing is written.
+func (o *OrgStore) IssueManualTokenIf(userID, kind string, ttl time.Duration, audit *AuditEvent, ordinaryOnly bool, accept func(email string) bool) (string, error) {
+	raw, _, err := o.issueAccountToken(userID, kind, "manual", ttl, audit, accept, false, ordinaryOnly)
 	return raw, err
 }
 
 // IssueAccountTokenToEmail returns an email-delivered token and its canonical recipient
 // read in the issuing transaction. Callers do not choose the recipient.
 func (o *OrgStore) IssueAccountTokenToEmail(userID, kind string, ttl time.Duration, audit *AuditEvent) (string, string, error) {
-	return o.issueAccountToken(userID, kind, "email", ttl, audit, nil, false)
+	return o.issueAccountToken(userID, kind, "email", ttl, audit, nil, false, false)
 }
 
 // IssueVerifiedResetTokenToEmail rechecks self-service admission and the address
@@ -71,7 +77,7 @@ func (o *OrgStore) IssueVerifiedResetTokenToEmail(userID, expectedEmail string, 
 	if err != nil {
 		return "", "", ErrAddressChanged
 	}
-	return o.issueAccountToken(userID, "reset", "email", ttl, audit, func(email string) bool { return email == expected }, true)
+	return o.issueAccountToken(userID, "reset", "email", ttl, audit, func(email string) bool { return email == expected }, true, false)
 }
 
 // canonicalAccountRecipient preserves every local-part byte and canonicalizes
@@ -100,13 +106,20 @@ func accountTokenRecipientMatches(recipient, primary string) bool {
 	return err == nil && recipient != "" && recipient == canonical
 }
 
-func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent, accept func(string) bool, verifiedReset bool) (string, string, error) {
+func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent, accept func(string) bool, verifiedReset, ordinaryOnly bool) (string, string, error) {
 	raw, err := crypto.GenerateRandomHex(32)
 	if err != nil {
 		return "", "", err
 	}
 	var email string
 	err = o.auditedOrgWrite(audit, func(tx *sql.Tx) (err error) {
+		if ordinaryOnly {
+			if admin, err := hasAdminRights(tx, o.org, userID, true); err != nil {
+				return err
+			} else if admin {
+				return ErrAdminAccount
+			}
+		}
 		email, err = issueAccountTokenTx(tx, o.org, userID, kind, delivery, raw, ttl, accept, verifiedReset)
 		return err
 	})
