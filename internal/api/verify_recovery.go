@@ -107,15 +107,15 @@ func (s *Server) sendVerify(ctx context.Context, m store.RecoveryMessage, env re
 	}
 }
 
-// reportVerifiedCode is billing/delivery reconciliation after the local proof transaction.
+// verifiedCodeReport is billing/delivery reconciliation after the local proof transaction.
 // No network result is fed back into local contact, ticket, session or MFA authority.
-func (s *Server) reportVerifiedCode(ctx context.Context, p store.RecoveryProof, code string) {
+func (s *Server) verifiedCodeReport(p store.RecoveryProof, code string) *outgoing {
 	if s.verify == nil || p.Kind != "sms" || p.ID == "" {
-		return
+		return nil
 	}
 	sid, err := s.store.VerifyReceipt(p.ID)
 	if err != nil || sid == "" {
-		return
+		return nil
 	}
 	id := p.ID
 	if p.Purpose == "reset" {
@@ -123,11 +123,15 @@ func (s *Server) reportVerifiedCode(ctx context.Context, p store.RecoveryProof, 
 	}
 	to, err := s.openContact(id, p.Sealed)
 	if err != nil {
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if _, err := s.verify.Check(ctx, to, sid, code); err != nil {
-		log.Print("verify reconciliation: check failed")
-	}
+	return &outgoing{send: func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := s.verify.Check(ctx, to, sid, code)
+		if err != nil {
+			log.Print("verify reconciliation: check failed")
+		}
+		return err
+	}}
 }

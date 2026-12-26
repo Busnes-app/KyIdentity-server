@@ -276,7 +276,9 @@ func TestTerminationGrantHolderQuota(t *testing.T) {
 		return nil
 	}
 	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"} {
-		h.sendTerminationGrant(email, ip, "", send)
+		if m := h.terminationGrantMail(email, ip, "", send); m != nil {
+			_ = m.send()
+		}
 	}
 	if mailed != 3 {
 		t.Fatalf("grant mail across four IPs: %d, want 3", mailed)
