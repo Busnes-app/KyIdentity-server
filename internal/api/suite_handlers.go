@@ -321,7 +321,8 @@ func suitePage(q url.Values) (after int64, afterID string, limit int, ok bool) {
 // restore generation and doesn't, and otherwise starts the body with it. Groups ask it of
 // every incremental read. A restore renumbers the organisations (raiseFeedRevisionsTx), so
 // there only a caller that sends one, and so replaces its list itself, has to send the right
-// one. It is read after the page, so a page read before a restore is never sent as current.
+// one. One that sends none is served, so it goes on hearing of every change; docs/RESTORE.md has
+// what the operator does. It is read after the page, so a page read before a restore is never sent as current.
 func (h *SuiteHandler) restoreChecked(w http.ResponseWriter, r *http.Request, required bool) (map[string]any, bool) {
 	generation, err := h.store.Platform().OrgRestoreGeneration()
 	if err != nil {
