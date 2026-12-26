@@ -459,7 +459,7 @@ describe('KeyringHandoff export-only mode', () => {
       await flushMicrotasks(60);
       const html = mounted.html();
       expect(html).toContain('is locked');
-      expect(html).not.toContain('Set up suite keyring');
+      expect(html).not.toContain('Set up encryption');
       expect(html).not.toContain('Enable encryption for');
       expect(calls).toEqual(trusted ? [`GET ${base}/handoff/ix-1`, `GET ${base}/wrappers/${ids.device}`] : [`GET ${base}/handoff/ix-1`]);
       button(mounted.tree(), 'Cancel sign-in')!();
