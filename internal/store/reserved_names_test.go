@@ -114,7 +114,7 @@ func TestReservedExceptionFence(t *testing.T) {
 	grant := func(v string) string {
 		t.Helper()
 		id, err := p.GrantNameException(ctx, staff, NameException{Org: org.id, Target: alice.ID,
-			Claim: NameClaim{Field: nameDisplay, Value: v}, Reason: "Verified surname or trading name", Case: "ticket-1"}, actor)
+			Claim: NameClaim{Field: nameDisplay, Value: v}, Case: "ticket-1"}, actor)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,11 +192,11 @@ func TestReservedExceptionFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := p.GrantNameException(ctx, staff, NameException{Org: org.id, Target: alice.ID,
-		Claim: NameClaim{Field: nameMailbox, Value: "postmaster@shared.example"}, Reason: "case", Case: "1"}, actor); err == nil {
+		Claim: NameClaim{Field: nameMailbox, Value: "postmaster@shared.example"}, Case: "1"}, actor); err == nil {
 		t.Fatal("operator mailbox was overridable")
 	}
 	if _, err := p.GrantNameException(ctx, otherOrg, NameException{Org: org.id, Target: alice.ID,
-		Claim: NameClaim{Field: nameDisplay, Value: "Appleby"}, Reason: "case", Case: "1"}, &AuditEvent{ActorID: bob.ID}); !errors.Is(err, ErrNotFound) {
+		Claim: NameClaim{Field: nameDisplay, Value: "Appleby"}, Case: "1"}, &AuditEvent{ActorID: bob.ID}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("customer called the grant sink: %v", err)
 	}
 }
@@ -300,7 +300,7 @@ func TestReservedSuiteExceptionBinding(t *testing.T) {
 	}
 	id := uuid.NewString()
 	claim := NameClaim{Field: nameSender, Value: "Appleby", Address: "appleby@outside.example"}
-	if _, err := s.Platform().GrantNameException(ctx, staff, NameException{Org: org.id, Target: id, Claim: claim, Reason: "Verified surname", Case: "case-2"}, audit); err != nil {
+	if _, err := s.Platform().GrantNameException(ctx, staff, NameException{Org: org.id, Target: id, Claim: claim, Case: "case-2"}, audit); err != nil {
 		t.Fatal(err)
 	}
 	check := func(org, target string, claim NameClaim, want error) {
@@ -331,7 +331,7 @@ func TestReservedProvisionalSignup(t *testing.T) {
 	p := s.Platform()
 	const ref, mail, name = "new-appleby", "alice@outside.example", "Appleby"
 	if _, err := p.GrantNameException(ctx, staff, NameException{Target: provisionalName("holder-create", ref, mail),
-		Claim: NameClaim{Field: nameDisplay, Value: name}, Reason: "Verified surname", Case: "case-3"}, actor); err != nil {
+		Claim: NameClaim{Field: nameDisplay, Value: name}, Case: "case-3"}, actor); err != nil {
 		t.Fatal(err)
 	}
 	req := NewOrg{Name: "New Studio", HomeRegion: "us-east-2", Plan: "family", MaxSeats: 5, StorageBytes: 10 << 30, HolderEmail: mail, HolderName: name, BillingRef: ref, Revision: 1}
