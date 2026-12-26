@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -220,6 +221,33 @@ func TestRestoreRenumbersOrganisations(t *testing.T) {
 	for i, id := range want {
 		backup[id] = int64(i + 1)
 	}
+	// Billing drops an event whose revision isn't above the one it holds.
+	told := func(when string, above int64) {
+		t.Helper()
+		rows, err := s.db.Query(`SELECT o.id,o.revision,e.payload_json FROM platform_events e JOIN orgs o ON o.id=e.org_id WHERE e.status='queued' AND e.type='org.restore_reconciliation_required' ORDER BY o.id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var got []string
+		for rows.Next() {
+			var id, payload string
+			var revision int64
+			if err := rows.Scan(&id, &revision, &payload); err != nil {
+				t.Fatal(err)
+			}
+			var event struct {
+				Revision int64 `json:"revision"`
+			}
+			if err := json.Unmarshal([]byte(payload), &event); err != nil || event.Revision != revision || event.Revision <= above {
+				t.Errorf("%s: %s has %d and is told with %d after %d (%v)", when, id, revision, event.Revision, above, err)
+			}
+			got = append(got, id)
+		}
+		if !slices.Equal(got, slices.Sorted(slices.Values(ids))) {
+			t.Errorf("%s: told %v, want each of %v once", when, got, ids)
+		}
+	}
 	now := time.Now().UTC()
 	for _, restore := range []struct {
 		when string
@@ -246,6 +274,11 @@ func TestRestoreRenumbersOrganisations(t *testing.T) {
 		if !slices.Equal(got, want) || lowest <= given || lowest <= restore.at.UnixMilli() || highest >= 1<<43 {
 			t.Fatalf("%s: %v from %d to %d after %d, want %v", restore.when, got, lowest, highest, given, want)
 		}
+		told(restore.when, given)
+		if _, err := s.ApplyRestoredState(restore.at, nil); err != nil {
+			t.Fatal(err)
+		}
+		told(restore.when+", applied twice", given)
 		change(ids[2])
 		if want, _, given = order(); want[len(want)-1] != ids[2] || given != highest+1 {
 			t.Fatalf("%s: a change after it has %d, want %d", restore.when, given, highest+1)
