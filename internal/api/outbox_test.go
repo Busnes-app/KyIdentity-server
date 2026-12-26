@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -107,7 +108,7 @@ func TestHangingMailKeepsNoDatabasePlace(t *testing.T) {
 		{terminationRequestPath, map[string]string{"email": ended}},
 		{"/api/auth/recovery/start", map[string]string{"address": holder, "kind": "email", "contact": holder}},
 	} {
-		if w := anonPostFrom(t, ps.srv, "203.0.113."+string(rune('1'+i)), tc.path, tc.body); w.Code != http.StatusOK {
+		if w := anonPostFrom(t, ps.srv, "203.0.113."+strconv.Itoa(i+1), tc.path, tc.body); w.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Body)
 		}
 		dialed(tc.path)
@@ -174,27 +175,43 @@ func TestHangingUpgradeMailKeepsNoDatabasePlace(t *testing.T) {
 	wantSignIn(t, f.srv, "the notice")
 }
 
-// A full outbox changes nothing in the answer: the message isn't sent, and that is written down.
-func TestAFullOutboxDoesNotShow(t *testing.T) {
+// With a full outbox the answers are the same and nothing is issued: the links sent before stay
+// valid. With room again the next request works.
+func TestAFullOutboxChangesNothing(t *testing.T) {
 	t.Parallel()
-	srv, db, _, _, _, cleanup := setupTestServer(t)
-	defer cleanup()
-	u := newUser(t, db, "user")
-	verifyEmail(t, srv, u)
-	settings, _, _ := silentRelay(t)
-	srv.onboarding.mailSource = func() (*mail.Settings, error) { return settings, nil }
+	ps := newPlatformSuite(t)
+	const holder, waiting = "holder-full@example.test", "waiting-full@example.test"
+	ps.holderToken(ps.create("full", holder)["id"].(string), ps.activate(holder))
+	ps.create("full2", waiting) // never activated
+	link := ps.activationLink(waiting)
+	settings, dialed, _ := silentRelay(t)
+	ps.srv.onboarding.mailSource = func() (*mail.Settings, error) { return settings, nil }
+	total := ps.srv.onboarding.outbox.total
 	for range outboxTotal {
-		srv.onboarding.outbox.total <- struct{}{}
+		total <- struct{}{}
 	}
-	known := anonPostFrom(t, srv, "203.0.113.1", "/api/auth/password/forgot", map[string]string{"identifier": u.Username})
-	nobody := anonPostFrom(t, srv, "203.0.113.2", "/api/auth/password/forgot", map[string]string{"identifier": "nobody"})
-	if known.Code != http.StatusOK || known.Code != nobody.Code || known.Body.String() != nobody.Body.String() {
-		t.Errorf("%d %s, for nobody %d %s", known.Code, known.Body, nobody.Code, nobody.Body)
+	tokens := func() int { return count(t, ps, `SELECT COUNT(*) FROM account_tokens`) }
+	before := tokens()
+	for i, tc := range []struct{ path, field, known string }{
+		{"/api/auth/password/forgot", "identifier", holder},
+		{"/api/auth/activation/resend", "email", waiting},
+	} {
+		known := anonPostFrom(t, ps.srv, "203.0.113."+strconv.Itoa(i+1), tc.path, map[string]string{tc.field: tc.known})
+		nobody := anonPostFrom(t, ps.srv, "203.0.113."+strconv.Itoa(i+1), tc.path, map[string]string{tc.field: "nobody@example.test"})
+		if known.Code != http.StatusOK || known.Code != nobody.Code || known.Body.String() != nobody.Body.String() {
+			t.Errorf("%s: %d %s, for nobody %d %s", tc.path, known.Code, known.Body, nobody.Code, nobody.Body)
+		}
 	}
-	srv.onboarding.background.Wait() // nothing waits for a free place in the outbox
-	if n := count(t, &platformSuite{srv: srv}, `SELECT COUNT(*) FROM audit_events WHERE action='auth.password_reset_delivery' AND outcome='failure'`); n != 1 {
-		t.Errorf("%d rows for one message that wasn't sent", n)
+	ps.srv.onboarding.background.Wait()
+	if n := tokens(); n != before {
+		t.Errorf("%d links, %d before", n, before)
 	}
+	if rr := redeemLink(t, ps.srv, "activation", link, "correct-horse-battery"); rr.Code != http.StatusOK {
+		t.Errorf("the link sent before: %d %s", rr.Code, rr.Body)
+	}
+	<-total
+	anonPostFrom(t, ps.srv, "203.0.113.9", "/api/auth/password/forgot", map[string]string{"identifier": holder})
+	dialed("with room again")
 }
 
 func TestOutboxBoundsAndPlaces(t *testing.T) {
@@ -203,7 +220,7 @@ func TestOutboxBoundsAndPlaces(t *testing.T) {
 		o := newOutbox(&background)
 		a := newDBAdmission(1)
 		release := make(chan struct{})
-		var sending, sent, full, done atomic.Int32
+		var prepared, sending, sent, done atomic.Int32
 		ask := func(prepare func() *outgoing) {
 			w := httptest.NewRecorder()
 			a.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +233,7 @@ func TestOutboxBoundsAndPlaces(t *testing.T) {
 			synctest.Wait()
 		}
 		message := func() *outgoing {
+			prepared.Add(1)
 			if len(a.active) != 1 {
 				t.Error("prepared without a database place")
 			}
@@ -224,10 +242,6 @@ func TestOutboxBoundsAndPlaces(t *testing.T) {
 				done: func(err error) {
 					if len(a.active) != 1 {
 						t.Error("the outcome was written without a database place")
-					}
-					if errors.Is(err, errOutboxFull) {
-						full.Add(1)
-						return
 					}
 					if err == nil {
 						t.Error("the outcome was lost")
@@ -243,10 +257,9 @@ func TestOutboxBoundsAndPlaces(t *testing.T) {
 			t.Fatalf("%d sends at once, want %d; %d places taken, want 0", n, outboxSending, len(a.active))
 		}
 		ask(message)
-		if full.Load() != 1 || sending.Load() != outboxSending {
-			t.Fatalf("one message too many: %d refused, %d sends at once", full.Load(), sending.Load())
+		if prepared.Load() != outboxTotal || sending.Load() != outboxSending {
+			t.Fatalf("one message too many: %d prepared, %d sends at once", prepared.Load(), sending.Load())
 		}
-		ask(func() *outgoing { return nil }) // nothing to send takes nothing
 		// The place is taken again for the outcome, so it waits while somebody else has it.
 		a.active <- struct{}{}
 		close(release)
@@ -264,6 +277,7 @@ func TestOutboxBoundsAndPlaces(t *testing.T) {
 		}
 		<-a.active
 		<-waited
+		ask(func() *outgoing { return nil }) // nothing to send leaves nothing behind
 		if done.Load() != outboxTotal || len(a.active) != 0 || len(o.total) != 0 || len(o.sending) != 0 {
 			t.Fatalf("%d outcomes; left over: %d places, %d messages, %d sends", done.Load(), len(a.active), len(o.total), len(o.sending))
 		}
