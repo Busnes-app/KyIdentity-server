@@ -13,7 +13,7 @@ import (
 // setMark makes the noted mark one of another timeline, at a time relative to now.
 func setMark(t *testing.T, s *Store, timelines int64, ago time.Duration) databaseMark {
 	t.Helper()
-	m, _, ok, err := s.databaseNow(s.db)
+	m, _, ok, err := s.databaseNow()
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
@@ -294,6 +294,38 @@ func TestAnUnfinishedFenceRefusesEveryStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending(false)
+}
+
+// A managed PostgreSQL may refuse the question for its timeline.
+func TestFenceWithoutATimeline(t *testing.T) {
+	requirePostgres(t)
+	raw, err := PostgresURLForTest(filepath.Join(t.TempDir(), "hidden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewPostgres(strings.Replace(raw, "%2Cpublic", "%2Cpg_catalog%2Cpublic", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.db.Exec(`CREATE FUNCTION pg_walfile_name(pg_lsn) RETURNS text LANGUAGE plpgsql AS 'BEGIN RAISE insufficient_privilege; END'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, err := s.databaseNow(); ok || err != nil {
+		t.Fatal("the timeline isn't hidden:", ok, err)
+	}
+	if err := s.BeginFence(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkDatabase(); !errors.Is(err, ErrFencePending) {
+		t.Fatal(err)
+	}
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false); err != nil {
+		t.Fatal(err)
+	}
+	if watched, err := s.MarkDatabase(); watched || err != nil {
+		t.Fatal(watched, err)
+	}
 }
 
 func TestOtherSessionsAreCounted(t *testing.T) {
