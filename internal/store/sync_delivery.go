@@ -884,8 +884,9 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) erro
 	return err
 }
 
-// withEventTime adds ky_event_at to an update that ends sign-ins: when it happened, by KyIdentity's
-// clock in Unix seconds. The signature's time is the attempt's, so without it a first delivery that
+// withEventTime adds ky_event_at to an update that ends sign-ins: when it happened, by this
+// server's clock in Unix seconds (another replica's can differ by seconds, for which receivers
+// have a margin). The signature's time is the attempt's, so without it a first delivery that
 // comes late would end sign-ins made since. It goes in with the version, once, because a receiver
 // refuses a version it knows with other content.
 func withEventTime(payload string, at time.Time) (string, error) {
