@@ -401,6 +401,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/user/org-domains", authM(s.domains.only(s.middleware.RateLimit("org_domain_add", 10, 0.05)(s.requireStepUp(http.HandlerFunc(s.domains.Add))))))
 	mux.Handle("POST /api/user/org-domains/{id}/verify", authM(s.domains.only(http.HandlerFunc(s.domains.Verify))))
 	mux.Handle("DELETE /api/user/org-domains/{id}", authM(s.domains.only(s.requireStepUp(http.HandlerFunc(s.domains.Remove)))))
+	mux.Handle("POST /api/user/org-domains/{id}/rotate-key", authM(s.domains.only(s.requireStepUp(http.HandlerFunc(s.domains.RotateKey)))))
 
 	mux.Handle("POST /api/user/passkeys/register/begin", authM(s.middleware.RateLimit("passkey_enrol", 10, 0.2)(http.HandlerFunc(webauthnH.BeginRegistration))))
 	mux.Handle("POST /api/user/passkeys/register/finish", authM(s.middleware.RateLimit("passkey_enrol", 10, 0.2)(http.HandlerFunc(webauthnH.FinishRegistration))))
@@ -436,6 +437,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("GET /api/suite/v1/domain-cells", suiteH.Authenticate(suiteH.DomainCells))
 	mux.Handle("PUT /api/suite/v1/org-domains/{id}/mail-status", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("POST /api/suite/v1/org-domains/{id}/miss", suiteH.Authenticate(suiteH.SuiteDomainReport))
+	mux.Handle("PUT /api/suite/v1/org-domains/{id}/dkim-label", suiteH.Authenticate(suiteH.SuiteDomainReport))
+	mux.Handle("POST /api/suite/v1/org-domains/{id}/rotation", suiteH.Authenticate(suiteH.SuiteDomainReport))
+	mux.Handle("GET /api/suite/v1/org-domains/rotations", suiteH.Authenticate(suiteH.DomainRotations))
 	mux.Handle("GET /api/suite/erased", suiteH.Authenticate(suiteH.Erased))
 	mux.Handle("POST "+purgeOrderPath, http.HandlerFunc(suiteH.PurgeOrder))
 	mux.Handle("POST /api/suite/storage", suiteH.Authenticate(suiteH.Storage))
