@@ -173,16 +173,20 @@ targets don't get it.
 #### When it happened
 
 A signed suite webhook that ends sign-ins carries `ky_event_at`: when the event itself took place,
-in whole Unix seconds, by KyIdentity's clock. These are `user.mfa_reset`, `user.updated` with
-`active: false`, `user.deleted` and `user.erased`. Every other update, generic SCIM and Active
-Directory don't have it.
+in whole Unix seconds, by the clock of the KyIdentity server that handled it. These are
+`user.mfa_reset`, `user.updated` with `active: false`, `user.deleted` and `user.erased`. Every other
+update, generic SCIM and Active Directory don't have it.
 
 - The signature's timestamp and `meta.version` say when an update was sent, so they are later, by
   days if the app was down. `ky_event_at` is the same at every attempt, also when an administrator
   sends the event again.
-- **After `user.mfa_reset`,** end the sessions, devices, app passwords and tokens made at or before
-  `ky_event_at`, and keep what is newer: the person signed in again since. For a sign-in through KyIdentity
-  compare the `iat` of its ID token, which comes from the same clock.
+- **After `user.mfa_reset`,** end the sessions, devices, app passwords and tokens made up to
+  10 seconds after `ky_event_at`, and keep only what is newer than that: the person signed in again
+  since. For a sign-in through KyIdentity compare the `iat` of its ID token.
+- **Why 10 seconds:** with several KyIdentity servers each uses its own clock, so the server that
+  issued a token and the one that handled the reset can differ by a few seconds. At most, somebody
+  who signed in again within those seconds has to do it once more. Keep the clocks of all servers
+  synchronised ([Running more than one replica](RUNNING.md#running-more-than-one-replica)).
 - **After `active: false`, `user.deleted` or `user.erased`** the person has no access: do what the
   update always meant, whatever the time says. It only tells since when.
 - An update without the field was queued by an older KyIdentity. End everything then, as before.
