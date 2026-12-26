@@ -30,11 +30,17 @@ func TestStaffNameLookalikes(t *testing.T) {
 	}
 	// The prefix and what looks the same: refused in every field.
 	same := []string{"adm_sam", "ADM_Sam", "Adm_", "аdm_sam", "αdm_sam", "４dm_sam", "4dm_sam", "adrn_sam", "a\u00addm_sam", "adm\u200b_sam",
-		"ádm_sam", "adm＿sam", "adm﹍sam", "adm‿sam", "admˍsam", "adm\u0332sam", "adm\u200b\u0332sam", "𝐚𝐝𝐦_sam"}
+		"ádm_sam", "adm＿sam", "adm﹍sam", "adm‿sam", "admˍsam", "adm\u0332sam", "adm\u200b\u0332sam", "𝐚𝐝𝐦_sam",
+		"AD\u041c_sam", "ad\u043c_sam", "AD\u039c_sam", "A\u13a0M_sam", "AD\u13b7_sam", "A\ua4d3M_sam", "AD\ua4df_sam", "AD\u16d6_sam",
+		"\u13aa\u13a0\u13b7_sam", "\uab7a\uab70\uab87_sam", "\u1d00\u1d05\u1d0d_sam", "a\u0111m_sam",
+		"\u2800adm_sam", "a\u2800dm_sam", "adm\u2800_sam", "adm\u2017sam"}
+	// A line under a space reads as an underscore; no address has a space.
+	underlined := []string{"adm \u0332sam", "adm\u00a0\u0333sam"}
 	// Another separator: refused where the value is an address or a user name.
 	separated := []string{"adm-sam", "adm.sam", "adm–sam", "adm−sam", "ADM-Bau", "Adm.Smith", "adm۔sam"}
 	// No separator after the letters, or other letters.
-	free := []string{"admiral", "adm", "admin-free", "administration", "adm1", "adam_smith", "ad_sam", "badm_sam", "adn_sam", "madm_x"}
+	free := []string{"admiral", "adm", "admin-free", "administration", "adm1", "adam_smith", "ad_sam", "badm_sam", "adn_sam", "madm_x",
+		"\u0410\u0434\u043c\u0438\u0440\u0430\u043b", "\u041c\u0430\u0440\u0438\u044f_\u041f\u0435\u0442\u0440\u043e\u0432\u0430", "\u0391\u03b4\u03ac\u03bc_\u039c\u03ac\u03bd\u03bf\u03c2", "\u041c\u0430\u0440\u0438\u044f"}
 	for _, value := range same {
 		for _, field := range []string{nameOrg, nameDisplay, nameSender, nameGuest, nameUsername} {
 			if got, operatorOnly := hit(customer, field, value); !got || !operatorOnly {
@@ -50,7 +56,7 @@ func TestStaffNameLookalikes(t *testing.T) {
 			}
 		}
 	}
-	for _, value := range append(separated, "ADM GmbH", "adm sam") {
+	for _, value := range append(separated, "ADM GmbH", "Adm. Smith", "adm sam", "adm\u2800sam") {
 		if got, _ := hit(customer, nameUsername, value); !got {
 			t.Errorf("username %+q passed", value)
 		}
@@ -63,6 +69,13 @@ func TestStaffNameLookalikes(t *testing.T) {
 	for _, value := range separated {
 		for _, field := range []string{nameLogin, nameSendAs} {
 			if got, _ := hit(customer, field, value+"@shared.example"); !got {
+				t.Errorf("%s %+q passed", field, value)
+			}
+		}
+	}
+	for _, value := range underlined {
+		for _, field := range []string{nameOrg, nameDisplay, nameSender, nameGuest, nameUsername} {
+			if got, _ := hit(customer, field, value); !got {
 				t.Errorf("%s %+q passed", field, value)
 			}
 		}
@@ -91,6 +104,16 @@ func TestStaffNameLookalikes(t *testing.T) {
 	}
 	if got, _ := hit(staff, nameLogin, "adm_sam@example.net"); got {
 		t.Error("staff sign-in address refused")
+	}
+	// An address that isn't read the way it is written is refused on every domain.
+	for _, hidden := range []string{"\u202e", "\u2067", "\u200f", "\u0007", "\u0085"} {
+		for _, field := range []string{nameLogin, nameSendAs} {
+			for _, domain := range []string{"shared.example", "outside.example"} {
+				if _, _, err := customer.matches(NameClaim{Field: field, Value: hidden + "x_mda@" + domain}); !errors.Is(err, errInvalidName) {
+					t.Errorf("%s %+q on %s: %v", field, hidden, domain, err)
+				}
+			}
+		}
 	}
 }
 
@@ -150,6 +173,30 @@ func TestStaffNamesAreRefusedForCustomers(t *testing.T) {
 	}
 	if _, err := s.Org(org).EditUser(alice.ID, nil, func(u *User) (bool, error) { u.DisplayName = "Alice Jones"; return false, nil }); err != nil {
 		t.Errorf("an account with an older name can't be edited: %v", err)
+	}
+	// So does an address with a hidden character: only a new one is refused.
+	hidden := "\u202ex_mda@outside.example"
+	if err := add(org, "bob", hidden, "Bob"); !errors.Is(err, errInvalidName) {
+		t.Errorf("a new address with a hidden character: %v", err)
+	}
+	if ok, err := s.Platform().EmailAvailable(hidden); ok || !errors.Is(err, errInvalidName) {
+		t.Errorf("sign-up offers an address with a hidden character: %v %v", ok, err)
+	}
+	if err := add(org, "carl", "carl@outside.example", "Carl"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE users SET email=?,username=?,status='active',pending=FALSE WHERE org_id=? AND username='carl'`, hidden, hidden, org.String()); err != nil {
+		t.Fatal(err)
+	}
+	carl, err := s.GetUserByEmail(hidden)
+	if err != nil || carl == nil {
+		t.Fatalf("the account can't be found to sign in: %v", err)
+	}
+	if _, err := s.Org(org).EditUser(carl.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil }); err != nil {
+		t.Errorf("disable: %v", err)
+	}
+	if err := s.Org(org).DeleteUserWithSyncEvents(carl.ID, nil); err != nil {
+		t.Errorf("delete: %v", err)
 	}
 	report, err := s.Org(org).ReservedNameReport(context.Background(), "")
 	if err != nil {
@@ -277,6 +324,7 @@ func TestStaffRightsWithAnOlderName(t *testing.T) {
 	exec(`INSERT INTO app_role_user_assignments(role_id,user_id) VALUES(?,?)`, f.admin.ID, carol.ID)
 	exec(`INSERT INTO admin_delegations(user_id,kind,created_at) VALUES(?,'helpdesk',?)`, carol.ID, rowTime())
 	exec(`INSERT INTO admin_delegations(user_id,kind,created_at) VALUES(?,'auditor',?)`, carol.ID, rowTime())
+	exec(`UPDATE users SET username='ADM_' WHERE id=?`, boss.ID) // nothing after the prefix is no staff name
 	ids, err := f.s.Platform().StaffNamesToChange()
 	want := []string{boss.ID, carol.ID}
 	slices.Sort(want)
