@@ -112,6 +112,22 @@ func TestUnknownOrgsAreBounded(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	// One organisation in several reports at once: the first note stands for the hour.
+	mustExec(t, f.s, `DELETE FROM unknown_orgs WHERE org_id=(SELECT MIN(org_id) FROM unknown_orgs)`)
+	id := uuid.NewString()
+	for i := range 6 {
+		go func() {
+			errs <- f.s.Platform().NoteUnknownOrgs(context.Background(), "kydrive", []StorageReport{{OrgID: id, UsedBytes: int64(i)}}, []StorageResult{{OrgID: id, Result: "unknown_org"}}, now.Add(time.Duration(i)*time.Second))
+		}()
+	}
+	for range 6 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if n := count(t, f.s, `SELECT COUNT(*) FROM unknown_orgs WHERE org_id=? AND last_seen=first_seen AND used_bytes=last_seen-?`, id, now.Unix()); n != 1 {
+		t.Error("a note was replaced within the hour")
+	}
 	holds, err := f.s.Platform().RestoreHolds()
 	if err != nil || holds.Unknown != maxUnknownOrgs || len(holds.UnknownOrgs) != maxHeldOrgs {
 		t.Fatal(err, holds.Unknown, len(holds.UnknownOrgs))

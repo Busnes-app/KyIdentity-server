@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ type SuiteHandler struct {
 	// multiTenant scopes groups by org_id and serves /api/suite/orgs (tenancy design).
 	multiTenant bool
 	background  *sync.WaitGroup // work after the answer; stopping waits for it (Server.WaitResets)
+	notes       chan struct{}   // the notes of Storage that may run or wait at once
 	purge       purgeQueue      // PurgeOrder's slots
 	// purgeKeys signs erasure orders (PurgeOrder); nil without KYIDENTITY_PURGE_KEYS_FILE.
 	purgeKeys *purgeorder.Signer
@@ -474,6 +476,31 @@ const (
 	suiteStorageMaxReports = 500
 )
 
+// noteUnknownOrgs keeps, on its own goroutine, what a report says about orgs this directory
+// doesn't have: it takes the writer lock, and neither the app nor its answer's timing has
+// anything to do with it. A note keeps the request's database place, so few run or wait at once.
+// One too many is left out: the app's next report says the same.
+func (h *SuiteHandler) noteUnknownOrgs(ctx context.Context, clientID string, reports []store.StorageReport, results []store.StorageResult, now time.Time) {
+	if !slices.ContainsFunc(results, func(r store.StorageResult) bool { return r.Result == "unknown_org" }) {
+		return
+	}
+	select {
+	case h.notes <- struct{}{}:
+	default:
+		return
+	}
+	h.background.Add(1)
+	goDB(ctx, func() {
+		defer h.background.Done()
+		defer func() { <-h.notes }()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := h.store.Platform().NoteUnknownOrgs(ctx, clientID, reports, results, now); err != nil {
+			log.Printf("[SUITE] noting the unknown organisations in a storage report failed: %v", err)
+		}
+	})
+}
+
 // Storage takes the calling app's usage per org and answers each with its headroom grant
 // against the org's pool. POST /api/suite/storage, multi-tenant only. The app is the
 // authenticated client, never a body field. One bad entry refuses the whole request.
@@ -521,16 +548,6 @@ func (h *SuiteHandler) Storage(w http.ResponseWriter, r *http.Request, caller *s
 		suiteUnavailable(w, err)
 		return
 	}
-	// On its own goroutine: the note takes the writer lock, and neither the app nor its answer's
-	// timing has anything to do with it.
-	h.background.Add(1)
-	goDB(r.Context(), func() {
-		defer h.background.Done()
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-		defer cancel()
-		if err := h.store.Platform().NoteUnknownOrgs(ctx, caller.ID, reports, results, now); err != nil {
-			log.Printf("[SUITE] noting the unknown organisations in a storage report failed: %v", err)
-		}
-	})
+	h.noteUnknownOrgs(r.Context(), caller.ID, reports, results, now)
 	suiteJSON(w, http.StatusOK, map[string]any{"results": results})
 }

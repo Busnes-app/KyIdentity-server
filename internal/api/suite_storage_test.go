@@ -42,8 +42,24 @@ func TestSuiteStorage(t *testing.T) {
 		t.Fatalf("report: %d %s\nwant %s", code, body, want)
 	}
 	// Noted for staff after the answer: what the directory doesn't have, not another app's org.
+	// With too many notes waiting already the report is answered all the same, and the next one
+	// leaves the note.
 	lost := uuid.NewString()
-	if code, body := suiteStoragePost(t, srv, "kypost", "post-secret", fmt.Sprintf(`{"reports":[{"org_id":%q,"used_bytes":3,"seq":1,"want_bytes":0},{"org_id":%q,"used_bytes":1,"seq":2,"want_bytes":0}]}`, lost, orgA)); code != http.StatusOK || strings.Count(body, `"result":"unknown_org"`) != 2 {
+	report := fmt.Sprintf(`{"reports":[{"org_id":%q,"used_bytes":3,"seq":1,"want_bytes":0},{"org_id":%q,"used_bytes":1,"seq":2,"want_bytes":0}]}`, lost, orgA)
+	for range cap(srv.notes) {
+		srv.notes <- struct{}{}
+	}
+	if code, _ := suiteStoragePost(t, srv, "kypost", "post-secret", report); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	srv.WaitResets(t.Context())
+	if holds, err := db.Platform().RestoreHolds(); err != nil || holds.Unknown != 0 {
+		t.Fatalf("noted beyond the places: %+v %v", holds, err)
+	}
+	for range cap(srv.notes) {
+		<-srv.notes
+	}
+	if code, body := suiteStoragePost(t, srv, "kypost", "post-secret", report); code != http.StatusOK || strings.Count(body, `"result":"unknown_org"`) != 2 {
 		t.Fatalf("unknown: %d %s", code, body)
 	}
 	if !srv.WaitResets(t.Context()) {
