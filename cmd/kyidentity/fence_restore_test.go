@@ -183,6 +183,12 @@ func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
 	if versions() != before || sessions() != 1 || count(`SELECT COUNT(*) FROM system_settings WHERE key='`+store.DatabaseMarkSetting+`'`) != 0 {
 		t.Fatal("the trial run changed the database")
 	}
+	if !store.OnPostgresTest() {
+		_, err := fence(t, "--not-a-restore", "--confirm", "localhost", "--reason", "copied file")
+		if !refusedWith(err, "PostgreSQL only") || versions() != before {
+			t.Fatal("a flag SQLite doesn't have:", err)
+		}
+	}
 	// The fence fails after the migration: its audit row can't be written.
 	exec(`INSERT INTO audit_events(id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES('a1','','','system.restored','','','','','success','{}',?)`, now)
 	exec(`CREATE UNIQUE INDEX one_restore ON audit_events(action) WHERE action='system.restored'`)
