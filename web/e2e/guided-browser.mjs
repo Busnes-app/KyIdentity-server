@@ -443,9 +443,17 @@ for (const hosted of [false, true]) {
   await m.waitFor(`!!document.querySelector('#handoff-kit-confirm')`, 'the member’s Emergency Kit');
   await m.type('#handoff-kit-confirm', await m.evaluate(`document.querySelector('.alert-box code').textContent`));
   await m.click('Save keyring & continue');
-  await m.waitFor(`!!document.querySelector('#admin-stepup-password') && !document.querySelector('.step-up-card [role=status]')`, 'the member’s confirmation');
-  await m.type('#admin-stepup-password', chosen);
-  await m.click('Continue');
+  const memberConfirms = async () => {
+    await m.waitFor(`!!document.querySelector('#admin-stepup-password') && !document.querySelector('.step-up-card [role=status]')`, 'the member’s confirmation');
+    await m.type('#admin-stepup-password', chosen);
+    await m.click('Continue');
+  };
+  await memberConfirms();
+  if (brand === 'ky') { // self-hosted asks before it makes each app's first key
+    await m.waitFor(m.text('Enable encryption for'), 'the app’s first key', 60_000);
+    await m.click('Enable encryption for KyVault');
+    await memberConfirms();
+  }
   await m.waitFor(m.text('Signed in to the app'), 'the member’s first app', 60_000);
   const opened = await (await control('first-app')).json();
   check(`${brand}: an invited member gets from the link to an open app`, opened.delivered === true, JSON.stringify(opened));
