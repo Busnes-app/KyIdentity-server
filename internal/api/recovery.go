@@ -224,11 +224,19 @@ func (s *Server) sendRecovery(ctx context.Context, m store.RecoveryMessage) {
 }
 
 func (s *Server) deliverRecoverySoon(r *http.Request) {
-	goDB(r.Context(), func() {
+	s.onboarding.outbox.goSend(r.Context(), s.recoveryQueue)
+}
+
+// recoveryQueue sends what waits in the recovery queue. Each message takes a few short
+// statements outside database admission; the outbox bounds how many run at once. A message left
+// in the queue goes out with the next request that sends one.
+func (s *Server) recoveryQueue() *outgoing {
+	return &outgoing{send: func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		s.deliverRecovery(ctx)
-	})
+		return nil
+	}}
 }
 
 // newRecoveryTicket mints a reset ticket for the OPAQUE recovery_ticket authority.
@@ -275,14 +283,11 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 	writeGroupJSON(w, map[string]any{"success": true, "message": recoveryStartMessage})
 	// The source cap keys on the rotating address token (IPv6 by /64, #477), never the address.
 	ip, ua, source := s.middleware.ClientIP(r), r.UserAgent(), s.middleware.rateLimitIP(r)
-	s.onboarding.background.Add(1)
-	goDB(r.Context(), func() {
-		defer s.onboarding.background.Done()
-		if s.startRecovery(req, ip, ua, source) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			s.deliverRecovery(ctx)
+	s.onboarding.outbox.goSend(r.Context(), func() *outgoing {
+		if !s.startRecovery(req, ip, ua, source) {
+			return nil
 		}
+		return s.recoveryQueue()
 	})
 }
 
@@ -423,7 +428,7 @@ func (s *Server) recoveryRedeem(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_proof", "That code or link is not valid. Ask for a new one.")
 		return
 	}
-	goDB(r.Context(), func() { s.reportVerifiedCode(context.Background(), proved, req.Code) })
+	s.onboarding.outbox.goSend(r.Context(), func() *outgoing { return s.verifiedCodeReport(proved, req.Code) })
 	writeGroupJSON(w, map[string]any{"ticket": raw, "notice": recoveryDataCopy})
 }
 
