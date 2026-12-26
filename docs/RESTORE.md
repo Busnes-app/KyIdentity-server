@@ -320,7 +320,8 @@ updates without KyIdentity being told. One command does then what a start does a
 organisations of a multi-tenant install, and numbers the lists for the apps anew.
 
 1. Stop every KyIdentity server, restore the database, and leave the servers stopped.
-2. Look at what the command would do. It changes nothing and ends with an error:
+2. Look at what the command would do. It changes nothing in the database and ends with an error.
+   Like every command it may create a missing key file when it loads the configuration:
 
    ```bash
    kyidentity fence-restored-database
@@ -336,9 +337,14 @@ organisations of a multi-tenant install, and numbers the lists for the apps anew
 4. Start the servers and go on with the sections below, as after a capsule.
 
 It needs the servers' full environment, and refuses when another session of the same database role
-is open, when the configuration isn't the one recorded in the database, and when the schema isn't
-this release's. A connection pooler keeps sessions of stopped servers for its idle time. Run a
+is open, when the configuration isn't the one recorded in the database, and when a newer release
+wrote the schema. A connection pooler keeps sessions of stopped servers for its idle time. Run a
 second time, it says that this restore was done already; after one more restore, add `--again`.
+
+**A copy from an older release:** the command updates the schema itself before it does the rest.
+Never start a server for that: it would serve the old sessions. The trial run then only says that
+the schema is older. If the command fails after it began, no server of this release starts on the
+database; run the command again.
 
 **A server notices most restores by itself.** PostgreSQL starts a new timeline at every restore, and
 the servers note the timeline each minute. A server that starts on a new timeline, on a database
@@ -354,7 +360,9 @@ the database goes.
   nothing else.
 - **It can miss one:** a dump loaded into the same database server, a database last used by a
   release from before this check, and a managed PostgreSQL that doesn't tell its timeline (the
-  server logs that at start). SQLite has no timelines either. So run the command after every restore
+  server logs that at start). SQLite has no timelines either. It also misses a restore made while
+  the servers kept running, to a moment after the last note one of them wrote: what the last
+  minute changed is then gone, and nothing says so. So run the command after every restore
   that wasn't made with `kyidentity restore`.
 
 ## Multi-tenant restore: reconcile organisations before reopening
