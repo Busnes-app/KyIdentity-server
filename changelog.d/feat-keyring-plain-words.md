@@ -1,0 +1,4 @@
+Changed
+
+- **Setting up encryption is explained in plain words (no schema change).** The page that appears when an app needs its encryption key says what you get and what to keep: one Emergency Kit that opens all your encrypted apps and that nobody can recover for you. It also says that only the kit it shows counts, so one saved in an earlier, unfinished try can be thrown away. If encryption was set up in another tab meanwhile, the page asks for that kit instead of failing. You can now cancel from the kit page.
+- **"Continue without encryption key" appears only where it leads somewhere (no schema change).** The hosted service no longer offers it for Mail, Notes, Drive, Chat and, for members, Calendar, which stay locked without their key. Where it stays, one sentence says what is missing. Self-hosted installs keep it for every app.

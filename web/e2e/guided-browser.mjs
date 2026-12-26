@@ -322,14 +322,14 @@ for (const hosted of [false, true]) {
       return { key: await p.evaluate(`new URLSearchParams(location.hash.slice(1)).has('kh')`), claim: await (await control('first-app')).json() };
     };
     await openApp('?keyring=none');
-    await p.waitFor(p.text('Set up suite keyring'), 'the encryption set-up');
-    await p.click('Set up suite keyring');
+    await p.waitFor(p.text('Set up encryption'), 'the encryption set-up');
+    await p.click('Set up encryption');
     await p.waitFor(`!!document.querySelector('#handoff-kit-confirm')`, 'the Emergency Kit');
     const appKit = await p.evaluate(`document.querySelector('.alert-box code').textContent`);
     await p.type('#handoff-kit-confirm', appKit);
     await p.capture(`${brand}-8-first-app-kit`);
     const before = grants();
-    await p.click('Save keyring & continue');
+    await p.click('Finish & continue');
     await confirm();
     const first = await signedIn('the first sign-in to an app');
     check(`${brand}: the first sign-in to an app delivers its key`, first.key && first.claim.delivered === true && first.claim.key_version === 1, JSON.stringify(first));
@@ -439,11 +439,11 @@ for (const hosted of [false, true]) {
   check(`${brand}: the apps opened through two real sign-ins`, memberLogins === 2, String(memberLogins));
   const { url: appURL } = await (await control('first-app', 'POST')).json();
   await m.evaluate(`location.href = ${JSON.stringify(appURL)}`);
-  await m.waitFor(m.text('Set up suite keyring'), 'the member’s encryption set-up');
-  await m.click('Set up suite keyring');
+  await m.waitFor(m.text('Set up encryption'), 'the member’s encryption set-up');
+  await m.click('Set up encryption');
   await m.waitFor(`!!document.querySelector('#handoff-kit-confirm')`, 'the member’s Emergency Kit');
   await m.type('#handoff-kit-confirm', await m.evaluate(`document.querySelector('.alert-box code').textContent`));
-  await m.click('Save keyring & continue');
+  await m.click('Finish & continue');
   const memberConfirms = async () => {
     await m.waitFor(`!!document.querySelector('#admin-stepup-password') && !document.querySelector('.step-up-card [role=status]')`, 'the member’s confirmation');
     await m.type('#admin-stepup-password', chosen);
