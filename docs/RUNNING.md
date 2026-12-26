@@ -377,6 +377,9 @@ refuses `KYIDENTITY_HOSTED_SMTP_FILE` beside them. Other
 multi-tenant builds take either, never both. Use the same files on
 every replica; they are part of the [shared configuration](#shared-configuration).
 
+Each message goes out as plain text and as HTML with the same text. The HTML part loads nothing
+from elsewhere and links only to addresses under `KYIDENTITY_ISSUER_URL`.
+
 Each message is posted once, with no retry. A queued recovery email is marked attempted
 before the post: a refusal returns it to the queue, an unknown outcome stays held and raises
 the recovery outage alert, and an accepted one keeps its Twilio operation ID. Other mail is
