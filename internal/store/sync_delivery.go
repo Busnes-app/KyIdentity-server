@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -865,6 +866,12 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) erro
 		}
 		ev.PayloadJSON = string(payload)
 	}
+	if ev.EventType == "user.mfa_reset" || ev.Removal() {
+		var err error
+		if ev.PayloadJSON, err = withEventTime(ev.PayloadJSON, ev.CreatedAt); err != nil {
+			return err
+		}
+	}
 	// Some historical/manual outbox rows have no desired-state record. Keep their version
 	// without inventing active/provisioned state.
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision) SELECT org_id,system_id,user_id,'user',FALSE,0 FROM account_sync_events WHERE id=?`, ev.ID); err != nil {
@@ -875,4 +882,22 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) erro
 	}
 	_, err := tx.Exec(`UPDATE account_sync_events SET delivery_revision=?,payload_json=? WHERE id=?`, ev.DeliveryRevision, ev.PayloadJSON, ev.ID)
 	return err
+}
+
+// withEventTime adds ky_event_at to an update that ends sign-ins: when it happened, by this
+// server's clock in Unix seconds (another replica's can differ by seconds, for which receivers
+// have a margin). The signature's time is the attempt's, so without it a first delivery that
+// comes late would end sign-ins made since. It goes in with the version, once, because a receiver
+// refuses a version it knows with other content.
+func withEventTime(payload string, at time.Time) (string, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(payload), &body); err != nil {
+		return "", err
+	}
+	if body == nil {
+		return "", errors.New("sync user profile must be a JSON object")
+	}
+	body["ky_event_at"] = json.RawMessage(strconv.FormatInt(at.Unix(), 10))
+	out, err := json.Marshal(body)
+	return string(out), err
 }

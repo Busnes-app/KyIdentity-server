@@ -15,6 +15,7 @@ vi.mock('./StepUpPrompt', () => ({ useStepUp: () => ({ requestGrant, stepUpPromp
 vi.mock('../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../api')>(), apiRequest }));
 
 import { DeletedUsers, deletionQuestion } from './DeletedUsers';
+import { DEVICES_ERASE } from '../erasing';
 import { ApiError } from '../api';
 import { names } from '../brand';
 
@@ -38,6 +39,7 @@ describe('the deletion dialog', () => {
     expect(text).toContain(`On ${new Date(2027, 0, 23, 12).toLocaleDateString(undefined, { dateStyle: 'long' })} the account is erased, and `);
     expect(text).toContain('Access ends now.');
     expect(text).toContain('You can undo this for 30 days');
+    expect(text).toContain(DEVICES_ERASE);
     expect(text).toContain(`Links to files in ${names.drive} that this person gave out stop working now for good.`);
     for (const app of [names.mail, names.notes, names.drive, names.calendar, names.chat, names.vault]) expect(text).toContain(app);
     expect(text).toContain('nobody can take over what only this person manages');

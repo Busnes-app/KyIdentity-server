@@ -840,7 +840,7 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 	t.Parallel()
 	known := map[string]string{
 		// noKeptLinks
-		"RevokeSession":              "one named session",
+		"endSession":                 "one named session",
 		"SetSessionLimits":           "browser sessions past a new limit: an expiry",
 		"DeleteOAuthClient":          "the client is gone, and what it was owed with it",
 		"endSessionsAtVersion44Tx":   "browser sessions past the hosted limit: an expiry",
@@ -1116,7 +1116,7 @@ func TestOlderReplicasKeepLinksToo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := enqueueLogoutFromTx(tx, now, logoutSession, "oidc_client_sessions", `cs.session_id=?`, f.keep); err != nil {
+	if err := enqueueLogoutFromTx(tx, now, logoutSessionRevoked, "oidc_client_sessions", `cs.session_id=?`, f.keep); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE id=?`, f.keep); err != nil {

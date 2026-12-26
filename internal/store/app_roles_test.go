@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -511,6 +512,9 @@ func TestClaimRefreshesLegacyQueuedAppRoles(t *testing.T) {
 			before["userName"] = json.RawMessage(`"` + u.Username + `"`) // renewed like the roles
 			if kind == "user.mfa_reset" {                                // a reset that finds the account inactive says why
 				before["ky_reason"] = json.RawMessage(`"` + UpdateAccessEnded + `"`)
+			}
+			if kind != "user.created" { // each of these ends the sign-ins of an inactive account
+				before["ky_event_at"] = json.RawMessage(strconv.FormatInt(got[0].CreatedAt.Unix(), 10))
 			}
 			b, _ := json.Marshal(before)
 			a, _ := json.Marshal(after)

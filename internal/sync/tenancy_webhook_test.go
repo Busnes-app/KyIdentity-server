@@ -23,9 +23,13 @@ var webhookVolatile = regexp.MustCompile(`"(created|lastModified|timestamp)":"[^
 // A delivery's version, which is the time in milliseconds: 13 digits.
 var webhookVersion = regexp.MustCompile(`"version":"W/\\"(\d{13})\\""`)
 
+// The time of the event itself, in seconds: 10 digits.
+var webhookEventAt = regexp.MustCompile(`"ky_event_at":\d{10}\b`)
+
 // goldenBody replaces what differs from one run to the next.
 func goldenBody(raw []byte) string {
-	return webhookVersion.ReplaceAllString(webhookVolatile.ReplaceAllString(string(raw), `"$1":"*"`), `"version":"W/\"*\""`)
+	body := webhookVersion.ReplaceAllString(webhookVolatile.ReplaceAllString(string(raw), `"$1":"*"`), `"version":"W/\"*\""`)
+	return webhookEventAt.ReplaceAllString(body, `"ky_event_at":0`)
 }
 
 // webhookVersionOf is the version a signed body carries.

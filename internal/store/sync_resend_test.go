@@ -469,6 +469,18 @@ func checkReset(t *testing.T, ev AccountSyncEvent, active, role bool, name, reas
 	}
 }
 
+// eventTime is when an update says that it happened, 0 for one that doesn't.
+func eventTime(t *testing.T, ev AccountSyncEvent) int64 {
+	t.Helper()
+	var body struct {
+		At int64 `json:"ky_event_at"`
+	}
+	if err := json.Unmarshal([]byte(ev.PayloadJSON), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.At
+}
+
 // refuseOne answers the one event that is due with a refusal for good.
 func refuseOne(t *testing.T, s *Store, eventType string) AccountSyncEvent {
 	t.Helper()
@@ -615,6 +627,15 @@ func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
 				} else if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
 					t.Fatal(err)
 				}
+				// Whatever happens to the event on its way, it keeps the time it was about.
+				happened := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+				mustExec(t, s, `UPDATE account_sync_events SET created_at=? WHERE event_type=?`, happened, eventType)
+				checkTime := func(ev AccountSyncEvent) {
+					t.Helper()
+					if at := eventTime(t, ev); at != happened.Unix() {
+						t.Fatalf("%s says it happened at %d, want %d", ev.EventType, at, happened.Unix())
+					}
+				}
 				later := func(ev AccountSyncEvent) {
 					t.Helper()
 					if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
@@ -630,8 +651,10 @@ func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
 					first = refuseOne(t, s, eventType)
 				} else {
 					first = claimOne(t, s)
+					checkTime(first)
 					later(first)
 					again := claimOne(t, s)
+					checkTime(again)
 					if again.ID != first.ID || again.DeliveryRevision != first.DeliveryRevision || again.EventType != eventType {
 						t.Fatalf("sent again as %+v, first %+v", again, first)
 					}
@@ -650,6 +673,7 @@ func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
 				if got.EventType != eventType || got.ID == first.ID || int64(got.DeliveryRevision) <= number {
 					t.Fatalf("sent %+v after number %d", got, number)
 				}
+				checkTime(got)
 				if eventType == "user.mfa_reset" {
 					checkReset(t, got, true, false, "New Name", "")
 				}
@@ -1324,5 +1348,34 @@ func TestUpdateOfADeletedPersonIsForgotten(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A reset that waits for the person's lock ends the sign-in made meanwhile too, so its event
+// says a time that isn't before that sign-in: an app keeps only what is newer.
+func TestEventTimeIsReadUnderThePersonsLock(t *testing.T) {
+	t.Parallel()
+	s, _, u := resendFixture(t, "kynotes")
+	deliverAll(t, s)
+	tx, err := s.beginUserWrite(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	done := make(chan error, 1)
+	go func() { done <- s.DefaultOrg().ResetUserMFA(u.ID, nil) }()
+	// The event's time has whole seconds. A slow scheduler can only make this pass
+	// vacuously, never fail correct code.
+	time.Sleep(1100 * time.Millisecond)
+	signedIn := time.Now().Unix()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	events := deliverAll(t, s)
+	if len(events) != 1 || events[0].EventType != "user.mfa_reset" || eventTime(t, events[0]) < signedIn {
+		t.Fatalf("a sign-in at %d, then %+v", signedIn, events)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -315,4 +316,73 @@ func countAudit(t *testing.T, db *store.Store, action string) int {
 		}
 	}
 	return n
+}
+
+// Signing yourself out keeps what your phones hold; ending a session elsewhere doesn't.
+func TestEachWayToEndASessionTellsAppsWhatItMeans(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		end  func(t *testing.T, srv *Server, admin, mine, other, target, mineID, otherID, hint string) int
+		want string
+	}{
+		"sign-out button": {func(t *testing.T, srv *Server, _, mine, _, _, _, _, _ string) int {
+			return call(t, srv, mine, "POST", "/api/auth/logout").Code
+		}, store.LogoutSignInAgain},
+		"sign-out in an app": {func(t *testing.T, srv *Server, _, mine, _, _, _, _, hint string) int {
+			if rr := endSession(t, srv, mine, url.Values{"id_token_hint": {hint}, "post_logout_redirect_uri": {bye}}); rr.Code != http.StatusFound {
+				return rr.Code
+			}
+			return http.StatusOK
+		}, store.LogoutSignInAgain},
+		"this session, from the list": {func(t *testing.T, srv *Server, _, mine, _, _, mineID, _, _ string) int {
+			return call(t, srv, mine, "DELETE", "/api/user/sessions/"+mineID).Code
+		}, store.LogoutSignInAgain},
+		"another session, from the list": {func(t *testing.T, srv *Server, _, mine, _, _, _, otherID, _ string) int {
+			return call(t, srv, mine, "DELETE", "/api/user/sessions/"+otherID).Code
+		}, store.LogoutAccessRevoked},
+		"other sessions": {func(t *testing.T, srv *Server, _, _, other, _, _, _, _ string) int {
+			return call(t, srv, other, "POST", "/api/user/sessions/revoke-others").Code
+		}, store.LogoutAccessRevoked},
+		"one session, by an administrator": {func(t *testing.T, srv *Server, admin, _, _, target, mineID, _, _ string) int {
+			return call(t, srv, admin, "DELETE", "/api/admin/users/"+target+"/sessions/"+mineID).Code
+		}, store.LogoutAccessRevoked},
+		"one app, by an administrator": {func(t *testing.T, srv *Server, admin, _, _, target, _, _, _ string) int {
+			return call(t, srv, admin, "POST", "/api/admin/users/"+target+"/apps/kynotes/revoke").Code
+		}, store.LogoutAccessRevoked},
+		"all sessions, by an administrator": {func(t *testing.T, srv *Server, admin, _, _, target, _, _, _ string) int {
+			return call(t, srv, admin, "POST", "/api/admin/users/"+target+"/revoke-sessions").Code
+		}, store.LogoutAccessRevoked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, db, _, _, oe, cleanup := setupTestServer(t)
+			defer cleanup()
+			exp := time.Now().UTC().Add(time.Hour)
+			u := newUser(t, db, "user")
+			admin, mine, other := newSession(t, db, newUser(t, db, "admin"), exp), newSession(t, db, u, exp), newSession(t, db, u, exp)
+			logoutClient(t, db, "kynotes")
+			c, err := db.GetOAuthClientByID("kynotes")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.BackchannelLogoutURI = "https://notes.example.com/backchannel"
+			if err := db.UpdateOAuthClient(c); err != nil {
+				t.Fatal(err)
+			}
+			hint := idTokenFor(t, db, oe, mine, "kynotes")
+			idTokenFor(t, db, oe, other, "kynotes")
+			if code := tc.end(t, srv, admin, mine, other, u.ID, sessionIDFor(t, db, mine), sessionIDFor(t, db, other), hint); code != http.StatusOK {
+				t.Fatalf("answer %d", code)
+			}
+			rows, err := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
+			if err != nil || len(rows) == 0 {
+				t.Fatalf("%d logouts, %v", len(rows), err)
+			}
+			for _, d := range rows {
+				if d.Reason != tc.want {
+					t.Errorf("%s was told %q, want %q", d.ClientID, d.Reason, tc.want)
+				}
+			}
+		})
+	}
 }

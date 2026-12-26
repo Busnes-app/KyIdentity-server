@@ -248,7 +248,7 @@ func TestUpdateReasonSingleTenant(t *testing.T) {
 			f.want("app", "queued:"+LogoutOrgNotActive)
 			f.disable()
 			f.wantSent("disabled too", []string{accessEnded}, []string{accessEnded})
-			f.want("app", "queued:")
+			f.want("app", "queued:"+LogoutAccessRevoked)
 			f.enable()
 			f.appPolicy("all_active_users", true)
 			f.wantSent("on", []string{activeAgain}, []string{activeAgain})

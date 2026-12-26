@@ -3942,12 +3942,12 @@ func (o *OrgStore) ResetUserMFA(userID string, audit *AuditEvent) error {
 // resetUserMFA is ResetUserMFA with check run first in its transaction; an error from it
 // changes nothing.
 func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx *sql.Tx, now time.Time) error) error {
-	now := time.Now().UTC()
 	tx, err := o.s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	now := time.Now().UTC() // after the wait for the lock: no sign-in this ends is later (withEventTime)
 	if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 		return err
 	}
