@@ -31,12 +31,12 @@
 <p class="code" style="margin:0 0 16px;padding:16px 8px;background-color:{{$.Light.Soft}};border-radius:8px;text-align:center;font-size:32px;line-height:40px;font-weight:700;letter-spacing:4px;color:{{$.Light.Strong}};-webkit-user-select:all;user-select:all;">{{.Code}}</p>
 {{- end}}
 {{- if .Button}}
-<p style="margin:0 0 12px;"><a class="button" href="{{.Button}}" style="display:inline-block;padding:12px 24px;background-color:{{$.Light.Accent}};border-radius:8px;font-size:16px;line-height:24px;font-weight:600;color:{{$.Light.ButtonText}};text-decoration:none;">Open link</a></p>
-<p style="margin:0 0 16px;font-size:13px;line-height:20px;"><a class="link" href="{{.Button}}" style="color:{{$.Light.Accent}};word-break:break-all;">{{.Button}}</a></p>
+<p style="margin:0 0 12px;"><a clicktracking=off class="button" href="{{.Button}}" style="display:inline-block;padding:12px 24px;background-color:{{$.Light.Accent}};border-radius:8px;font-size:16px;line-height:24px;font-weight:600;color:{{$.Light.ButtonText}};text-decoration:none;">Open link</a></p>
+<p style="margin:0 0 16px;font-size:13px;line-height:20px;"><a clicktracking=off class="link" href="{{.Button}}" style="color:{{$.Light.Accent}};word-break:break-all;">{{.Button}}</a></p>
 {{- else if .Token}}
 <p class="code" style="margin:0 0 16px;padding:12px;background-color:{{$.Light.Soft}};border-radius:8px;font-family:Consolas,Menlo,monospace;font-size:15px;line-height:24px;word-break:break-all;color:{{$.Light.Strong}};-webkit-user-select:all;user-select:all;">{{.Token}}</p>
 {{- else}}
-<p class="ink" style="margin:0 0 16px;font-size:16px;line-height:25px;color:{{$.Light.Ink}};">{{range .Parts}}{{if .Break}}<br>{{else if .URL}}<a class="link" href="{{.URL}}" style="color:{{$.Light.Accent}};word-break:break-all;">{{.URL}}</a>{{else}}{{.Text}}{{end}}{{end}}</p>
+<p class="ink" style="margin:0 0 16px;font-size:16px;line-height:25px;color:{{$.Light.Ink}};">{{range .Parts}}{{if .Break}}<br>{{else if .URL}}<a clicktracking=off class="link" href="{{.URL}}" style="color:{{$.Light.Accent}};word-break:break-all;">{{.URL}}</a>{{else}}{{.Text}}{{end}}{{end}}</p>
 {{- end}}
 {{- end}}
 </td></tr>
