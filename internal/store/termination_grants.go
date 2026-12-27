@@ -62,22 +62,23 @@ func migrateTerminationGrantsWith(tx *sql.Tx, now string, triggerSQL func(tenanc
 }
 
 // terminationWaitsTrigger is org_erasures_holder from migration 24, except that a suspended
-// org's request with a consumed grant may also wait for its other members.
-func terminationWaitsTrigger() tenancyTrigger {
+// org's request with a consumed grant may also wait for its other members, and that a member
+// whose end date is still to come is one of them.
+func terminationWaitsTrigger(now string) tenancyTrigger {
 	return tenancyTrigger{"org_erasures_holder", "BEFORE INSERT", "org_erasures", `NOT EXISTS(SELECT 1 FROM orgs o WHERE o.id=NEW.org_id AND o.account_holder_user_id=NEW.holder_user_id AND o.kind='` + customerKind + `'
  AND (o.status='active' OR o.status='suspended'
  AND EXISTS(SELECT 1 FROM termination_grants g WHERE g.org_id=o.id AND g.holder_id=o.account_holder_user_id AND g.revision=o.revision AND g.consumed)))
- OR (NEW.immediate) <> (NOT ` + otherLiveSQL("NEW.org_id", "NEW.holder_user_id") + `)`, msgErasureAskCustomer}
+ OR (NEW.immediate) <> (NOT ` + otherMemberSQL("NEW.org_id", "NEW.holder_user_id", now) + `)`, msgErasureAskCustomer}
 }
 
 func migrateTerminationWaits(tx *sql.Tx) error {
-	t := terminationWaitsTrigger()
+	t := terminationWaitsTrigger("unixepoch()")
 	_, err := tx.Exec("DROP TRIGGER IF EXISTS org_erasures_holder;\n" + sqliteTriggerSQL(t, t.refusal))
 	return err
 }
 
 func migrateTerminationWaitsPostgres(tx *sql.Tx) error {
-	t := terminationWaitsTrigger()
+	t := terminationWaitsTrigger(`extract(epoch from now())`)
 	_, err := tx.Exec("DROP TRIGGER IF EXISTS org_erasures_holder ON org_erasures;\nDROP FUNCTION IF EXISTS org_erasures_holder();\n" + pgTriggerSQL(t, t.refusal))
 	return err
 }

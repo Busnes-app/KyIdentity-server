@@ -846,7 +846,7 @@ func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller
 	}
 	audit := c.audit("platform.org_terminated", id, "org", now)
 	var wait bool
-	if err := tx.QueryRow(`SELECT (o.status='active' OR `+orgExportSQL("o")+`) AND EXISTS(SELECT 1 FROM users u WHERE u.org_id=o.id AND u.id<>o.account_holder_user_id AND NOT u.pending AND `+liveHolder("u")+`)
+	if err := tx.QueryRow(`SELECT (o.status='active' OR `+orgExportSQL("o")+`) AND EXISTS(SELECT 1 FROM users u WHERE u.org_id=o.id AND u.id<>o.account_holder_user_id AND NOT u.pending AND `+otherMemberRow("u", "unixepoch()")+`)
  FROM orgs o WHERE o.id=?`, id).Scan(&wait); err != nil {
 		return nil, err
 	}

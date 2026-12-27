@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/iphash"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/google/uuid"
 )
 
@@ -390,6 +391,26 @@ func TestDeliverAlertsStopsAfterCancellation(t *testing.T) {
 	}
 }
 
+// No login rule may count over longer than audit events are kept at least, and the mail
+// cooldown reads mails that a shorter period would have deleted.
+func TestAlertRulesLookBackNoFurtherThanTheShortestRetention(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	longest := int(config.MinAuditRetention / time.Second)
+	for _, c := range []struct {
+		failures, spray int
+		want            error
+	}{{longest, longest, nil}, {longest + 1, 600, ErrAlertSettings}, {600, longest + 1, ErrAlertSettings}} {
+		err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: c.failures, LoginSprayWindowSeconds: c.spray}, nil)
+		if !errors.Is(err, c.want) {
+			t.Errorf("windows of %d s and %d s: %v, want %v", c.failures, c.spray, err, c.want)
+		}
+	}
+	if loginAlertCooldown >= config.MinAuditRetention {
+		t.Errorf("the mail cooldown (%v) outlasts the mails it reads (%v)", loginAlertCooldown, config.MinAuditRetention)
+	}
+}
+
 func TestAlertRetention(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -430,6 +451,33 @@ func TestAlertRetention(t *testing.T) {
 	// The live alert keeps its row; its old, finished deliveries are trimmed.
 	if n := countRows(t, s, `SELECT COUNT(*) FROM alert_deliveries`); n != 0 {
 		t.Fatal("finished deliveries kept", n)
+	}
+}
+
+// An event the rules have not read outlives its period, so a pass that fell behind still
+// raises its alert; the event goes once it has been read.
+func TestAuditEventsStayUntilTheAlertRulesReadThem(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	now := time.Now().UTC()
+	auditedAt(t, s, now.Add(-48*time.Hour), "", "admin.delegations_updated", "root", u.ID, "user", "success", "")
+	left := func() int {
+		t.Helper()
+		if err := s.DeleteAuditEventsOlderThan(now.Add(-24 * time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		return countRows(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='admin.delegations_updated'`)
+	}
+	if n := left(); n != 1 {
+		t.Fatal("unread events left:", n)
+	}
+	evaluate(t, s)
+	if _, ok := openAlerts(t, s)["privilege_change/"+u.ID]; !ok {
+		t.Fatal("the late pass raised no alert")
+	}
+	if n := left(); n != 0 {
+		t.Fatal("read events left:", n)
 	}
 }
 

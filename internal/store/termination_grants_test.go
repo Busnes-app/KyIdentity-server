@@ -252,19 +252,23 @@ func TestSuspendedTerminationWaitsForWhoMayExport(t *testing.T) {
 	for name, c := range map[string]struct {
 		reason, kid string
 		waits       bool
+		ends        time.Duration
 	}{
-		"open payment":                {"payment", "active", true},
-		"open payment, invited only":  {"payment", "pending", false},
-		"open payment, disabled only": {"payment", "disabled", false},
-		"abuse":                       {"abuse", "active", false},
-		"no reason":                   {"", "active", false},
-		"a reason nobody listed":      {"operator", "active", false},
+		"open payment":                  {"payment", "active", true, 0},
+		"open payment, invited only":    {"payment", "pending", false, 0},
+		"open payment, disabled only":   {"payment", "disabled", false, 0},
+		"open payment, end date coming": {"payment", "active", true, time.Hour},
+		"open payment, end date passed": {"payment", "active", false, -time.Hour},
+		"abuse":                         {"abuse", "active", false, 0},
+		"no reason":                     {"", "active", false, 0},
+		"a reason nobody listed":        {"operator", "active", false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, cleanup := setupTestStore(t)
 			defer cleanup()
 			erasureOrg(t, s, "home", map[string]string{"kid": c.kid})
+			endsAt(t, s, "home-kid", c.ends)
 			tenancyExec(t, s, `UPDATE orgs SET status='suspended',status_reason='`+c.reason+`' WHERE id='home'`)
 			grant := requestTestTerminationGrant(t, s, "home-holder@test.invalid")
 			var o *PlatformOrg

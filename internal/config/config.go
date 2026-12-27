@@ -40,6 +40,14 @@ const (
 	HostedMaxSessionIdleTTL = 8 * time.Hour
 )
 
+// How long audit events, resolved alerts and finished alert mails are kept.
+const (
+	DefaultAuditRetention = 180 * 24 * time.Hour
+	// MinAuditRetention is also the longest window an alert rule may count over
+	// (store.SetAlertSettings), so no rule looks for events that are already deleted.
+	MinAuditRetention = 24 * time.Hour
+)
+
 // MaxSessionLimits returns the upper bounds on browser session lifetimes for the mode.
 func MaxSessionLimits(multiTenant bool) (absolute, idle time.Duration) {
 	if multiTenant {
@@ -125,6 +133,8 @@ type Config struct {
 	SessionTTL time.Duration
 	// SessionIdleTTL requires a fresh login after inactivity anywhere in the suite.
 	SessionIdleTTL time.Duration
+	// AuditRetention is how long audit events, resolved alerts and finished alert mails are kept.
+	AuditRetention time.Duration
 	// AllowPrivateCallbacks permits operator-supplied URLs on private LAN ranges (never
 	// loopback, link-local or metadata). Needed for single-host deployments where every
 	// service shares a container network; it widens an attacker-chosen callback into a
@@ -411,6 +421,13 @@ func Load() (*Config, error) {
 	if !ValidSessionLimits(sessionTTL, sessionIdleTTL) {
 		return nil, fmt.Errorf("KYIDENTITY_SESSION_TTL must be %v to %v and KYIDENTITY_SESSION_IDLE_TTL %v to %v", MinSessionTTL, MaxSessionTTL, MinSessionIdleTTL, MaxSessionIdleTTL)
 	}
+	auditRetention, err := loadPositiveDuration("KYIDENTITY_AUDIT_RETENTION", DefaultAuditRetention)
+	if err != nil {
+		return nil, err
+	}
+	if auditRetention < MinAuditRetention {
+		return nil, fmt.Errorf("KYIDENTITY_AUDIT_RETENTION must be at least %v, the longest time an alert rule looks back", MinAuditRetention)
+	}
 	pushRelayURL, err := loadRelayURL("PUSH_RELAY_URL", DefaultPushRelayURL)
 	if err != nil {
 		return nil, err
@@ -633,6 +650,7 @@ func Load() (*Config, error) {
 		BootstrapPass:              os.Getenv("BOOTSTRAP_ADMIN_PASS"),
 		SecureCookies:              issuer.Scheme == "https" || strings.EqualFold(os.Getenv("KYIDENTITY_SECURE_COOKIES"), "true"),
 		SessionTTL:                 sessionTTL,
+		AuditRetention:             auditRetention,
 		SessionIdleTTL:             sessionIdleTTL,
 		AllowPrivateCallbacks:      strings.EqualFold(os.Getenv("KYIDENTITY_ALLOW_PRIVATE_CALLBACKS"), "true"),
 		PushRelayURL:               pushRelayURL,

@@ -890,7 +890,7 @@ everything", called K here). Multi-tenant only: in a single-tenant install every
 
 **Who deletes what.** The clicker deletes their own data, and nobody else's without warning.
 
-| Clicker | Other live members (`liveHolder`) | Effect |
+| Clicker | Other members, pending or active, with no end date or one still to come (`otherMemberSQL`) | Effect |
 |---|---|---|
 | Account holder | none | The org goes straight to `deleted` in one transaction. Every member is first offboarded as a member is below: access revoked with back-channel logouts queued, `user.erased` to suite apps, `user.deleted` to SCIM and AD, and a tombstone. Then the org's rows are deleted, and the `orgs` tombstone stays. The provisioning and logout rows (`account_sync_events` except delivered ones, `sync_delivery_attempts`, `sync_resource_state`, `scim_user_links`, `logout_deliveries`) stay too, as they do for any deleted user. They hold opaque IDs and bare payloads only, so the queued removals and logouts are delivered and held evidence is kept. |
 | Account holder | one or more | The org goes to `deletion_scheduled` with `delete_after` 7 days on. Every session and grant of the org ends at once (as suspension). The holder can never sign in again. Each activated member is owed a notice, queued in the same transaction (`erase_notices`) and mailed by the worker with retries until it is sent or the org is deleted, and may sign in to an export-only session until `delete_after`. The housekeeping sweep then deletes the org as above. |
@@ -909,6 +909,9 @@ about the plan.
   away, as for Delete everything's own 7 days.
 - Sent only while the org is open for exports (`orgExportSQL`), so an org blocked for abuse
   or resumed gets none. A later deletion date replaces every notice of the earlier one.
+- The mail names the reason on record, as the export page does (`endReason`): a trial or a plan
+  that ended, or only the deletion when nothing says why. A member whose own account ends
+  before the deletion is told that date as the end of the export, and nothing after it.
 - To the sign-in email. When that address is on a platform, suite mail or connected custom
   domain, its mailbox no longer receives, and the mail goes to the member's verified recovery
   email. Without one, the notice is dropped and audited `account.erase_notice` with the reason

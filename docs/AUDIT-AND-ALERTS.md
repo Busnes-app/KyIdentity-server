@@ -12,7 +12,7 @@ Events from before schema version 70 lost the usernames, device names and mail a
 they held at the upgrade. Every event stays, with its time, action, IDs and outcome.
 Events recorded before the version of 12 December 2026 also hold the caller's IP address
 and user agent. The upgrade leaves those, because they are evidence; they go when the event
-is deleted after 180 days. For a staff exception (a reserved name or a custom domain) the event
+is deleted at the end of the retention period (below). For a staff exception (a reserved name or a custom domain) the event
 holds the ticket number; the explanation is in the ticket. Schema version 71 took what staff
 had typed out of older events, and the source address out of older login alerts.
 
@@ -37,9 +37,12 @@ credential material (`secret`, `token`, `password`, `hash`, `credential`, `priva
 redacted at any depth, CSV cells that start with `=`, `+`, `-`, `@`, tab or carriage
 return are prefixed with a quote so no spreadsheet treats them as formulas, and the
 recorded rows carry the filter and row count. Administrators
-and auditors may search and export; nobody else. Retention is unchanged: rows older
-than the configured cutoff are trimmed by the existing housekeeping, and any change to
-that period is a separate decision, not part of search or export. A multi-tenant install
+and auditors may search and export; nobody else. `KYIDENTITY_AUDIT_RETENTION` sets
+how long events are kept: 180 days (`4320h`) unless set, at least `24h`. An event stays for
+the whole period and goes within about 15 minutes after it, or later if the alert rules
+have not read it yet; search and every export then no longer have it. A resolved alert stays
+until its mails are sent and as old as the period too. Shortening the period deletes the older events at the next start, for good.
+The minimum is also the longest window an alert rule may count over. A multi-tenant install
 has two more deletion paths, both from Delete everything (tenancy design, amendment
 2026-11-21): deleting an org removes its whole log and leaves one platform row with the
 row counts, and a member who erases themselves takes with them every row of their org's log and every
@@ -100,6 +103,6 @@ code only, because it can repeat an address) rather than silently
 dropping it. Administrators and auditors read the inbox (`GET /api/admin/alerts`), only
 administrators acknowledge (`POST /api/admin/alerts/{id}/acknowledge`), and both
 settings changes and acknowledgements are audited. Resolved alerts and finished
-deliveries are trimmed with the audit retention period; live alerts are kept whatever
+deliveries are trimmed after the same period (`KYIDENTITY_AUDIT_RETENTION`); live alerts are kept whatever
 their age. There is no second alert transport and no per-rule switch; the process log
 remains the place for external collection.

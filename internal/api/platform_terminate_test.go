@@ -219,7 +219,7 @@ func TestPlatformTerminateGivesMembersSevenDays(t *testing.T) {
 	if _, err := ps.db.Platform().SendEraseNotices(context.Background(), time.Now().UTC(), func(n store.EraseNotice) error { told = append(told, n); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if len(told) != 1 || told[0].Email != kid.Email || told[0].PlanEnded || told[0].DeleteAfter.Unix() != int64(after) {
+	if len(told) != 1 || told[0].Email != kid.Email || told[0].Reason != store.EndReasonHolder || told[0].DeleteAfter.Unix() != int64(after) {
 		t.Errorf("told %+v", told)
 	}
 	session := func(user string) error {
