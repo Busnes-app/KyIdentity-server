@@ -32,9 +32,11 @@ Sections labelled **Revised 4 Dec** contain the delta to the approved design:
   DKIM and the mail-specific AWS-account requirement. Other answers are unchanged.
 
 **Unchanged gates:** per-org live TXT proof; DMARC quarantine or reject at 100%; lookalike
-blocking with the existing scoped staff override; newly registered domains held for review;
+blocking with the existing scoped staff override; newly registered domains held for review
+(**replaced 26 Dec** by a first-week cap, section 6);
 Personal 1 / Couple 1 / Family 2 / Business 5 domains (staff can raise Business); settled
-payment before sending; and the 7-day receive grace, including its existing early end rules.
+payment before sending; and the 7-day receive grace (its early end by RDAP was dropped on
+26 Dec).
 No code, schema, DNS, deployment or feature-switch change is made by this revision.
 
 **Owner decisions, 2 Dec:**
@@ -222,8 +224,8 @@ The customer keeps the TXT record for as long as the domain is in use.
 | `removed` | The org released it, or the binding was ended | Refused | No |
 
 A `lapsed` domain returns to `verified` on the next good proof. A domain `lapsed` for 30 days
-becomes `removed`. The receiving grace also ends at once if RDAP shows a new registration date
-for the domain. `removed` is final for that binding; adding the domain again is a new binding.
+becomes `removed`. The receiving grace is always 7 days; registration dates are not looked up
+(revised 26 Dec). `removed` is final for that binding; adding the domain again is a new binding.
 
 **Reclaim and transfer.** A domain moves to another org only through the new org's own proof.
 When an org proves a domain (or a parent of a domain) that another org has bound:
@@ -336,7 +338,7 @@ creation shows *Preparing key*; a missing/unsealable key shows *Key unavailable 
 paused*, not *Waiting for AWS*.
 
 The domain summary stays *Not verified*, *Receiving only* or *Receiving and sending*, with
-all blocking reasons: proof, active DKIM, DMARC, plan/payment, review/breaker, restore hold or
+all blocking reasons: proof, active DKIM, DMARC, plan/payment, staff hold/breaker, restore hold or
 cell delivery qualification. Rotation additionally shows *Publishing next key*, *Waiting
 for DNS caches*, *Ready to switch* and *Keeping old key until <date>*. No routine customer
 DNS action is requested. All three delegations must stay valid; a missing or wrong CNAME
@@ -513,8 +515,8 @@ checked again at dispatch:
    has passed, the key is neither revoked nor restore-held, and the cell's direct-delivery
    path is qualified;
 3. a valid DMARC record at `p=quarantine` or `p=reject` was seen in the last 24 h;
-4. no domain, org, account or cell pause applies, and no staff hold is open (newly registered
-   domain, section 6);
+4. no domain, org, account or cell pause applies, and no staff hold is open (section 6);
+   a new domain is also within its first-week cap;
 5. the plan allows the domain and the org has a settled payment (sections 6 and 7).
 
 When a condition fails, queued messages wait and retry, as a lapsed self-hosted proof does
@@ -650,20 +652,20 @@ limits are the main control: 20 messages per hour and 100 recipients per day per
 |---|---|
 | Lookalike domains | Blocked at add, with a staff override (section 1): platform and third-party brand lookalikes alike (`krotri-mail.com`, `krotrimai1.com`, `paypal-billing.example`), by the reserved-names matcher on each label. |
 | Mixed-script IDN | Labels that fail the UTS #39 "moderately restrictive" profile are blocked the same way, with the same override. |
-| Newly registered domains | RDAP creation date under 30 days: staff hold on sending. If the registry gives no creation date (some ccTLDs), sending waits 7 days after binding or until staff release it. |
+| New domains (**Revised 26 Dec**) | No wait, no staff release and no RDAP lookup: a domain sends once its DNS checks pass and the org has paid. In the 7 days after it could first send, the whole registrable domain reaches at most **200 outside recipients per day**, counted atomically on the server across all members and replicas, on top of the per-member limits. Removing and re-adding the domain, or moving it to another org, does not reset the count. The cap and the domain breaker must both be live before any customer domain sends. |
 | Trials | An org in its card-free trial can add and prove a domain and receive on it. Sending waits for the first settled payment. |
 | Plan send limits | Unchanged and per member; no warm-up bypass. |
 | Domain breaker | Section 3. A trip pauses the domain and opens a review. |
 | DMARC | A valid record at `p=quarantine` or `p=reject` is required before sending; `p=none` is refused. |
 | Counts and rates | A plan cap on bound domains (question 1); 10 pending domains and 5 adds per day per org. |
-| Staff review triggers | A lookalike override request, a newly registered domain, a transfer, a breaker trip, an org reaching its domain cap within 24 h of signup, and abuse reports to the platform's abuse mailbox that name a custom domain. Each opens a case in the existing staff queue. |
+| Staff review triggers | A lookalike override request, a transfer, a breaker trip, an org reaching its domain cap within 24 h of signup, and abuse reports to the platform's abuse mailbox that name a custom domain. Each opens a case in the existing staff queue. |
 
 Staff actions (hold, release, suspend sending, end a binding) need platform admin with
 step-up, are audited with the actor, org, domain and case reference, and never delete stored
 mail.
 
 **Later (Revised 4 Dec):** domain blocklist lookups (Spamhaus DBL needs a commercial licence),
-outbound content scoring, per-domain warm-up curves, RDAP expiry warnings, BIMI, MTA-STS
+outbound content scoring, per-domain warm-up curves beyond the first-week cap, RDAP lookups and expiry warnings, BIMI, MTA-STS
 and TLS-RPT for customer domains, WKD for custom domains, catch-all, and Domain Connect.
 Provider-specific tenant isolation is removed, not a replacement for org/binding isolation.
 
@@ -688,7 +690,7 @@ fence/drain signing work, destroy that binding's live private keys and delete al
 published target TXT records. Persist publisher revocations before deletion attempts; retry
 failed deletions with staff alerts and never admit a delayed write to the revoked label.
 Keep only label/slot-generation tombstones and minimum non-secret audit/revocation evidence. Receiving grace
-on a merely `lapsed` binding stays **7 days**, with the existing early end rules unchanged;
+on a merely `lapsed` binding stays **7 days** (no early end by RDAP, revised 26 Dec);
 its keys stay sealed but may not sign. A replacement binding, same org included, generates
 fresh keys and a new delegation label after proof, even if address rows may be relinked
 under the 90-day rule above. New CNAMEs must match that new binding before sending. Another
@@ -762,7 +764,7 @@ section.
 | I2 | KyIdentity | Landed feed/namespace contract plus a new follow-up for version-2 public selector/status records and stepped-up holder rotation requests; preserve cell/report authorization and refuse old-shape readiness | M | I1 |
 | P1 | KyPost | Feed consumer and per-cell domain registry keyed by binding ID; receiving profile, `RCPT TO` rules (including the feed-lag `451`), recipient resolution, implicit `postmaster@` and `abuse@`, with the C5 refusal tested for every credential type | M (~900) | I2 |
 | P2 | KyPost | Binding-scoped sealed key registry using existing DKIM primitives; immutable delegation labels and fenced public-DNS publisher; scheduled three-slot rotation/revocation, capsule/drill and held recovery; version-2 public status and holder-operation consumer, no SESv2/IAM | L | I2 follow-up |
-| P3 | KyPost | Addresses through `native_address`, live TXT/DKIM, default `From`, unchanged DMARC/payment/review gates, dispatch-bound key selection and send-as refusal; durable internal attribution, feedback independent of SES, domain breaker and staff lift | L | P1, P2 |
+| P3 | KyPost | Addresses through `native_address`, live TXT/DKIM, default `From`, unchanged DMARC/payment gates, first-week cap for new domains, dispatch-bound key selection and send-as refusal; durable internal attribution, feedback independent of SES, domain breaker and staff lift | L | P1, P2 |
 | I3 | KyIdentity | Portal page: add, records, live per-record status (DMARC *Policy too weak*), remove; staff domain review queue and lookalike override grant and revoke | M (~900 with web tests and screenshots) | I1, I2 |
 | C1 | Cell config | Cell MX names, protected wrapping-key mounts/capsule custody, least-privilege Cloudflare publisher credentials and `dkim.krotrimail.com` target lifecycle/TTL monitoring, approved port-25 egress and stable PTR/forward DNS/EHLO/IPs, capacity/feedback alarms and validating resolver; direct-delivery/abuse qualification before enablement | M | — |
 | B1 | Billing | Plan table shows domain counts; no new plan field (KyIdentity derives the cap from `orgs.plan`) | S | I1 |
@@ -789,8 +791,8 @@ makes each relevant safety test fail without its guard:
 | Rotation | Fake clock covers automatic schedule, publication/confirm/cache wait including recycled-slot old positive TTL, last old signature and 7-day overlap, private-key destruction/target deletion and safe reuse. Customer CNAMEs remain byte-identical through two complete cycles. Concurrent/uncertain old dispatch cannot shorten retention or cause duplicate sends. Verify real signatures with both public selectors during overlap; publisher failure cannot switch early. |
 | Recovery | Drill actual ciphertext through a mid-rotation capsule; wrong/missing key and tuple substitution fail. Restore stays held on later erasure/reclaim/revocation or unknown history and can recover only through verified fresh authority. |
 | Report compatibility | Old three-token/unknown-version reports, foreign binding/cell, stale revision, replayed sequence/future time and oversized/malformed public records cannot yield readiness or change ownership. |
-| Policy/feedback | Unsetting SES variables must not bypass suppressions or any pause for interactive/background/queued sends. Forged/cross-org DSN/ARF cannot pause another binding. DMARC `p=none`, trials/unsettled payment, new-domain hold and send-as bypass all remain refused. |
-| Preserved product gates | Existing TXT/reclaim/lookalike/cap regressions, Personal 1 / Couple 1 / Family 2 / Business 5, and the 7-day receive-grace/early-end tests stay unchanged and pass. |
+| Policy/feedback | Unsetting SES variables must not bypass suppressions or any pause for interactive/background/queued sends. Forged/cross-org DSN/ARF cannot pause another binding. DMARC `p=none`, trials/unsettled payment, staff hold and send-as bypass all remain refused. The first-week cap holds for concurrent sends from several members and replicas, and after the domain is removed and re-added or moved. |
+| Preserved product gates | Existing TXT/reclaim/lookalike/cap regressions, Personal 1 / Couple 1 / Family 2 / Business 5, and the 7-day receive-grace tests stay unchanged and pass. |
 
 These are implementation acceptance criteria, **unproven by a documentation PR**. Existing
 self-hosted DKIM/backup tests demonstrate reusable primitives only, not hosted isolation or
@@ -859,13 +861,15 @@ not proofs supplied by this spec revision.
 6. **How long does receiving continue after a lapse?** *Recommended:* 7 days, then `550`, and
    at once if RDAP shows the domain was registered again. During the grace, a new registrant
    who leaves the MX pointing here would have their mail land in the old org, so keep it short.
-   Sending stops on the first definitive miss.
+   Sending stops on the first definitive miss. **Revised 26 Dec:** no RDAP lookup; see Owner
+   answers.
 7. **When can a domain move to another org?** *Recommended:* through the reclaim flow: when the
    new org proves it and the old TXT value is gone, the old binding stops at once and ends after
    72 h. If both values are present, staff decide.
 8. **What about newly registered domains?** *Recommended:* under 30 days old (RDAP), receiving
    works but sending waits for staff review. With no creation date from the registry, sending
-   waits 7 days after binding or for staff.
+   waits 7 days after binding or for staff. **Owner changed this on 26 Dec:** no wait, a
+   first-week cap instead; see Owner answers.
 9. **Domains that look like other brands?** *Recommended:* refuse platform lookalikes outright,
    and hold third-party brand matches for staff review. **Owner changed this:** all lookalikes
    are blocked, with a staff override; see Owner answers.
@@ -888,7 +892,8 @@ not proofs supplied by this spec revision.
 ## Owner answers (2 Dec 2026)
 
 The owner answered all 15 questions in section 10. Thirteen are approved exactly as
-recommended; Q3 and Q9 were changed by the owner (2 Dec, about 21:05 UTC):
+recommended; Q3 and Q9 were changed by the owner (2 Dec, about 21:05 UTC). Q6 and Q8 were
+revised on 26 Dec:
 
 1. **Domains per plan:** Personal 1, Couple 1, Family 2, Business 5; staff can raise Business
    on request.
@@ -902,12 +907,19 @@ recommended; Q3 and Q9 were changed by the owner (2 Dec, about 21:05 UTC):
    decision to use Krotri's direct-to-MX sender, then **CNAME delegation rather than customer
    TXT keys**, with no routine customer DNS edits. Sections 2–3 record that approved direction;
    their full custody/rotation/recovery details await final owner review.
-6. **Receiving after a lapse:** 7 days, then `550`, ending at once if RDAP shows the domain was
-   registered again. Sending stops on the first definitive miss.
+6. **Receiving after a lapse:** 7 days, then `550`. Sending stops on the first definitive miss.
+   **Revised 26 Dec:** the early end when RDAP shows a new registration is dropped. The owner
+   accepts that for up to 7 days mail for a domain that expired and was registered again can
+   still reach the old org, if the new holder leaves the MX pointing here.
 7. **Transfer to another org:** through the reclaim flow. When the old TXT value is gone, the old
    binding stops at once and ends after 72 h. If both values are present, staff decide.
-8. **Newly registered domains:** under 30 days old (RDAP), sending waits for staff review. With
-   no creation date from the registry, sending waits 7 days after binding or for staff.
+8. **Newly registered domains (changed by the owner, 26 Dec):** no wait, no staff review and no
+   RDAP lookup. A domain sends once its DNS checks pass and the org has paid, and the whole
+   domain reaches at most 200 outside recipients per day in its first 7 days (section 6). The
+   paid-plan condition, per-member limits, lookalike blocking, strict DMARC and the domain
+   breaker stay; staff step in only when something looks wrong. The owner accepts that a paying
+   spammer could send up to the cap before the breaker trips. This replaces the 2 Dec answer: a
+   hold for domains under 30 days old, or 7 days where the registry gives no date.
 9. **Lookalike domains (changed by the owner):** treated like lookalike addresses under the
    reserved-names and impersonation rules: **blocked, with a staff override**. This covers
    platform and third-party brand lookalikes alike; there is no hold-for-staff path.

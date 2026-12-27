@@ -278,7 +278,10 @@ func TestGuidedBrowserFixture(t *testing.T) {
 			stepUpInternalError(w)
 			return
 		}
-		ps.srv.audit.Observe("auth.password_reset", u.ID, u.Username, u.ID, "user", "", "", "success", nil)
+		if _, err := db.Exec(`INSERT INTO password_resets(user_id,reset_at) VALUES(?,?)`, u.ID, time.Now().UTC()); err != nil {
+			stepUpInternalError(w)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	// The holder, once set up, invites a member; the answer is the link the member's mail carries.

@@ -217,16 +217,27 @@ func TestHousekeepingPurgesOnEveryReplicaAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i, err := range allAtOnce(stores, func(_ int, s *store.Store) error { return purgeExpired(s, now) }) {
-		if err != nil {
-			t.Fatalf("replica %d: %v", i, err)
-		}
-	}
 	raw, err := store.OpenRawForTest(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer raw.Close()
+	old := now.Add(-181 * 24 * time.Hour)
+	if _, err := raw.Exec(`INSERT INTO password_resets(user_id,reset_at) VALUES('u',?)`, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO logouts_given_up(id,org_id,user_id,app,deliveries,given_up_at) VALUES('old',?,'u','a',1,?),('new',?,'u','a',1,?)`, store.DefaultOrgID, old, store.DefaultOrgID, now); err != nil {
+		t.Fatal(err)
+	}
+	for i, err := range allAtOnce(stores, func(_ int, s *store.Store) error { return purgeExpired(s, now) }) {
+		if err != nil {
+			t.Fatalf("replica %d: %v", i, err)
+		}
+	}
+	var resets, givenUp int
+	if err := raw.QueryRow(`SELECT (SELECT COUNT(*) FROM password_resets),(SELECT COUNT(*) FROM logouts_given_up)`).Scan(&resets, &givenUp); err != nil || resets != 0 || givenUp != 1 {
+		t.Fatalf("%d resets and %d given-up sign-outs left, want 0 and 1 (%v)", resets, givenUp, err)
+	}
 	rows, err := raw.Query(`SELECT id FROM sessions ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
