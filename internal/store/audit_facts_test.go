@@ -197,6 +197,7 @@ func TestAuditRowsEndOnlyOnceTheirFactsAreKept(t *testing.T) {
 	f.auditRow(org, logoutGivenUpAction, user, "failure", `{"app":"App","count":3}`, at)
 	mustExec(t, f.s, `INSERT INTO audit_events(org_id,id,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES(?,'bare',?,?,'user','','','failure',NULL,?)`,
 		org, logoutGivenUpAction, user, at)
+	f.ok(f.s.EvaluateAlerts(time.Now().UTC()))
 	f.ok(f.s.DeleteAuditEventsOlderThan(at.Add(time.Hour)))
 	if n := count(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE target_id=? AND action IN ('auth.password_reset',?)`, user, logoutGivenUpAction); n != 0 {
 		t.Fatalf("%d old rows left", n)
@@ -213,6 +214,7 @@ func TestAuditRowsEndOnlyOnceTheirFactsAreKept(t *testing.T) {
 
 	// While the facts can't be kept, the rows stay.
 	f.auditRow(org, logoutGivenUpAction, user, "failure", `{"app":"Later","count":1}`, at)
+	f.ok(f.s.EvaluateAlerts(time.Now().UTC()))
 	mustExec(t, f.s, `ALTER TABLE logouts_given_up RENAME TO away`)
 	if err := f.s.DeleteAuditEventsOlderThan(at.Add(time.Hour)); err == nil {
 		t.Fatal("rows were deleted without their facts")

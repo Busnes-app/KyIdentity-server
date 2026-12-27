@@ -611,7 +611,7 @@ func TestRestoreRefusesWithoutAPrivateCopy(t *testing.T) {
 func TestPurgeExpiredLogsEachFailedTable(t *testing.T) {
 	db := testStore(t)
 	_ = db.Close()
-	logged := captureLog(t, func() { purgeExpired(db, time.Now().UTC()) })
+	logged := captureLog(t, func() { purgeExpired(db, time.Now().UTC(), config.DefaultAuditRetention) })
 	for _, name := range []string{"purge sessions", "purge audit events", "purge orphaned launcher icons"} {
 		if !strings.Contains(logged, name) {
 			t.Errorf("log lacks %q: %s", name, logged)
