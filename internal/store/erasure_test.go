@@ -518,9 +518,10 @@ func TestMembersAreToldTwiceThatThePlanEnded(t *testing.T) {
 		}
 	}
 
-	now := time.Now().UTC()
+	// Everything owed so far is due then, however long the test took to get here.
+	due := func() time.Time { return time.Now().UTC().Add(time.Second) }
 	date := schedule(30)
-	want("at the start", mailed(now.Add(time.Second)), date, false)
+	want("at the start", mailed(due()), date, false)
 	missed(1)
 	if got := mailed(date.Add(-exportReminder - time.Minute)); len(got) != 0 {
 		t.Errorf("told again too early: %+v", got)
@@ -537,13 +538,13 @@ func TestMembersAreToldTwiceThatThePlanEnded(t *testing.T) {
 	// week away needs no reminder.
 	resume()
 	date = schedule(30)
-	want("the second end", mailed(now.Add(time.Second)), date, false)
+	want("the second end", mailed(due()), date, false)
 	resume()
 	if got := mailed(date.Add(-exportReminder)); len(got) != 0 {
 		t.Errorf("reminded although the plan goes on: %+v", got)
 	}
 	date = schedule(7)
-	want("a short export time", mailed(now.Add(time.Second)), date, false)
+	want("a short export time", mailed(due()), date, false)
 	missed(3)
 	if n := rowCount(t, s, `SELECT COUNT(*) FROM erase_notices`); n != 0 {
 		t.Errorf("%d reminders owed within the same week", n)
@@ -553,7 +554,7 @@ func TestMembersAreToldTwiceThatThePlanEnded(t *testing.T) {
 	resume()
 	schedule(30)
 	tenancyExec(t, s, `UPDATE orgs SET status_reason='abuse' WHERE id='home'`)
-	if got := mailed(now.Add(time.Second)); len(got) != 0 {
+	if got := mailed(due()); len(got) != 0 {
 		t.Errorf("a blocked organisation is told to export: %+v", got)
 	}
 }
@@ -586,8 +587,10 @@ func TestNoticesFollowChangesDuringAPass(t *testing.T) {
 		})
 	}
 	// pass sends the due notices; during runs inside the first mail, which ends with result.
-	pass := func(at time.Time, during func(), result error) (names []string) {
+	// It runs that long after now, so everything owed so far is due.
+	pass := func(in time.Duration, during func(), result error) (names []string) {
 		t.Helper()
+		at := time.Now().UTC().Add(in)
 		if _, err := p.SendEraseNotices(context.Background(), at, func(n EraseNotice) error {
 			names = append(names, n.Name)
 			if len(names) > 1 {
@@ -601,17 +604,16 @@ func TestNoticesFollowChangesDuringAPass(t *testing.T) {
 		return names
 	}
 	all := []string{"home-holder", "home-kid", "home-sister"}
-	at := time.Now().UTC().Add(time.Second)
 	for _, result := range []error{nil, errors.New("refused")} {
 		for _, days := range []int{7, 30} {
 			schedule(days)
-			if got := pass(at, func() { resume(); schedule(30) }, result); !slices.Equal(got, all[:1]) && !slices.Equal(got, all) {
+			if got := pass(time.Second, func() { resume(); schedule(30) }, result); !slices.Equal(got, all[:1]) && !slices.Equal(got, all) {
 				t.Errorf("%d days: told %v", days, got)
 			}
 			if n := rowCount(t, s, `SELECT COUNT(*) FROM erase_notices WHERE user_id='home-holder' AND NOT reminder AND attempts=0`); n != 1 {
 				t.Errorf("%d days, %v: the new date's notice was used up", days, result)
 			}
-			if got := pass(at.Add(time.Hour), func() {}, nil); !slices.Contains(got, "home-holder") {
+			if got := pass(time.Hour, func() {}, nil); !slices.Contains(got, "home-holder") {
 				t.Errorf("%d days, %v: told of the new date: %v", days, result, got)
 			}
 			resume()
@@ -619,28 +621,28 @@ func TestNoticesFollowChangesDuringAPass(t *testing.T) {
 	}
 
 	schedule(30)
-	if got := pass(at, resume, nil); !slices.Equal(got, all[:1]) {
+	if got := pass(time.Second, resume, nil); !slices.Equal(got, all[:1]) {
 		t.Errorf("told of a deletion taken back during the pass: %v", got)
 	}
 	schedule(30)
-	if got := pass(at, func() { tenancyExec(t, s, `UPDATE orgs SET status_reason='abuse' WHERE id='home'`) }, nil); !slices.Equal(got, all[:1]) {
+	if got := pass(time.Second, func() { tenancyExec(t, s, `UPDATE orgs SET status_reason='abuse' WHERE id='home'`) }, nil); !slices.Equal(got, all[:1]) {
 		t.Errorf("told to export after the block: %v", got)
 	}
 	tenancyExec(t, s, `UPDATE orgs SET status_reason='' WHERE id='home'`)
 	resume()
 	schedule(30)
-	if got := pass(at, func() { tenancyExec(t, s, `UPDATE users SET status='disabled' WHERE id='home-kid'`) }, nil); !slices.Equal(got, []string{"home-holder", "home-sister"}) {
+	if got := pass(time.Second, func() { tenancyExec(t, s, `UPDATE users SET status='disabled' WHERE id='home-kid'`) }, nil); !slices.Equal(got, []string{"home-holder", "home-sister"}) {
 		t.Errorf("a member disabled during the pass: %v", got)
 	}
 
 	// The address stops receiving after a failed mail: dropped, and the reason is on record.
 	resume()
 	schedule(30)
-	pass(at, func() {}, errors.New("refused"))
+	pass(time.Second, func() {}, errors.New("refused"))
 	if _, _, err := s.SetSuiteEmailDomains([]string{"test.invalid"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	pass(at.Add(time.Hour), func() {}, nil)
+	pass(time.Hour, func() {}, nil)
 	if n := rowCount(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='account.erase_notice' AND details_json LIKE '%home-holder%no_address%'`); n != 1 {
 		t.Errorf("%d audited as not reached after an earlier failure", n)
 	}
@@ -675,8 +677,7 @@ func TestNoticesNameTheReasonAndTheOwnEnd(t *testing.T) {
 		}
 		return got
 	}
-	first := now.Add(time.Second)
-	for i, c := range []struct{ set, reason string }{
+	for _, c := range []struct{ set, reason string }{
 		{`first_payment_completed_at=NULL`, ""},
 		{`first_payment_completed_at=1`, EndReasonPlan},
 		{`status_reason='payment'`, EndReasonPayment},
@@ -690,7 +691,7 @@ func TestNoticesNameTheReasonAndTheOwnEnd(t *testing.T) {
 		leaving := want["home-leaving"]
 		leaving.AccessEnds = soon
 		want["home-leaving"] = leaving
-		if got := mailed(first.Add(time.Duration(i) * time.Second)); !maps.Equal(got, want) {
+		if got := mailed(time.Now().UTC().Add(time.Second)); !maps.Equal(got, want) {
 			t.Errorf("%q: %+v", c.reason, got)
 		}
 	}
