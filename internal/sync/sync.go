@@ -1021,18 +1021,31 @@ func sendEraseNotice(settings *mail.Settings, issuer string, n store.EraseNotice
 }
 
 func eraseNoticeMail(issuer string, n store.EraseNotice) (subject, body string) {
-	at := n.DeleteAfter.UTC().Format("2 January 2006")
-	subject = "Your organisation is being deleted"
-	why := "The account holder of your organisation asked for everything in it to be deleted. " +
-		"Your account and everything in it will be deleted on " + at + ". This cannot be undone."
-	if n.PlanEnded {
-		subject = "Your plan has ended: export your data until " + at
-		why = "Your organisation's plan has ended. Your account and everything in it will be deleted on " + at + "."
+	day := func(at time.Time) string { return at.UTC().Format("2 January 2006") }
+	at, until, can := day(n.DeleteAfter), day(n.DeleteAfter), "Until then"
+	if !n.AccessEnds.IsZero() {
+		until = day(n.AccessEnds)
+		can = "Until " + until + ", when your own account ends,"
+	}
+	// Why the organisation is deleted, in a word for the subject and in a sentence.
+	short, why := "Your organisation is being deleted", "Your organisation is being deleted."
+	switch n.Reason {
+	case store.EndReasonTrial:
+		short, why = "Your free trial has ended", "Your organisation's free trial has ended without a plan."
+	case store.EndReasonPlan, store.EndReasonPayment:
+		short, why = "Your plan has ended", "Your organisation's plan has ended."
+	}
+	subject = short + ": export your data until " + until
+	why += " Your account and everything in it will be deleted on " + at + "."
+	if n.Reason == store.EndReasonHolder {
+		subject = short
+		why = "The account holder of your organisation asked for everything in it to be deleted. " +
+			"Your account and everything in it will be deleted on " + at + ". This cannot be undone."
 	}
 	if n.Reminder {
 		subject = "Your data will be deleted on " + at
 		why = "This is a reminder: your account and everything in it will be deleted on " + at + "."
 	}
 	return subject, "Hello " + n.Name + ",\r\n\r\n" + why + "\r\n\r\n" +
-		"Until then you can sign in at " + issuer + " and export your data from each app. Mail sent to you is no longer delivered.\r\n"
+		can + " you can sign in at " + issuer + " and export your data from each app. Mail sent to you is no longer delivered.\r\n"
 }

@@ -55,9 +55,13 @@ func TestEraseNoticeMail(t *testing.T) {
 		n             store.EraseNotice
 		subject, says string
 	}{
-		{store.EraseNotice{}, "Your organisation is being deleted", "asked for everything in it to be deleted"},
-		{store.EraseNotice{PlanEnded: true}, "Your plan has ended: export your data until 15 January 2027", "plan has ended"},
-		{store.EraseNotice{PlanEnded: true, Reminder: true}, "Your data will be deleted on 15 January 2027", "This is a reminder"},
+		{store.EraseNotice{Reason: store.EndReasonHolder}, "Your organisation is being deleted", "asked for everything in it to be deleted"},
+		{store.EraseNotice{Reason: store.EndReasonPlan}, "Your plan has ended: export your data until 15 January 2027", "Until then you can"},
+		{store.EraseNotice{Reason: store.EndReasonPayment}, "Your plan has ended: export your data until 15 January 2027", "plan has ended"},
+		{store.EraseNotice{Reason: store.EndReasonTrial}, "Your free trial has ended: export your data until 15 January 2027", "free trial has ended without a plan"},
+		{store.EraseNotice{}, "Your organisation is being deleted: export your data until 15 January 2027", "Your organisation is being deleted."},
+		{store.EraseNotice{Reason: store.EndReasonPlan, AccessEnds: at.AddDate(0, 0, -5)}, "Your plan has ended: export your data until 10 January 2027", "Until 10 January 2027, when your own account ends, you can"},
+		{store.EraseNotice{Reason: store.EndReasonPlan, Reminder: true}, "Your data will be deleted on 15 January 2027", "This is a reminder"},
 	} {
 		c.n.Name, c.n.DeleteAfter = "Member", at
 		subject, body := eraseNoticeMail("https://id.example.test", c.n)

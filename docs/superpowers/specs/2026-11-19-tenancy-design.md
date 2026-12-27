@@ -902,6 +902,9 @@ about the plan.
   away, as for Delete everything's own 7 days.
 - Sent only while the org is open for exports (`orgExportSQL`), so an org blocked for abuse
   or resumed gets none. A later deletion date replaces every notice of the earlier one.
+- The mail names the reason on record, as the export page does (`endReason`): a trial or a plan
+  that ended, or only the deletion when nothing says why. A member whose own account ends
+  before the deletion is told that date as the end of the export, and nothing after it.
 - To the sign-in email. When that address is on a platform, suite mail or connected custom
   domain, its mailbox no longer receives, and the mail goes to the member's verified recovery
   email. Without one, the notice is dropped and audited `account.erase_notice` with the reason

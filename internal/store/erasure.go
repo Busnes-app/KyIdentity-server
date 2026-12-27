@@ -582,8 +582,10 @@ func (p *PlatformStore) FinishDueErasures() (int, error) {
 type EraseNotice struct {
 	Email, Name string
 	DeleteAfter time.Time
-	// PlanEnded: billing scheduled the deletion, not the account holder's Delete everything.
-	PlanEnded bool
+	// Reason is why the org waits for its deletion (EndReasonHolder and the others), '' if unknown.
+	Reason string
+	// AccessEnds is when the member's own account ends, if that is before DeleteAfter.
+	AccessEnds time.Time
 	// Reminder: the second mail, exportReminder before the date.
 	Reminder bool
 	// RecoveryID and RecoverySealed are the verified recovery email to use instead of Email,
@@ -616,8 +618,8 @@ func queueDeletionNoticesTx(tx *sql.Tx, org string, now time.Time) (int, error) 
 		return 0, err
 	}
 	res, err := tx.Exec(`INSERT INTO erase_notices(org_id,user_id,next_attempt_at) SELECT org_id,id,? FROM users
- WHERE org_id=? AND status='active' AND NOT pending AND ends_at IS NULL AND email<>''
- AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=users.org_id AND e.holder_user_id=users.id)`, now, org)
+ WHERE org_id=? AND status='active' AND NOT pending AND (ends_at IS NULL OR ends_at>?) AND email<>''
+ AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=users.org_id AND e.holder_user_id=users.id)`, now, org, now.Unix())
 	if err != nil {
 		return 0, err
 	}
@@ -646,8 +648,8 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 	}
 	owed := ` FROM erase_notices n JOIN users u ON u.id=n.user_id JOIN orgs o ON o.id=n.org_id
  LEFT JOIN recovery_contacts c ON c.org_id=u.org_id AND c.user_id=u.id AND c.kind='email'
- WHERE o.status='deletion_scheduled' AND o.restore_hold='' AND ` + orgExportSQL("o") + ` AND o.delete_after>? AND u.status='active'`
-	rows, err := p.s.db.Query(`SELECT n.org_id,n.user_id`+owed+` AND n.next_attempt_at<=? ORDER BY n.org_id,n.user_id LIMIT 50`, now.Unix(), now)
+ WHERE o.status='deletion_scheduled' AND o.restore_hold='' AND ` + orgExportSQL("o") + ` AND o.delete_after>? AND u.status='active' AND (u.ends_at IS NULL OR u.ends_at>?)`
+	rows, err := p.s.db.Query(`SELECT n.org_id,n.user_id`+owed+` AND n.next_attempt_at<=? ORDER BY n.org_id,n.user_id LIMIT 50`, now.Unix(), now.Unix(), now)
 	if err != nil {
 		return 0, err
 	}
@@ -678,10 +680,11 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			continue // another pass claimed it
 		}
-		var at int64
+		var at, ends int64
 		err = p.s.db.QueryRow(`SELECT COALESCE(o.account_holder_user_id,''),n.attempts,n.reminder,u.email,u.display_name,o.delete_after,
- NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id),COALESCE(c.id,''),COALESCE(c.sealed,'')`+owed+` AND n.org_id=? AND n.user_id=? AND n.next_attempt_at=?`, now.Unix(), d.org, d.user, claim).
-			Scan(&d.holder, &d.attempts, &d.n.Reminder, &d.n.Email, &d.n.Name, &at, &d.n.PlanEnded, &d.n.RecoveryID, &d.n.RecoverySealed)
+ CASE WHEN u.ends_at<o.delete_after THEN u.ends_at ELSE 0 END,`+orgEndReasonSQL("o")+`,COALESCE(c.id,''),COALESCE(c.sealed,'')`+owed+` AND n.org_id=? AND n.user_id=? AND n.next_attempt_at=?`,
+			now.Unix(), now.Unix(), d.org, d.user, claim).
+			Scan(&d.holder, &d.attempts, &d.n.Reminder, &d.n.Email, &d.n.Name, &at, &ends, &d.n.Reason, &d.n.RecoveryID, &d.n.RecoverySealed)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue // no longer owed
 		}
@@ -690,6 +693,9 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 			continue
 		}
 		d.n.DeleteAfter = time.Unix(at, 0).UTC()
+		if ends > 0 {
+			d.n.AccessEnds = time.Unix(ends, 0).UTC()
+		}
 		hosted, err := recoveryEmailBlocked(p.s.db, d.n.Email)
 		if err != nil {
 			errs = append(errs, err)
