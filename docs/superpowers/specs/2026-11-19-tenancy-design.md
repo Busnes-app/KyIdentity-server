@@ -892,7 +892,7 @@ everything", called K here). Multi-tenant only: in a single-tenant install every
 Staff and `default` org accounts have no button. A pending account cannot sign in, so it
 cannot click.
 
-**Export notices** (*added 24 Dec 2026*, schema version 77). `erase_notices` also holds the
+**Export notices** (*added 24 Dec 2026*, schema version 78). `erase_notices` also holds the
 mails for a deletion that billing schedules (`schedule-deletion`, `expire-hosted`), queued in
 the same transaction. Billing knows only the account holder's address, and writes to it only
 about the plan.

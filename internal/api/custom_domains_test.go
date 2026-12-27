@@ -21,12 +21,33 @@ func TestCustomDomainsSingleTenantHasNoRoutes(t *testing.T) {
 	defer cleanup()
 	u := newOrgUser(t, db, db.DefaultOrg().ID(), "user")
 	cookie := newSession(t, db, u, time.Now().UTC().Add(time.Hour))
+	if rr := staffRequest(t, srv, "POST", "/api/user/org-domains/x/check-records", cookie, "", "", false); rr.Code != http.StatusNotFound {
+		t.Fatalf("single-tenant records check: %d %s", rr.Code, rr.Body)
+	}
+	if rr := adminRequestNoStepUp(t, srv, "GET", "/api/auth/me", cookie, ""); strings.Contains(rr.Body.String(), "customDomains") {
+		t.Fatalf("single-tenant me names the domains flag: %s", rr.Body)
+	}
 	if rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/org-domains", cookie, ""); rr.Code != http.StatusNotFound {
 		t.Fatalf("single-tenant list: %d %s", rr.Code, rr.Body)
 	}
 	if rr := staffRequest(t, srv, "POST", "/api/user/org-domains", cookie, "", `{"domain":"acme.com"}`, true); rr.Code != http.StatusNotFound {
 		t.Fatalf("single-tenant add: %d %s", rr.Code, rr.Body)
 	}
+}
+
+// recordsDNS answers TXT from the test's map and nothing else.
+type recordsDNS struct{ txt store.TXTLookup }
+
+func (d recordsDNS) TXT(ctx context.Context, name string) ([]string, dnscheck.Result) {
+	return d.txt(ctx, name)
+}
+
+func (recordsDNS) MX(context.Context, string) ([]dnscheck.MX, dnscheck.Result) {
+	return nil, dnscheck.Absent
+}
+
+func (recordsDNS) CNAME(context.Context, string) (string, dnscheck.Result) {
+	return "", dnscheck.Absent
 }
 
 func TestCustomDomainsOverHTTP(t *testing.T) {
@@ -121,6 +142,44 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 		t.Fatalf("member verify: %d %s", rr.Code, rr.Body)
 	}
 
+	// The records check is the holder's, needs no step-up and has its own 10 s pause.
+	srv.domains.dns = recordsDNS{srv.domains.lookup}
+	checkRecords := "/api/user/org-domains/" + id + "/check-records"
+	for _, c := range []string{mc, other} {
+		if rr := staffRequest(t, srv, "POST", checkRecords, c, "", "", false); rr.Code != http.StatusNotFound {
+			t.Fatalf("records check by somebody else: %d %s", rr.Code, rr.Body)
+		}
+		// Their refused checks use up their own budgets, one per route and never the holder's.
+		// Every request names another ID, so only the budget for the person can refuse it.
+		for _, route := range []string{"verify", "check-records"} {
+			spent := 0
+			for ; spent < 200; spent++ {
+				if rr := staffRequest(t, srv, "POST", fmt.Sprintf("/api/user/org-domains/%s-%d/%s", id, spent, route), c, "", "", false); rr.Code == http.StatusTooManyRequests {
+					break
+				}
+			}
+			if spent < 50 || spent == 200 {
+				t.Fatalf("%s: refused after %d checks", route, spent)
+			}
+		}
+	}
+	if rr := staffRequest(t, srv, "POST", "/api/user/org-domains/"+id+"-h/verify", hc, "", "", false); rr.Code != http.StatusNotFound {
+		t.Fatalf("the holder's check after other people's: %d %s", rr.Code, rr.Body)
+	}
+	rr = staffRequest(t, srv, "POST", checkRecords, hc, "", "", false)
+	if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), `{"kind":"ownership","status":"ok"}`) || !strings.Contains(rr.Body.String(), `"checked_at":`) {
+		t.Fatalf("records check: %d %s", rr.Code, rr.Body)
+	}
+	if rr := staffRequest(t, srv, "POST", checkRecords, hc, "", "", false); rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("second records check within 10 s: %d", rr.Code)
+	}
+	for cookie, want := range map[string]bool{hc: true, mc: false} {
+		rr := staffRequest(t, srv, "GET", "/api/auth/me", cookie, "", "", false)
+		if rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), `"customDomains":true`) != want {
+			t.Fatalf("me: %d %s", rr.Code, rr.Body)
+		}
+	}
+
 	// Staff see bindings; a customer does not.
 	if rr := staffRequest(t, srv, "GET", "/api/admin/custom-domains", hc, "", "", false); rr.Code != http.StatusForbidden {
 		t.Fatalf("customer staff list: %d", rr.Code)
@@ -137,11 +196,32 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 	if rr := staffCall(t, srv, "POST", overrides, staffSession, "", grant); rr.Code != http.StatusOK {
 		t.Fatalf("override: %d %s", rr.Code, rr.Body)
 	}
+	rr = staffCall(t, srv, "GET", "/api/admin/custom-domains?domain=nothing-here.com", staffSession, "", "")
+	var work struct {
+		Domains, Reviews, Overrides []map[string]any
+		Enabled                     bool
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &work); err != nil || rr.Header().Get("Cache-Control") != "no-store" || len(work.Domains) != 0 || work.Reviews == nil || len(work.Overrides) != 1 || work.Overrides[0]["org_id"] != org.String() || !work.Enabled {
+		t.Fatalf("staff work: %v %s", err, rr.Body)
+	}
 	code, d2 := add(hc, "paypal-billing.com", true)
 	if code != http.StatusCreated {
 		t.Fatalf("add with override: %d %v", code, d2)
 	}
-	if rr := staffCall(t, srv, "POST", "/api/admin/custom-domains/"+d2["id"].(string)+"/end", staffSession, "", `{"reason":"customer asked","case_reference":"case-8"}`); rr.Code != http.StatusNoContent {
+	withdraw := overrides + "/" + work.Overrides[0]["id"].(string)
+	for query, want := range map[string]int{"": http.StatusBadRequest, "?in_use=false": http.StatusConflict} {
+		if rr := staffCall(t, srv, "DELETE", withdraw+query, staffSession, "", ""); rr.Code != want {
+			t.Fatalf("withdraw %q: %d %s", query, rr.Code, rr.Body)
+		}
+	}
+	end := "/api/admin/custom-domains/" + d2["id"].(string) + "/end"
+	if rr := staffCall(t, srv, "POST", end, staffSession, "", `{"state":"verified","case_reference":"case-8"}`); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "domain_changed") {
+		t.Fatalf("staff end from a stale state: %d %s", rr.Code, rr.Body)
+	}
+	if rr := staffCall(t, srv, "POST", end, staffSession, "", `{"case_reference":"case-8"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("staff end without a state: %d %s", rr.Code, rr.Body)
+	}
+	if rr := staffCall(t, srv, "POST", end, staffSession, "", `{"reason":"customer asked","state":"pending","case_reference":"case-8"}`); rr.Code != http.StatusNoContent {
 		t.Fatalf("staff end: %d %s", rr.Code, rr.Body)
 	}
 

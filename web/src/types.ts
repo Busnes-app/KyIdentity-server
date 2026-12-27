@@ -42,6 +42,8 @@ export interface User {
   /** The password was given, not chosen: every session is limited to replacing it. */
   passwordChangeRequired?: boolean;
   keyringEligible?: boolean;
+  /** Hosted account holders only, while custom email domains are switched on. */
+  customDomains?: boolean;
   /** Hosted staff administrators only: no account is mailed when an alert opens. */
   alertsUnmailed?: boolean;
   /** A hosted member's mailbox, separate from the sign-in email (multi-tenant only). */

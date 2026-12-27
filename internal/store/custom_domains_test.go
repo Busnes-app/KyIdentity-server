@@ -265,7 +265,7 @@ func TestCustomDomainOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	d = f.mustAdd(org, h, "paypal-billing.com")
-	if err := p.RevokeDomainOverride(ctx, f.staff, id, actor); err != nil {
+	if err := p.RevokeDomainOverride(ctx, f.staff, id, true, actor); err != nil {
 		t.Fatal(err)
 	}
 	f.publish(d)
@@ -532,10 +532,10 @@ func TestCustomDomainRemovalAndErasure(t *testing.T) {
 	}
 	// Staff end a binding with a ticket number.
 	d2 := f.mustAdd(org, h, "staff-end.com")
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, "abuse by J. Smith", &AuditEvent{ActorID: f.admin.ID}); !isInput(err) {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, DomainPending, "abuse by J. Smith", &AuditEvent{ActorID: f.admin.ID}); !isInput(err) {
 		t.Fatalf("end without a ticket number: %v", err)
 	}
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, "case-9", &AuditEvent{ActorID: f.admin.ID}); err != nil || f.state(org, d2.ID) != DomainRemoved {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, d2.ID, DomainPending, "case-9", &AuditEvent{ActorID: f.admin.ID}); err != nil || f.state(org, d2.ID) != DomainRemoved {
 		t.Fatal(err)
 	}
 	staffList, err := f.s.Platform().StaffListDomains(ctx, f.staff, "", &AuditEvent{ActorID: f.admin.ID})
@@ -562,7 +562,7 @@ func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
 	if got, err := f.verify(org, h, d); err != nil || got.State != DomainVerified {
 		t.Fatalf("bind with override: %+v %v", got, err)
 	}
-	if err := p.RevokeDomainOverride(ctx, f.staff, id, actor); err != nil {
+	if err := p.RevokeDomainOverride(ctx, f.staff, id, true, actor); err != nil {
 		t.Fatal(err)
 	}
 	if st := f.state(org, d.ID); st != DomainLapsed {
@@ -653,7 +653,7 @@ func TestCustomDomainIneligibleReclaimLeavesIncumbent(t *testing.T) {
 	if err := f.s.db.QueryRow(`SELECT id FROM org_domain_overrides WHERE org_id=?`, b).Scan(&grant); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.RevokeDomainOverride(ctx, f.staff, grant, actor); err != nil {
+	if err := p.RevokeDomainOverride(ctx, f.staff, grant, true, actor); err != nil {
 		t.Fatal(err)
 	}
 	f.dns.set(db.RecordName, db.RecordText) // a's record gone, b's present
@@ -798,7 +798,7 @@ func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
 		t.Fatalf("a fresh challenge took the disputed domain: %+v %v", got, err)
 	}
 	// Staff settle the dispute: the claim then binds even while the old record is published.
-	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, da2.ID, "case-7", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, da2.ID, DomainRemoved, "case-7", &AuditEvent{ActorID: f.admin.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.verify(c, ch, dc); err != nil || got.State != DomainVerified {
@@ -852,7 +852,7 @@ func TestCustomDomainRestoreNeedsAdmission(t *testing.T) {
 	if f.state(a, da.ID) != DomainReleasing {
 		t.Fatal("reclaim did not start")
 	}
-	if err := p.RevokeDomainOverride(ctx, f.staff, grant, actor); err != nil {
+	if err := p.RevokeDomainOverride(ctx, f.staff, grant, true, actor); err != nil {
 		t.Fatal(err)
 	}
 	f.dns.set(db.RecordName, db.RecordText, da.RecordText)

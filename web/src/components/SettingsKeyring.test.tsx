@@ -22,3 +22,12 @@ it('badges the Suite keyring tab while browsers wait for approval', () => {
   expect(waiting).toMatch(/href="#\/settings\/keyring"[^>]*>Suite keyring <span class="ky-status" data-ky-status="warning">2 waiting<\/span>/);
   expect(renderToStaticMarkup(<Settings section="account" user={user} onUserUpdate={() => {}} />)).not.toContain('waiting');
 });
+
+it('offers Email domains only when the server says so', () => {
+  for (const customDomains of [true, false, undefined, 'true']) {
+    const user = parseMe({ id: 'subject', username: 'account', status: 'active', role: 'user', keyringEligible: true, customDomains });
+    const html = renderToStaticMarkup(<Settings section="domains" user={user} onUserUpdate={() => {}} />);
+    expect(html.includes('href="#/settings/domains"')).toBe(customDomains === true);
+    expect(html.includes('Add a domain')).toBe(customDomains === true);
+  }
+});

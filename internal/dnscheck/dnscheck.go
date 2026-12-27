@@ -1,4 +1,4 @@
-// Package dnscheck reads TXT records through one configured validating resolver, and tells
+// Package dnscheck reads TXT, MX and CNAME records through one configured validating resolver, and tells
 // a definitive answer (found, absent, DNSSEC-bogus) from a temporary failure. Go's own
 // resolver cannot: it folds NXDOMAIN, SERVFAIL and bogus answers into errors.
 package dnscheck
@@ -21,11 +21,11 @@ type Result int
 const (
 	// Temporary is a timeout, a transport error or a SERVFAIL without a DNSSEC reason.
 	Temporary Result = iota
-	// Absent is NXDOMAIN or an answer with no TXT record.
+	// Absent is NXDOMAIN or an answer with no record of the type asked for.
 	Absent
 	// Bogus is a SERVFAIL whose Extended DNS Error (RFC 8914) is a DNSSEC failure.
 	Bogus
-	// Found is an answer with at least one TXT record.
+	// Found is an answer with at least one record of the type asked for.
 	Found
 )
 
@@ -42,10 +42,54 @@ var bogusEDE = map[uint16]bool{6: true, 7: true, 8: true, 9: true, 10: true, 12:
 
 const maxMessage = 65535
 
+// MX is one mail server a domain names.
+type MX struct {
+	Host string
+	Pref uint16
+}
+
 // TXT returns each TXT record at name (its strings joined) and what the answer proves.
 func (r Resolver) TXT(ctx context.Context, name string) ([]string, Result) {
-	if r.Addr == "" {
+	resp, id, qname, ok := r.ask(ctx, name, dnsmessage.TypeTXT)
+	if !ok {
 		return nil, Temporary
+	}
+	return parse(resp, id, qname)
+}
+
+// MX returns each MX record at name and what the answer proves.
+func (r Resolver) MX(ctx context.Context, name string) ([]MX, Result) {
+	resp, id, qname, ok := r.ask(ctx, name, dnsmessage.TypeMX)
+	if !ok {
+		return nil, Temporary
+	}
+	bodies, res := records(resp, id, qname, dnsmessage.TypeMX)
+	var out []MX
+	for _, b := range bodies {
+		if mx, ok := b.(*dnsmessage.MXResource); ok {
+			out = append(out, MX{Host: mx.MX.String(), Pref: mx.Pref})
+		}
+	}
+	return out, res
+}
+
+// CNAME returns the name the CNAME at name points to, without following it, and what the
+// answer proves.
+func (r Resolver) CNAME(ctx context.Context, name string) (string, Result) {
+	resp, id, qname, ok := r.ask(ctx, name, dnsmessage.TypeCNAME)
+	if !ok {
+		return "", Temporary
+	}
+	bodies, res := records(resp, id, qname, dnsmessage.TypeCNAME)
+	if res != Found {
+		return "", res
+	}
+	return bodies[0].(*dnsmessage.CNAMEResource).CNAME.String(), Found
+}
+
+func (r Resolver) ask(ctx context.Context, name string, typ dnsmessage.Type) ([]byte, uint16, dnsmessage.Name, bool) {
+	if r.Addr == "" {
+		return nil, 0, dnsmessage.Name{}, false
 	}
 	timeout := r.Timeout
 	if timeout <= 0 {
@@ -53,21 +97,22 @@ func (r Resolver) TXT(ctx context.Context, name string) ([]string, Result) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	query, id, qname, err := buildQuery(name)
+	query, id, qname, err := buildTypedQuery(name, typ)
 	if err != nil {
-		return nil, Temporary
+		return nil, 0, qname, false
 	}
 	resp, err := exchange(ctx, "udp", r.Addr, query)
 	if err == nil && truncated(resp) {
 		resp, err = exchange(ctx, "tcp", r.Addr, query)
 	}
-	if err != nil {
-		return nil, Temporary
-	}
-	return parse(resp, id, qname)
+	return resp, id, qname, err == nil
 }
 
 func buildQuery(name string) ([]byte, uint16, dnsmessage.Name, error) {
+	return buildTypedQuery(name, dnsmessage.TypeTXT)
+}
+
+func buildTypedQuery(name string, typ dnsmessage.Type) ([]byte, uint16, dnsmessage.Name, error) {
 	if !strings.HasSuffix(name, ".") {
 		name += "."
 	}
@@ -88,7 +133,7 @@ func buildQuery(name string) ([]byte, uint16, dnsmessage.Name, error) {
 	// SERVFAIL + EDE -> Bogus). Unsigned zones legitimately reply with AD=0.
 	msg := dnsmessage.Message{
 		Header:      dnsmessage.Header{ID: id, RecursionDesired: true, AuthenticData: true},
-		Questions:   []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET}},
+		Questions:   []dnsmessage.Question{{Name: n, Type: typ, Class: dnsmessage.ClassINET}},
 		Additionals: []dnsmessage.Resource{{Header: opt, Body: &dnsmessage.OPTResource{}}},
 	}
 	b, err := msg.Pack()
@@ -139,13 +184,26 @@ func equalDNSName(a, b dnsmessage.Name) bool {
 }
 
 func parse(resp []byte, id uint16, want dnsmessage.Name) ([]string, Result) {
+	bodies, res := records(resp, id, want, dnsmessage.TypeTXT)
+	var out []string
+	for _, b := range bodies {
+		if txt, ok := b.(*dnsmessage.TXTResource); ok {
+			out = append(out, strings.Join(txt.TXT, ""))
+		}
+	}
+	return out, res
+}
+
+// records is every record of typ the answer to a question about want holds. A CNAME chain is
+// followed unless the CNAME itself was asked for.
+func records(resp []byte, id uint16, want dnsmessage.Name, typ dnsmessage.Type) ([]dnsmessage.ResourceBody, Result) {
 	var p dnsmessage.Parser
 	h, err := p.Start(resp)
 	if err != nil || !h.Response || h.ID != id {
 		return nil, Temporary
 	}
 	qs, err := p.AllQuestions()
-	if err != nil || len(qs) != 1 || !equalDNSName(qs[0].Name, want) || qs[0].Type != dnsmessage.TypeTXT || qs[0].Class != dnsmessage.ClassINET {
+	if err != nil || len(qs) != 1 || !equalDNSName(qs[0].Name, want) || qs[0].Type != typ || qs[0].Class != dnsmessage.ClassINET {
 		return nil, Temporary
 	}
 	switch h.RCode {
@@ -181,7 +239,7 @@ func parse(resp []byte, id uint16, want dnsmessage.Name) ([]string, Result) {
 	}
 	target := want
 	seen := map[string]bool{strings.ToLower(target.String()): true}
-	for hops := 0; ; hops++ {
+	for hops := 0; typ != dnsmessage.TypeCNAME; hops++ {
 		next, ok := cnames[strings.ToLower(target.String())]
 		if !ok {
 			break
@@ -196,13 +254,10 @@ func parse(resp []byte, id uint16, want dnsmessage.Name) ([]string, Result) {
 		seen[key] = true
 		target = next
 	}
-	var out []string
+	var out []dnsmessage.ResourceBody
 	for _, a := range answers {
-		if a.Header.Class != dnsmessage.ClassINET || !equalDNSName(a.Header.Name, target) {
-			continue
-		}
-		if txt, ok := a.Body.(*dnsmessage.TXTResource); ok {
-			out = append(out, strings.Join(txt.TXT, ""))
+		if a.Header.Class == dnsmessage.ClassINET && a.Header.Type == typ && equalDNSName(a.Header.Name, target) {
+			out = append(out, a.Body)
 		}
 	}
 	if len(out) == 0 {

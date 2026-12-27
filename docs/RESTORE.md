@@ -528,10 +528,10 @@ closes access comes first, and the apps hear of it before anybody is let in agai
    changes. Use the admin pages: the platform's member calls are refused while the
    organisation is held.
 5. **Mail domains** (hosted): end each domain again that an organisation had removed. A staff
-   administrator can do that while the organisation is held: find the domain's `id` in the staff
-   list, `GET /api/admin/custom-domains?domain=<domain>`, then call
-   `POST /api/admin/custom-domains/{id}/end` with a `case_reference`. That is a ticket number of
-   at most 40 characters with at least one digit
+   administrator can do that while the organisation is held, on **System > Email domains** or
+   through the API: find the domain's `id` and `state` in the staff list, `GET /api/admin/custom-domains?domain=<domain>`, then call
+   `POST /api/admin/custom-domains/{id}/end` with that `state` and a `case_reference`. The
+   reference is a ticket number of at most 40 characters with at least one digit
    ([Custom email domains](SUITE-DIRECTORY.md#custom-email-domains-hosted-only)).
    Domains added after the capsule are gone here; the organisation adds and proves them again.
 6. **People and organisations created after the capsule** are unknown. Creating them again gives
