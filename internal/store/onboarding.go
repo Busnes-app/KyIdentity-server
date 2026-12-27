@@ -278,6 +278,9 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 		event := logoutActivation
 		if kind == "reset" {
 			event = logoutPasswordReset
+			if err := recordPasswordResetTx(tx, userID, now); err != nil {
+				return err
+			}
 		}
 		if err := revokeUserAccessTx(tx, userID, event, now); err != nil {
 			return err

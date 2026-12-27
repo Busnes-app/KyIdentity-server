@@ -6,12 +6,10 @@ import (
 	"time"
 )
 
-// RecoveryNotice reads only this account's last committed reset. Audit retention bounds it.
+// RecoveryNotice reads only this account's last committed reset, for auditFactsKept.
 func (o *OrgStore) RecoveryNotice(user string) (string, error) {
 	var at time.Time
-	err := o.s.rdb.QueryRow(`SELECT a.created_at FROM audit_events a JOIN users u ON u.id=a.target_id AND u.org_id=a.org_id
- WHERE a.org_id=? AND a.target_id=? AND u.hosted_guided AND a.action='auth.password_reset' AND a.outcome='success'
- ORDER BY a.created_at DESC,a.id DESC LIMIT 1`, o.org, user).Scan(&at)
+	err := o.s.rdb.QueryRow(`SELECT r.reset_at FROM password_resets r JOIN users u ON u.id=r.user_id WHERE u.org_id=? AND u.id=? AND u.hosted_guided`, o.org, user).Scan(&at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
