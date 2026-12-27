@@ -3812,8 +3812,12 @@ func recordAuditInOrgTx(tx *sql.Tx, org string, e *AuditEvent) error {
 }
 
 // DeleteAuditEventsOlderThan trims the audit trail. It is the fastest growing table here
-// and nothing else bounds it.
+// and nothing else bounds it. Facts are copied first: a replica on an earlier release writes
+// them into the trail alone, and a row must not end before its fact is kept.
 func (s *Store) DeleteAuditEventsOlderThan(cutoff time.Time) error {
+	if err := s.copyAuditFacts(time.Now().UTC()); err != nil {
+		return fmt.Errorf("copy facts from the audit trail: %w", err)
+	}
 	return s.deleteExpiredBatched(
 		`DELETE FROM audit_events WHERE created_at < ?`,
 		`DELETE FROM audit_events WHERE ctid IN (SELECT ctid FROM audit_events WHERE created_at < ? LIMIT 1000)`,

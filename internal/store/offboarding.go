@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"slices"
 	"time"
 )
@@ -117,25 +116,18 @@ type LogoutGivenUp struct {
 	At    time.Time `json:"at"`
 }
 
-// logoutsGivenUp reads them from the person's audit rows.
 func (o *OrgStore) logoutsGivenUp(userID string) ([]LogoutGivenUp, error) {
-	rows, err := o.s.db.Query(`SELECT details_json,created_at FROM audit_events WHERE org_id=? AND target_id=? AND action=? ORDER BY created_at DESC,id DESC LIMIT 50`, o.org, userID, logoutGivenUpAction)
+	rows, err := o.s.db.Query(`SELECT app,deliveries,given_up_at FROM logouts_given_up WHERE org_id=? AND user_id=? ORDER BY given_up_at DESC,id DESC LIMIT 50`, o.org, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []LogoutGivenUp{}
 	for rows.Next() {
-		var details string
-		var d logoutGivenUpDetails
 		var g LogoutGivenUp
-		if err := rows.Scan(&details, &g.At); err != nil {
+		if err := rows.Scan(&g.App, &g.Count, &g.At); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(details), &d); err != nil {
-			return nil, err
-		}
-		g.App, g.Count = d.App, d.Count
 		out = append(out, g)
 	}
 	return out, rows.Err()

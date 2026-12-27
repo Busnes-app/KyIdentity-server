@@ -16,13 +16,13 @@ import (
 var (
 	orgOwnedTables = []string{"users", "directory_groups", "group_memberships", "account_sync_events", "audit_events",
 		"scim_user_links", "sync_delivery_attempts", "scim_connectors", "logout_deliveries", "sync_resource_state", "alerts",
-		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "keyring_transfer_ledger", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domains", "org_domain_overrides", "org_office_networks", "earlier_deletions"}
+		"suite_groups", "org_apps", "erase_notices", "logouts_given_up", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "keyring_transfer_ledger", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domains", "org_domain_overrides", "org_office_networks", "earlier_deletions"}
 	derivedTables = map[string]string{
 		"sessions": "users", "login_failures": "users", "native_devices": "users", "device_pairing_tokens": "users",
 		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users",
 		"authorization_codes": "users", "issued_tokens": "users", "step_up_tokens": "users", "webauthn_credentials": "users",
 		"webauthn_challenges": "users", "step_up_challenges": "users", "app_user_assignments": "users",
-		"app_group_assignments": "directory_groups", "oidc_client_sessions": "sessions", "app_session_links": "users", "mail_users": "users", "held_notices": "users", "account_tokens": "users",
+		"app_group_assignments": "directory_groups", "oidc_client_sessions": "sessions", "app_session_links": "users", "mail_users": "users", "password_resets": "users", "held_notices": "users", "account_tokens": "users",
 		"scim_connector_tokens": "scim_connectors", "app_role_user_assignments": "users",
 		"app_role_group_assignments": "directory_groups", "admin_delegations": "users", "access_requests": "users",
 		"enrollment_deadlines": "users", "alert_queue": "audit_events", "alert_deliveries": "alerts",

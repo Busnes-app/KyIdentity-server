@@ -406,7 +406,8 @@ const logoutGiveUpBatch = 200
 // GiveUpOldLogouts removes the deliveries an app didn't take within logoutWaitLimit: nothing
 // from before the logout is left there to end. One audit row per person and app says that the
 // app was never told, in the person's organisation, or on the platform once that is deleted.
-// UserOffboarding reads it, so that the missing delivery isn't taken for a delivered one.
+// Somebody who was erased is not named again in the organisation's trail.
+// A live organisation keeps the same in logouts_given_up for UserOffboarding, so that the missing delivery isn't taken for a delivered one.
 func (p *PlatformStore) GiveUpOldLogouts(now time.Time) error {
 	for {
 		if n, err := p.giveUpOldLogouts(now); err != nil || n < logoutGiveUpBatch {
@@ -439,7 +440,8 @@ func (p *PlatformStore) giveUpOldLogouts(now time.Time) (int, error) {
 	var all []given
 	// The writer lock keeps the queue as it is between the two statements that choose by this.
 	const batch = `FROM logout_deliveries WHERE ` + old + ` GROUP BY org_id, user_id, client_id ORDER BY org_id, user_id, client_id LIMIT ?`
-	rows, err := tx.Query(`SELECT CASE WHEN o.id IS NULL OR o.status='deleted' THEN '' ELSE d.org_id END, d.user_id, d.client_id, COALESCE(c.client_name, d.client_id), d.count
+	rows, err := tx.Query(`SELECT CASE WHEN o.id IS NULL OR o.status='deleted' THEN '' ELSE d.org_id END, CASE WHEN o.status<>'deleted' AND EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=d.user_id) THEN '' ELSE d.user_id END,
+ d.client_id, COALESCE(c.client_name, d.client_id), d.count
  FROM (SELECT org_id, user_id, client_id, COUNT(*) AS count `+batch+`) d
  LEFT JOIN orgs o ON o.id=d.org_id LEFT JOIN oauth_clients c ON c.id=d.client_id ORDER BY d.org_id, d.user_id, d.client_id`, limit, now, logoutGiveUpBatch)
 	if err != nil {
@@ -461,8 +463,15 @@ func (p *PlatformStore) giveUpOldLogouts(now time.Time) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if err := recordAuditInOrgTx(tx, g.org, &AuditEvent{ID: uuid.NewString(), Action: logoutGivenUpAction, ActorUsername: "system",
-			TargetID: g.user, TargetType: "user", Outcome: "failure", DetailsJSON: string(details)}); err != nil {
+		audit := &AuditEvent{ID: uuid.NewString(), Action: logoutGivenUpAction, ActorUsername: "system",
+			TargetID: g.user, TargetType: "user", Outcome: "failure", DetailsJSON: string(details)}
+		if err := recordAuditInOrgTx(tx, g.org, audit); err != nil {
+			return 0, err
+		}
+		if g.org == "" || g.user == "" {
+			continue // no completion view is left to read it
+		}
+		if err := recordLogoutGivenUpTx(tx, g.org, audit, g.app, g.count); err != nil {
 			return 0, err
 		}
 	}
