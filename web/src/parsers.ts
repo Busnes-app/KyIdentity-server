@@ -181,7 +181,7 @@ export function parseDeletedUsers(value: unknown): { users: DeletedUser[]; appsE
 export function parseMe(value: unknown): User {
   const o = obj(value, 'an auth response');
   const user = isRecord(o.user) ? o.user : o;
-  return { ...parseUser(user), keyringEligible: user.keyringEligible === undefined ? undefined : user.keyringEligible === true, alertsUnmailed: user.alertsUnmailed === true, version: optStr(o, 'version') };
+  return { ...parseUser(user), keyringEligible: user.keyringEligible === undefined ? undefined : user.keyringEligible === true, customDomains: user.customDomains === true, alertsUnmailed: user.alertsUnmailed === true, version: optStr(o, 'version') };
 }
 
 export function parseDevice(value: unknown): NativeDevice {

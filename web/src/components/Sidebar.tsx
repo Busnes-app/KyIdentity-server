@@ -2,7 +2,7 @@ import React, { Fragment, useEffect, useState } from 'react';
 import { User } from '../types';
 import { LicenseFooter } from './LicenseFooter';
 import { useBranding } from '../branding';
-import { Shield, LayoutGrid, Settings, Users, UsersRound, RefreshCw, Key, FileText, Archive, LogOut, Mail, Database, Inbox, Bell, ChevronRight, AppWindow, Palette, Globe } from 'lucide-react';
+import { Shield, LayoutGrid, Settings, Users, UsersRound, RefreshCw, Key, FileText, Archive, LogOut, Mail, Database, Inbox, Bell, ChevronRight, AppWindow, Palette, Globe, AtSign } from 'lucide-react';
 import { names, profile } from '../brand';
 
 interface SidebarProps {
@@ -43,6 +43,7 @@ export const ADMIN: Section[] = [
     ['admin-mail', 'Mail delivery', Mail],
     ['admin-branding', 'Branding', Palette],
     ['admin-suite', 'Suite settings', Globe],
+    ['admin-domains', 'Email domains', AtSign],
   ]],
 ];
 
@@ -68,8 +69,12 @@ const SignOut: React.FC<{ onLogout: () => void }> = ({ onLogout }) => (
 /** Navigation is a convenience; the server enforces every route. */
 function adminSections({ access: a, keyringEligible }: User): Section[] {
   if (!a) return [];
-  // Only a hosted server sends keyringEligible; its operator runs the backups there.
-  if (a.admin || a.auditor) return keyringEligible === undefined ? ADMIN : ADMIN.map(([title, items]): Section => [title, items.filter(([tab]) => tab !== 'admin-backup')]);
+  // Only a hosted server sends keyringEligible; its operator runs the backups there, and only
+  // its staff administrators look after customers' email domains.
+  if (a.admin || a.auditor) {
+    const elsewhere = keyringEligible === undefined ? ['admin-domains'] : a.admin ? ['admin-backup'] : ['admin-backup', 'admin-domains'];
+    return ADMIN.map(([title, items]): Section => [title, items.filter(([tab]) => !elsewhere.includes(tab))]);
+  }
   const allowed = (tab: string) => (tab === 'admin-users' && a.helpdesk) || ((tab === 'admin-app-registry' || tab === 'admin-requests') && a.appOwner.length > 0);
   return ADMIN.map(([title, items]): Section => [title, items.filter(([tab]) => allowed(tab))]).filter(([, items]) => items.length > 0);
 }

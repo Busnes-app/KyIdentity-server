@@ -122,7 +122,7 @@ func TestReapplyingToAHeldOrganisation(t *testing.T) {
 	if u, err := ps.db.Org(holder.Org()).GetUserByID(member.ID); err != nil || u.Status != "disabled" || u.EraseAfter == nil {
 		t.Errorf("the member: %+v %v", u, err)
 	}
-	if w := staffCall(t, ps.srv, "POST", "/api/admin/custom-domains/"+domain.ID+"/end", session, "", `{"case_reference":"case-9"}`); w.Code != 204 {
+	if w := staffCall(t, ps.srv, "POST", "/api/admin/custom-domains/"+domain.ID+"/end", session, "", `{"state":"`+domain.State+`","case_reference":"case-9"}`); w.Code != 204 {
 		t.Errorf("end the domain: %d %s", w.Code, w.Body)
 	}
 	left, err := ps.db.Platform().StaffListDomains(context.Background(), staffOrg, "acme.com", &store.AuditEvent{ActorID: admin.ID})

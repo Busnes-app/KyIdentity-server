@@ -60,6 +60,17 @@ func replayOrgExportFeedTx(tx *sql.Tx) error {
 	return err
 }
 
+// migrateOrgHolderFeed (schema 77) gives every org whose account holder KyPost is now told
+// about (account_holder) one new revision, so that KyPost reads the ones it already has again.
+func migrateOrgHolderFeed(tx *sql.Tx) error {
+	_, err := tx.Exec(`WITH replay AS (
+ SELECT o.id, (SELECT COALESCE(MAX(revision),0) FROM orgs) + ROW_NUMBER() OVER (ORDER BY o.revision,o.id) AS revision
+ FROM orgs o WHERE o.kind='` + customerKind + `' AND o.status<>'deleted' AND o.account_holder_user_id IS NOT NULL AND (o.all_apps OR EXISTS (
+  SELECT 1 FROM org_apps oa JOIN app_registry a ON a.id=oa.app_id WHERE oa.org_id=o.id AND a.client_id='kypost')))
+ UPDATE orgs SET revision=replay.revision FROM replay WHERE orgs.id=replay.id`)
+	return err
+}
+
 // exportEndDueSQL: the org's deletion date has passed and the apps haven't been told. A held
 // org's export is closed already, and its date moves when the hold ends.
 const exportEndDueSQL = `status='deletion_scheduled' AND restore_hold='' AND delete_after<=unixepoch() AND export_ended_for IS DISTINCT FROM delete_after`
@@ -123,6 +134,9 @@ type SuiteOrg struct {
 	MemberRecipientsPerDay   int `json:"memberRecipientsPerDay,omitempty"`
 	ExternalSendPerHour      int `json:"externalSendPerHour,omitempty"`
 	ExternalRecipientsPerDay int `json:"externalRecipientsPerDay,omitempty"`
+	// AccountHolder is the sub of a customer org's account holder. Only KyPost receives it:
+	// postmaster@ and abuse@ on the org's own domains reach this person.
+	AccountHolder string `json:"account_holder,omitempty"`
 }
 
 // SuiteStorage is the org's pool and when its usage passed it (unix seconds, null while
@@ -155,7 +169,8 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 	}
 	rows, err := p.s.rdb.Query(`SELECT o.id,o.status,o.revision,o.home_region,
  (o.status<>'deleted' AND (o.status<>'deletion_scheduled' OR `+orgExportSQL("o")+`) AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),`+orgExportSQL("o")+`,
- o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at,o.delete_after
+ o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at,o.delete_after,
+ CASE WHEN o.kind='`+customerKind+`' AND o.status<>'deleted' THEN COALESCE(o.account_holder_user_id,'') ELSE '' END
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR oa.app_id IS NOT NULL)
  AND (o.revision,o.id)>(?,?) AND (?<>'' OR o.revision>?)
@@ -167,10 +182,10 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 	out := []SuiteOrg{}
 	for rows.Next() {
 		var o SuiteOrg
-		var quotas, kind, plan string
+		var quotas, kind, plan, holder string
 		var storage, perSeat, seats int64
 		var over, paid, del sql.NullInt64
-		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &o.Export, &kind, &storage, &perSeat, &seats, &over, &plan, &paid, &del); err != nil {
+		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &o.Export, &kind, &storage, &perSeat, &seats, &over, &plan, &paid, &del, &holder); err != nil {
 			return nil, err
 		}
 		o.Quotas = json.RawMessage(quotas)
@@ -181,6 +196,7 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 			o.ExternalSend, o.ExternalSendSince = externalSendState(paid, now)
 		}
 		if clientID == "kypost" {
+			o.AccountHolder = holder
 			o.MemberSendPerHour, o.MemberRecipientsPerDay = 20, 100
 			o.ExternalSendPerHour, o.ExternalRecipientsPerDay = 10, 50
 			if plan == "business" {

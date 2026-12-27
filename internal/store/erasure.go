@@ -51,7 +51,7 @@ func otherMemberRow(u, now string) string {
 	return `(` + u + `.pending OR ` + u + `.status='active') AND (` + u + `.ends_at IS NULL OR ` + u + `.ends_at>` + now + `)`
 }
 
-// otherLiveSQL is otherMemberSQL as the triggers before schema version 78 have it: a member
+// otherLiveSQL is otherMemberSQL as the triggers before schema version 79 have it: a member
 // with any end date doesn't count.
 func otherLiveSQL(org, holder string) string {
 	return `EXISTS(SELECT 1 FROM users u WHERE u.org_id=` + org + ` AND u.id<>` + holder + ` AND ` + liveHolder("u") + `)`

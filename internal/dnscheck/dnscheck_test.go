@@ -248,3 +248,58 @@ func TestTXTOwnerNameAndQuestionMatching(t *testing.T) {
 		}
 	}
 }
+
+func mx(name dnsmessage.Name, pref uint16, host string) dnsmessage.Resource {
+	return dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: name, Type: dnsmessage.TypeMX, Class: dnsmessage.ClassINET, TTL: 60},
+		Body: &dnsmessage.MXResource{Pref: pref, MX: dnsmessage.MustNewName(host)}}
+}
+
+func TestMXAndCNAME(t *testing.T) {
+	addr := startFake(t, func(q dnsmessage.Question, _ bool) dnsmessage.Message {
+		m := dnsmessage.Message{}
+		other := dnsmessage.MustNewName("elsewhere.example.")
+		switch q.Name.String() + q.Type.String() {
+		case "mail.example.TypeMX":
+			m.Answers = []dnsmessage.Resource{mx(q.Name, 10, "mx.one.example."), mx(q.Name, 20, "mx.two.example."), mx(other, 1, "mx.bad.example.")}
+		case "k1.example.TypeCNAME":
+			m.Answers = []dnsmessage.Resource{cname(q.Name, dnsmessage.MustNewName("Target.example."))}
+		case "two.example.TypeCNAME":
+			m.Answers = []dnsmessage.Resource{cname(q.Name, dnsmessage.MustNewName("a.example.")), cname(q.Name, dnsmessage.MustNewName("b.example."))}
+		case "foreign.example.TypeCNAME":
+			m.Answers = []dnsmessage.Resource{cname(other, dnsmessage.MustNewName("a.example."))}
+		case "none.example.TypeMX", "none.example.TypeCNAME":
+			m.RCode = dnsmessage.RCodeNameError
+		case "bogus.example.TypeMX", "bogus.example.TypeCNAME":
+			m.RCode = dnsmessage.RCodeServerFailure
+			m.Additionals = []dnsmessage.Resource{ede(6)}
+		default:
+			m.RCode = dnsmessage.RCodeServerFailure
+		}
+		return m
+	})
+	r := Resolver{Addr: addr, Timeout: 2 * time.Second}
+	ctx := context.Background()
+	got, res := r.MX(ctx, "mail.example")
+	if res != Found || len(got) != 2 || got[0] != (MX{"mx.one.example.", 10}) || got[1] != (MX{"mx.two.example.", 20}) {
+		t.Errorf("MX = %v %v", got, res)
+	}
+	if target, res := r.CNAME(ctx, "k1.example"); res != Found || target != "Target.example." {
+		t.Errorf("CNAME = %q %v", target, res)
+	}
+	for name, want := range map[string]Result{"two.example": Temporary, "none.example": Absent, "bogus.example": Bogus, "down.example": Temporary} {
+		if target, res := r.CNAME(ctx, name); res != want || target != "" {
+			t.Errorf("CNAME %s = %q %v, want %v", name, target, res, want)
+		}
+	}
+	if target, res := r.CNAME(ctx, "foreign.example"); res == Found {
+		t.Errorf("a CNAME of another name was accepted: %q", target)
+	}
+	for name, want := range map[string]Result{"none.example": Absent, "bogus.example": Bogus, "down.example": Temporary} {
+		if got, res := r.MX(ctx, name); res != want || len(got) != 0 {
+			t.Errorf("MX %s = %v %v, want %v", name, got, res, want)
+		}
+	}
+	if _, res := (Resolver{}).MX(ctx, "mail.example"); res != Temporary {
+		t.Errorf("no resolver: %v", res)
+	}
+}
