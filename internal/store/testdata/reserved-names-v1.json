@@ -33,7 +33,11 @@
     {"field":"display_name","value":"ΚRΟΤRΙ"},
     {"field":"display_name","value":"МЕТА"},
     {"field":"display_name","value":"НЕLР"},
-    {"field":"display_name","value":"Ηelp"}
+    {"field":"display_name","value":"Ηelp"},
+    {"field":"display_name","value":"Paypa\u200bI"},
+    {"field":"display_name","value":"Paypa I"},
+    {"field":"display_name","value":"(PaypaI)"},
+    {"field":"display_name","value":"PaypaI Ελλάδα"}
   ],
   "must_allow": [
     {"field":"display_name","value":"Metcalfe"},
@@ -60,7 +64,12 @@
     {"field":"display_name","value":"МЕТАЛЛ"},
     {"field":"display_name","value":"ΜΑΡΙΑ"},
     {"field":"display_name","value":"Μαρία Ιωάννου"},
-    {"field":"display_name","value":"ИВАН"}
+    {"field":"display_name","value":"ИВАН"},
+    {"field":"display_name","value":"APPIE Ltd"},
+    {"field":"display_name","value":"Help Ελλάδα"},
+    {"field":"display_name","value":"Ελλάδα Help"},
+    {"field":"display_name","value":"Help!"},
+    {"field":"display_name","value":"Ελλάδα"}
   ],
   "legitimate_baseline": [
     {"value":"Metaxas","staff_exception":true},

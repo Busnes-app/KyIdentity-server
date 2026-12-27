@@ -118,17 +118,38 @@ func lookAlike(value string) string {
 // nameKeys is reservedKeys for a name to check, which is also read by what its letters look
 // like as they are written: a capital and its small letter can look like different ones. What
 // looks like an "l" and is none counts as an "i" too. A Latin capital I is an "l" only in a
-// name with small letters: "APPIE" is no "APPLE". This reading leaves out a word with a letter
-// of another script that looks like none of A to Z: people read that word in its own script.
+// word with small letters, or alone in a name with some: "APPIE Ltd" is no "APPLE". A word with
+// a letter of another script that looks like none of A to Z is read in its own script: it only
+// counts as something that is there, so that "Help" and such a word are not "help" alone.
 func nameKeys(value string) ([]string, error) {
 	keys, err := reservedKeys(value)
 	if err != nil {
 		return nil, err
 	}
-	shown := norm.NFD.String(norm.NFKC.String(value))
-	small := strings.ContainsFunc(shown, unicode.IsLower)
+	const otherWord = "\x00" // in no reserved word
+	shown := strings.Map(func(r rune) rune {
+		if ignorables[r] {
+			return -1
+		}
+		return r
+	}, norm.NFD.String(norm.NFKC.String(value)))
 	var asL, asI strings.Builder
-	for _, word := range strings.FieldsFunc(shown, func(r rune) bool { return ignorables[r] || unicode.IsSpace(r) || unicode.IsPunct(r) }) {
+	anySmall := strings.ContainsFunc(shown, unicode.IsLower)
+	for shown != "" {
+		end := strings.IndexFunc(shown, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) })
+		if end == 0 { // nameLetters decides which of these count
+			_, end = utf8.DecodeRuneInString(shown)
+			asL.WriteString(shown[:end])
+			asI.WriteString(shown[:end])
+			shown = shown[end:]
+			continue
+		}
+		if end < 0 {
+			end = len(shown)
+		}
+		word := shown[:end]
+		shown = shown[end:]
+		small := strings.ContainsFunc(word, unicode.IsLower) || word == "I" && anySmall
 		var l, i strings.Builder
 		ownScript := false
 		for _, r := range word {
@@ -144,10 +165,14 @@ func nameKeys(value string) ([]string, error) {
 			}
 			i.WriteString(same)
 		}
-		if !ownScript {
-			asL.WriteString(l.String())
-			asI.WriteString(i.String())
+		if ownScript {
+			l.Reset()
+			i.Reset()
+			l.WriteString(otherWord)
+			i.WriteString(otherWord)
 		}
+		asL.WriteString(l.String())
+		asI.WriteString(i.String())
 	}
 	return append(keys, lookAlike(nameLetters(asL.String())), lookAlike(nameLetters(asI.String()))), nil
 }
