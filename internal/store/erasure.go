@@ -690,7 +690,6 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 		}
 		unreachable := hosted && d.n.RecoveryID == ""
 		if !unreachable && send(d.n) == nil {
-			err := error(nil)
 			if again := d.n.DeleteAfter.Add(-exportReminder); !d.n.Reminder && again.After(now.Add(24*time.Hour)) {
 				_, err = p.s.db.Exec(`UPDATE erase_notices SET reminder=TRUE,attempts=0,next_attempt_at=? WHERE org_id=? AND user_id=?`, again, d.org, d.user)
 			} else {
