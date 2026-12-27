@@ -176,7 +176,7 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 }
 
 func (p namePolicy) matchRules(value string, ruleSets [][]reservedRule, isAddress bool) (ids []string, operatorOnly bool, err error) {
-	keys, err := reservedKeys(value)
+	keys, err := nameKeys(value)
 	if err != nil {
 		return nil, false, err
 	}

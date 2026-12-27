@@ -283,7 +283,7 @@ func domainLookalike(tx *sql.Tx, org, domain string) ([]string, error) {
 	labels := strings.Split(unicodeName, ".")
 	var ids []string
 	for _, part := range append([]string{unicodeName}, labels...) {
-		keys, err := reservedKeys(part)
+		keys, err := nameKeys(part)
 		if err != nil {
 			return nil, err
 		}
