@@ -35,9 +35,10 @@ describe('org picker', () => {
 
   it('lists what a restore still holds, and nothing when nothing is held', async () => {
     const org = (id: string, status: string, status_reason: string) => ({ id, name: `Org ${id}`, status, status_reason });
-    const holds = parseRestoreHolds({ restore_generation: 'r1', held: 7, orgs: [
+    const answer = { restore_generation: 'r1', held: 7, unknown: 0, unknown_orgs: [], orgs: [
       org('a', 'suspended', 'restore_reconciliation'), org('b', 'suspended', 'payment'), org('c', 'deletion_scheduled', 'payment'), org('d', 'suspended', 'abuse'),
-    ] });
+    ] };
+    const holds = parseRestoreHolds(answer);
     const html = renderToStaticMarkup(createElement(RestoreHoldsNotice, { holds, error: null }));
     expect(html).toContain('7 organisations are held after a restore');
     expect(html).toContain('First 4 of 7');
@@ -46,11 +47,20 @@ describe('org picker', () => {
     expect(html).toMatch(/Org c <code>c<\/code>: scheduled for deletion in the backup/);
     expect(html).not.toContain('<button');
 
-    expect(renderToStaticMarkup(createElement(RestoreHoldsNotice, { holds: { held: 0, orgs: [] }, error: null }))).toBe('');
+    expect(renderToStaticMarkup(createElement(RestoreHoldsNotice, { holds: { held: 0, orgs: [], unknown: 0, unknownOrgs: [] }, error: null }))).toBe('');
     expect(await loadRestoreHolds(() => Promise.reject(new ApiError(404, { error: 'not_found' })))).toEqual({ holds: null, error: null });
     const failed = await loadRestoreHolds(() => Promise.reject(new Error('offline')));
     expect(renderToStaticMarkup(createElement(RestoreHoldsNotice, failed))).toContain('offline');
-    for (const bad of [null, {}, { held: 1, orgs: [{ id: 'a' }] }]) expect(() => parseRestoreHolds(bad)).toThrow();
+    expect(html).not.toContain('Apps report');
+
+    // Also when nothing is held any more.
+    const lost = { id: 'x', app: 'KyDrive', used_bytes: 5, first_seen: 1, last_seen: 2 };
+    const missing = (unknown: number) => renderToStaticMarkup(createElement(RestoreHoldsNotice, { holds: parseRestoreHolds({ ...answer, held: 0, orgs: [], unknown, unknown_orgs: [lost] }), error: null }));
+    expect(missing(1)).toContain('Apps report 1 organisation this server');
+    expect(missing(1)).toContain('<code>x</code> · KyDrive: 5 bytes');
+    expect(missing(1)).not.toContain('held after a restore');
+    expect(missing(9)).toContain('Only the first 1 reports are shown.');
+    for (const bad of [null, {}, { ...answer, orgs: [{ id: 'a' }] }, { ...answer, unknown_orgs: [{ ...lost, used_bytes: '5' }] }]) expect(() => parseRestoreHolds(bad)).toThrow();
   });
 
   it('refuses a malformed list', () => {

@@ -3812,15 +3812,20 @@ func recordAuditInOrgTx(tx *sql.Tx, org string, e *AuditEvent) error {
 }
 
 // DeleteAuditEventsOlderThan trims the audit trail. It is the fastest growing table here
-// and nothing else bounds it. Facts are copied first: a replica on an earlier release writes
-// them into the trail alone, and a row must not end before its fact is kept.
+// and nothing else bounds it. It refuses until migratePasswordChangeRequired, which reads
+// this table once, has left its mark. Facts are copied first: a replica on an earlier release
+// writes them into the trail alone, and a row must not end before its fact is kept. An event
+// the alert rules have not read yet stays until EvaluateAlerts takes it off alert_queue.
 func (s *Store) DeleteAuditEventsOlderThan(cutoff time.Time) error {
+	if _, err := s.GetSetting(PasswordChangeMigrationSetting); err != nil {
+		return fmt.Errorf("audit events stay until first passwords were checked (%s): %w", PasswordChangeMigrationSetting, err)
+	}
 	if err := s.copyAuditFacts(time.Now().UTC()); err != nil {
 		return fmt.Errorf("copy facts from the audit trail: %w", err)
 	}
 	return s.deleteExpiredBatched(
-		`DELETE FROM audit_events WHERE created_at < ?`,
-		`DELETE FROM audit_events WHERE ctid IN (SELECT ctid FROM audit_events WHERE created_at < ? LIMIT 1000)`,
+		`DELETE FROM audit_events WHERE created_at < ? AND id NOT IN (SELECT event_id FROM alert_queue)`,
+		`DELETE FROM audit_events WHERE ctid IN (SELECT ctid FROM audit_events a WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM alert_queue q WHERE q.event_id=a.id) LIMIT 1000)`,
 		cutoff)
 }
 

@@ -53,6 +53,7 @@ type Server struct {
 	admission    *dbAdmission
 	powAdmission *dbAdmission
 	purge        purgeQueue
+	notes        chan struct{} // SuiteHandler.Storage's places for its notes
 	mux          *http.ServeMux
 	// answerMinimum is the least time a route that takes a name needs for its answer
 	// (holdAnswers); answers counts them, lateAnswers those that took longer.
@@ -125,6 +126,7 @@ func NewServer(
 	}
 	srv.answerMinimum = answerMinimum
 	srv.purge = newPurgeQueue(srv.admission)
+	srv.notes = make(chan struct{}, 2)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
 	email, err := mail.DeploymentEmail(cfg.Email, cfg.IssuerURL)
@@ -428,7 +430,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /oauth/revoke", oauthH.clientRateLimit("oauth_revoke", 30, 1.0)(http.HandlerFunc(oauthH.Revoke)))
 
 	// Suite directory: server-to-server, HTTP Basic client credentials (docs/SUITE-DIRECTORY.md).
-	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi", purgeKeys: s.cfg.PurgeKeys, purge: s.purge}
+	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi", purgeKeys: s.cfg.PurgeKeys, purge: s.purge, notes: s.notes, background: &s.onboarding.background}
 	mux.Handle("GET /api/suite/apps", suiteH.Authenticate(suiteH.Apps))
 	mux.Handle("GET /api/suite/peer", suiteH.Authenticate(suiteH.Peer))
 	mux.Handle("GET /api/suite/people", suiteH.Authenticate(suiteH.People))

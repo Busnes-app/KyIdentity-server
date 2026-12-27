@@ -13,6 +13,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
 	"github.com/Busnes-app/kyidentity-server/internal/backup"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -229,7 +230,7 @@ func TestHousekeepingPurgesOnEveryReplicaAtOnce(t *testing.T) {
 	if _, err := raw.Exec(`INSERT INTO logouts_given_up(id,org_id,user_id,app,deliveries,given_up_at) VALUES('old',?,'u','a',1,?),('new',?,'u','a',1,?)`, store.DefaultOrgID, old, store.DefaultOrgID, now); err != nil {
 		t.Fatal(err)
 	}
-	for i, err := range allAtOnce(stores, func(_ int, s *store.Store) error { return purgeExpired(s, now) }) {
+	for i, err := range allAtOnce(stores, func(_ int, s *store.Store) error { return purgeExpired(s, now, config.DefaultAuditRetention) }) {
 		if err != nil {
 			t.Fatalf("replica %d: %v", i, err)
 		}

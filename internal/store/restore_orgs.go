@@ -75,6 +75,10 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 	if _, err := nextOfficeRevisionTx(tx); err != nil {
 		return 0, err
 	}
+	// What apps reported before the backup says nothing about what is missing now.
+	if _, err := tx.Exec(`DELETE FROM unknown_orgs`); err != nil {
+		return 0, err
+	}
 	ids, err := scanStrings(tx.Query(`SELECT id FROM orgs WHERE kind='customer' ORDER BY id`))
 	if err != nil {
 		return 0, err
