@@ -37,7 +37,11 @@
     {"field":"display_name","value":"Paypa\u200bI"},
     {"field":"display_name","value":"Paypa I"},
     {"field":"display_name","value":"(PaypaI)"},
-    {"field":"display_name","value":"PaypaI Ελλάδα"}
+    {"field":"display_name","value":"PaypaI Ελλάδα"},
+    {"field":"display_name","value":"P4ypaI"},
+    {"field":"display_name","value":"МЕ7А"},
+    {"field":"display_name","value":"ΜΙCR05OFT"},
+    {"field":"display_name","value":"8iIIing"}
   ],
   "must_allow": [
     {"field":"display_name","value":"Metcalfe"},
@@ -69,6 +73,7 @@
     {"field":"display_name","value":"Help Ελλάδα"},
     {"field":"display_name","value":"Ελλάδα Help"},
     {"field":"display_name","value":"Help!"},
+    {"field":"display_name","value":"Studio 54 Ivy"},
     {"field":"display_name","value":"Ελλάδα"}
   ],
   "legitimate_baseline": [

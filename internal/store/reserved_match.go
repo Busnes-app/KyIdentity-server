@@ -155,7 +155,7 @@ func nameKeys(value string) ([]string, error) {
 		for _, r := range word {
 			same, ok := confusables[r]
 			if !ok || r == 'I' && !small {
-				same = string(r)
+				same = leetL.Replace(string(r)) // a digit too, beside such a capital
 			}
 			ownScript = ownScript || unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) &&
 				strings.ContainsFunc(same, func(r rune) bool { return r > unicode.MaxASCII && unicode.IsLetter(r) })
