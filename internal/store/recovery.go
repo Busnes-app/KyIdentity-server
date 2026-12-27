@@ -590,6 +590,9 @@ func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record
 		if err := revokeUserAccessTx(tx, user, logoutPasswordReset, now); err != nil {
 			return err
 		}
+		if err := recordPasswordResetTx(tx, user, now); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM login_failures WHERE user_id=?`, user); err != nil {
 			return err
 		}

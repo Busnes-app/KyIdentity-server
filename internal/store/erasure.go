@@ -315,7 +315,11 @@ func (s *Store) eraseUsersTx(tx *sql.Tx, org string, users []*User, naming map[s
 			return err
 		}
 	}
-	theirs, list := inListSQL(`key`, names)
+	theirs, list := inListSQL(`user_id`, ids)
+	if _, err := tx.Exec(`DELETE FROM logouts_given_up WHERE org_id=? AND `+theirs, org, list); err != nil {
+		return err
+	}
+	theirs, list = inListSQL(`key`, names)
 	if _, err := tx.Exec(`DELETE FROM alerts WHERE org_id=? AND `+theirs, org, list); err != nil {
 		return err
 	}
@@ -453,7 +457,7 @@ func (s *Store) tombstoneTx(tx *sql.Tx, org string, subjects []string, now time.
 // opaque IDs and bare payloads only. TestDeleteOrgEmptiesEveryOrgTable holds both lists to
 // the classification.
 var (
-	orgRowTables = []string{"erase_notices", "earlier_deletions", "termination_grants", "group_memberships", "suite_groups", "directory_groups", "scim_connectors",
+	orgRowTables = []string{"erase_notices", "earlier_deletions", "logouts_given_up", "termination_grants", "group_memberships", "suite_groups", "directory_groups", "scim_connectors",
 		"alerts", "audit_events", "org_apps", "org_storage", "keyring_transfers", "keyring_transfer_ledger", "keyring_app_keys", "keyring_wrappers", "keyrings", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domain_overrides", "org_domains", "org_office_networks", "users"}
 	orgKeptTables = []string{"sync_delivery_attempts", "account_sync_events", "sync_resource_state", "scim_user_links", "logout_deliveries"}
 )

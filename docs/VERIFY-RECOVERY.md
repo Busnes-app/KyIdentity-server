@@ -154,7 +154,7 @@ code-delivery service, not a free-text notification transport. An SMS notice que
 this policy (for example by the development sink) is retired, not sent, once Verify is on.
 
 The reset commits its audit and email notice queue atomically. Settings → Account displays
-the account's last committed guided reset notice, bounded by the configured audit retention.
+the account's last committed guided reset notice for 180 days (`password_resets`), however long the audit trail is kept.
 A failed email notice remains queued within its seven-day delivery lifetime and a prolonged
 backlog alerts operators. After that deadline it is held, not sent. The held notice keeps the
 `recovery_outage` alert open for seven more days for operator reconciliation, then the

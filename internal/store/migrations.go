@@ -96,6 +96,7 @@ var migrations = []migration{
 	{version: 71, name: "user_deletion", up: migrateUserDeletion, pgUp: migrateUserDeletionPostgres},
 	{version: 72, name: "domain_dkim_records", up: migrateDomainDKIMRecords, pgUp: migrateDomainDKIMRecordsPostgres},
 	{version: 73, name: "restore_holds", up: migrateRestoreHolds, pgUp: migrateRestoreHoldsPostgres},
+	{version: auditFactsVersion, name: "audit_facts", up: migrateAuditFacts, pgUp: migrateAuditFactsPostgres},
 	{version: 76, name: "unknown_orgs", up: migrateUnknownOrgs},
 	{version: 77, name: "export_reminder", up: migrateExportReminder, pgUp: migrateExportReminderPostgres},
 }
@@ -838,7 +839,7 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration %d %s: %w", m.version, m.name, err)
 		}
 	}
-	return s.reconcileOnStart(known >= 41)
+	return s.reconcileOnStart(known)
 }
 
 func pgSchemaV1Tx(tx *sql.Tx) error {
@@ -920,10 +921,17 @@ func (s *Store) applyMigrationOnce(m migration) error {
 // reconcileOnStart is the data repair every start runs, whatever the schema version. It
 // is not a migration: it corrects rows that can go wrong while the server runs, so it
 // must keep running after version 1 is recorded.
-func (s *Store) reconcileOnStart(withRefused bool) error {
+func (s *Store) reconcileOnStart(known int) error {
 	// Events whose connector is gone are dropped; exhausted or refused legacy pending rows fail.
-	if err := s.reconcileSyncEvents(withRefused); err != nil {
+	if err := s.reconcileSyncEvents(known >= 41); err != nil {
 		return err
+	}
+	// Facts an earlier release wrote only to the audit trail. known is the newest version of
+	// this binary, not of the database before the start: only a test with a shorter list is below.
+	if known >= auditFactsVersion {
+		if err := s.copyAuditFacts(time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
