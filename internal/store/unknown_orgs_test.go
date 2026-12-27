@@ -97,20 +97,30 @@ func TestUnknownOrgsAreBounded(t *testing.T) {
 	f := newHoldsFixture(t)
 	poolFixtureApps(t, f.s, OrgLimits{MaxSeats: 5, StorageBytes: MinPoolBytes}, "kydrive")
 	now := time.Now().UTC()
-	errs := make(chan error)
-	for range 6 {
+	note := func(n int) error {
 		var in []StorageReport
 		var out []StorageResult
-		for range 250 {
+		for range n {
 			id := uuid.NewString()
 			in, out = append(in, StorageReport{OrgID: id}), append(out, StorageResult{OrgID: id, Result: "unknown_org"})
 		}
-		go func() { errs <- f.s.Platform().NoteUnknownOrgs(context.Background(), "kydrive", in, out, now) }()
+		return f.s.Platform().NoteUnknownOrgs(context.Background(), "kydrive", in, out, now)
+	}
+	if err := note(maxUnknownOrgs - 5); err != nil {
+		t.Fatal(err)
+	}
+	// Small ones: on SQLite each waits for the others' whole transaction.
+	errs := make(chan error)
+	for range 6 {
+		go func() { errs <- note(4) }()
 	}
 	for range 6 {
 		if err := <-errs; err != nil {
 			t.Error(err)
 		}
+	}
+	if n := countRows(t, f.s, `SELECT COUNT(*) FROM unknown_orgs`); n != maxUnknownOrgs {
+		t.Error("rows of one app:", n)
 	}
 	// One organisation in several reports at once: the first note stands for the hour.
 	mustExec(t, f.s, `DELETE FROM unknown_orgs WHERE org_id=(SELECT MIN(org_id) FROM unknown_orgs)`)
