@@ -15,7 +15,8 @@ import (
 const (
 	// UnknownOrgLife is how long an organisation no app reports any more stays on the list.
 	UnknownOrgLife = 90 * 24 * time.Hour
-	// maxUnknownOrgs bounds the rows one app can cause.
+	// maxUnknownOrgs bounds the rows one app can cause. The writer lock keeps the count exact:
+	// NoteUnknownOrgs must not run under an org's or a person's lock.
 	maxUnknownOrgs = 1000
 	// unknownOrgPause is the time between two writes about one organisation of one app.
 	unknownOrgPause = time.Hour
@@ -68,8 +69,8 @@ func (p *PlatformStore) NoteUnknownOrgs(ctx context.Context, clientID string, re
 		if _, err := tx.ExecContext(ctx, `INSERT INTO unknown_orgs(client_id,org_id,used_bytes,first_seen,last_seen)
  SELECT CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS BIGINT),CAST(? AS BIGINT),CAST(? AS BIGINT)
  WHERE (SELECT COUNT(*) FROM unknown_orgs WHERE client_id=? AND org_id<>?)<?
- ON CONFLICT(client_id,org_id) DO UPDATE SET used_bytes=excluded.used_bytes,last_seen=excluded.last_seen`,
-			clientID, r.OrgID, r.UsedBytes, now.Unix(), now.Unix(), clientID, r.OrgID, maxUnknownOrgs); err != nil {
+ ON CONFLICT(client_id,org_id) DO UPDATE SET used_bytes=excluded.used_bytes,last_seen=excluded.last_seen WHERE unknown_orgs.last_seen<=?`,
+			clientID, r.OrgID, r.UsedBytes, now.Unix(), now.Unix(), clientID, r.OrgID, maxUnknownOrgs, now.Add(-unknownOrgPause).Unix()); err != nil {
 			return err
 		}
 	}

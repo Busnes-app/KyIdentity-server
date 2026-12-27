@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 
@@ -62,6 +63,10 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 	case errors.Is(err, store.ErrDomainUnavailable):
 		writeAPIError(w, http.StatusConflict, "domain_unavailable", domainUnavailableText)
+	case errors.Is(err, store.ErrRotationUnavailable):
+		writeAPIError(w, http.StatusConflict, "rotation_unavailable", "A new signing key can be requested once this domain is verified and its DKIM records are ready.")
+	case errors.Is(err, store.ErrRotationOpen):
+		writeAPIError(w, http.StatusConflict, "rotation_open", "A new signing key has already been requested.")
 	case errors.Is(err, store.ErrDomainLimit):
 		writeAPIError(w, http.StatusConflict, "domain_limit", "Your plan has no room for another domain right now.")
 	case errors.Is(err, store.ErrNamePolicy):
@@ -133,6 +138,23 @@ func (h *CustomDomainHandler) Verify(w http.ResponseWriter, r *http.Request) {
 func (h *CustomDomainHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	u := GetUserFromContext(r.Context())
 	if err := h.store.RemoveOrgDomain(r.Context(), u.Org().String(), u.ID, r.PathValue("id"), h.actor(r)); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// RotateKey is POST /api/user/org-domains/{id}/rotate-key, behind step-up: it stores a
+// request KyPost picks up, and changes no key.
+func (h *CustomDomainHandler) RotateKey(w http.ResponseWriter, r *http.Request) {
+	u := GetUserFromContext(r.Context())
+	org := u.Org().String()
+	// Per person: another member's refused requests must not use up the holder's.
+	if !h.middleware.allowRateLimit("org_domain_rotate:"+u.ID, 5, 1.0/3600) {
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "")
+		return
+	}
+	if err := h.store.RequestDomainRotation(r.Context(), org, u.ID, r.PathValue("id"), h.actor(r)); err != nil {
 		writeDomainError(w, err)
 		return
 	}
@@ -346,8 +368,29 @@ func (h *SuiteHandler) DomainCells(w http.ResponseWriter, r *http.Request, calle
 	_, _ = w.Write(append(raw, '\n'))
 }
 
-// SuiteDomainReport is KyPost's report on one binding: PUT .../{id}/mail-status with
-// store.DomainMailStatus, or POST .../{id}/miss after a definitive miss on its live check.
+// DomainRotations is GET /api/suite/v1/org-domains/rotations[?cell=]: the holders' open
+// key rotation requests, oldest first. Only the kypost client.
+func (h *SuiteHandler) DomainRotations(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
+	if !h.multiTenant || caller.ID != "kypost" {
+		suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	cell := r.URL.Query().Get("cell")
+	if cell != "" && !store.ValidHomeRegion(cell) {
+		suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		return
+	}
+	rows, err := h.store.Platform().DomainRotations(caller.ID, cell)
+	if err != nil {
+		suiteUnavailable(w, err)
+		return
+	}
+	suiteJSON(w, http.StatusOK, map[string]any{"rotations": rows})
+}
+
+// SuiteDomainReport is a KyPost write on one binding: PUT .../{id}/mail-status with
+// store.DomainMailStatus, PUT .../{id}/dkim-label, POST .../{id}/rotation to answer a
+// rotation request, or POST .../{id}/miss after a definitive miss on its live check.
 func (h *SuiteHandler) SuiteDomainReport(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
 	if !h.multiTenant || caller.ID != "kypost" {
 		suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
@@ -359,21 +402,51 @@ func (h *SuiteHandler) SuiteDomainReport(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var err error
-	if r.Method == http.MethodPut {
+	switch path.Base(r.URL.Path) {
+	case "mail-status":
 		var m store.DomainMailStatus
 		if !decodeNameRequest(w, r, &m) {
 			return
 		}
 		err = h.store.SetDomainMailStatus(r.Context(), caller.ID, id, m)
-	} else {
+	case "dkim-label":
+		var req struct {
+			Revision int64  `json:"binding_revision"`
+			Label    string `json:"label"`
+		}
+		if !decodeNameRequest(w, r, &req) {
+			return
+		}
+		err = h.store.SetDomainDKIMLabel(r.Context(), caller.ID, id, req.Revision, req.Label)
+	case "rotation":
+		var req struct {
+			Request string `json:"request_id"`
+			Outcome string `json:"outcome"`
+		}
+		if !decodeNameRequest(w, r, &req) {
+			return
+		}
+		err = h.store.AnswerDomainRotation(r.Context(), caller.ID, id, req.Request, req.Outcome)
+	default:
 		err = h.store.ReportDomainMiss(r.Context(), caller.ID, id)
 	}
 	var input store.InputError
+	var stale store.StaleReportError
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, store.ErrNotFound):
 		suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+	case errors.Is(err, store.ErrStaleBinding):
+		suiteJSON(w, http.StatusConflict, map[string]string{"error": "stale_binding"})
+	case errors.Is(err, store.ErrLabelConflict):
+		suiteJSON(w, http.StatusConflict, map[string]string{"error": "label_conflict"})
+	case errors.Is(err, store.ErrLabelMissing):
+		suiteJSON(w, http.StatusConflict, map[string]string{"error": "label_missing"})
+	case errors.Is(err, store.ErrRotationClosed):
+		suiteJSON(w, http.StatusConflict, map[string]string{"error": "rotation_closed"})
+	case errors.As(err, &stale):
+		suiteJSON(w, http.StatusConflict, map[string]any{"error": "stale_report", "report_seq": int64(stale)})
 	case errors.As(err, &input):
 		suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	default:
