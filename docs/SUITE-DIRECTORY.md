@@ -805,7 +805,8 @@ A report that lowered the ceiling (see Safe shrink) answers, until the old grant
   most once per request; `used_bytes` and `want_bytes` 0 to 2^53; `seq` 1 to 2^63−1.
   Anything else is `400 {"error":"invalid_request"}` and nothing is applied.
 - `unknown_org`: an organisation `/api/suite/orgs` does not list for the app, a deleted
-  one, the staff organisation, or none at all. All answer the same.
+  one, the staff organisation, or none at all. All answer the same. KyIdentity notes an ID it
+  has never heard of for its staff (for example an organisation created after a backup).
 - `seq` rises per organisation and per app, from the app's shared database (a PostgreSQL
   sequence), never one replica's clock. A report applies only above the stored `seq`. The
   same `seq` with the same `used_bytes` is a replay: `ok` with the stored grant. A lower

@@ -47,7 +47,7 @@ var (
 		"device_signon_jtis", "oauth_clients", "launcher_icons", "applications", "system_settings", "app_registry",
 		"authorization_interactions", "app_roles", "enrollment_policies", "sync_reconcile_jobs", "rate_limits",
 		"push_relay_keys", "proxy_apps", "workstation_apps", "ad_connectors", "orgs", "platform_tokens", "platform_requests", "platform_events",
-		"org_erasures", "erased_subjects", "deleted_accounts", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray", "opaque_logins", "org_domain_feed", "proved_domains", "domain_dkim_labels", "opaque_login_failures", "recovery_sends", "login_decoys", "opaque_deferred_audits", "retired_mailbox_addresses",
+		"org_erasures", "erased_subjects", "deleted_accounts", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray", "opaque_logins", "org_domain_feed", "proved_domains", "domain_dkim_labels", "opaque_login_failures", "recovery_sends", "login_decoys", "opaque_deferred_audits", "retired_mailbox_addresses", "unknown_orgs",
 		// Office deny list: platform reference data, refreshed at runtime.
 		"office_denylist", "office_denylist_sources"}
 )
@@ -530,6 +530,9 @@ func tenancyFixture(t *testing.T, s *Store, appID string) {
 		if grant, err := s.Platform().IssueTerminationGrant("org-suspended-holder@test.invalid", "", "", func(string) bool { return true }); err != nil || grant == nil {
 			t.Fatalf("issue termination grant: %v, grant present: %v", err, grant != nil)
 		}
+	}
+	if s.db.QueryRow(`SELECT COUNT(*) FROM unknown_orgs`).Scan(&n) == nil {
+		tenancyExec(t, s, `INSERT INTO unknown_orgs(client_id,org_id,used_bytes,first_seen,last_seen) SELECT MIN(id),'org-lost',3,1,2 FROM oauth_clients HAVING COUNT(*)>0`)
 	}
 }
 
