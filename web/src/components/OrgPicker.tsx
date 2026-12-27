@@ -79,8 +79,8 @@ export function RestoreHoldsNotice({ holds, error }: { holds: RestoreHolds | nul
       </details></>}
       {holds.unknown > 0 && <details className="policy-note">
         <summary>Apps report {holds.unknown} {holds.unknown === 1 ? 'organisation' : 'organisations'} this server doesn’t know</summary>
-        <p>They were probably created after the backup. Compare the IDs with billing’s list, and keep their data in the apps: missing here doesn’t mean deleted. Creating one again gives it a new ID.</p>
-        <ul>{holds.unknownOrgs.map(o => <li key={`${o.id} ${o.app}`}><code>{o.id}</code> · {o.app}: {o.usedBytes.toLocaleString()} bytes · last reported {new Date(o.lastSeen * 1000).toLocaleString()}</li>)}</ul>
+        <p>After a restore, they were probably created after the backup. Compare the IDs with billing’s list, and keep their data in the apps: missing here doesn’t mean deleted. Creating one again gives it a new ID.</p>
+        <ul>{holds.unknownOrgs.map(o => <li key={`${o.id} ${o.app}`}><code>{o.id}</code> · {o.app}: {o.usedBytes.toLocaleString()} bytes · last noted {new Date(o.lastSeen * 1000).toLocaleString()}</li>)}</ul>
         {new Set(holds.unknownOrgs.map(o => o.id)).size < holds.unknown && <p>Only the first {holds.unknownOrgs.length} reports are shown.</p>}
       </details>}
     </section>
