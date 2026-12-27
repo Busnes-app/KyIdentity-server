@@ -706,7 +706,7 @@ export function KeyringHandoff({ user }: { user: User }) {
     return <LoginLoader />;
   }
 
-  return <AuthFrame notice>
+  return <AuthFrame>
     {stepUp.stepUpPrompt}
     <h2>{details ? `Continue to ${details.app_name}` : 'Encryption for your apps'}</h2>
 

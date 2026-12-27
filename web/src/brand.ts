@@ -20,3 +20,8 @@ export const names = {
 
 /** The About and sign-in line: Krotri names its operator, Ky says "Built on Ky Technologies." */
 export const brandLine = brand.strings.operatorLine;
+
+/** What a browser user trusts, shown as help text in the keyring settings. The sign-in line is
+ * empty in Ky. */
+export const trustText = [brand.strings.browserTrustLine, brand.strings.phoneAppsLine, brand.strings.phoneSignInLine]
+  .filter(Boolean).join(' ');
