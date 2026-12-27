@@ -1044,7 +1044,7 @@ func eraseNoticeMail(issuer string, n store.EraseNotice) (subject, body string) 
 	}
 	if n.Reminder {
 		subject = "Your data will be deleted on " + at
-		why = "This is a reminder: your account and everything in it will be deleted on " + at + "."
+		why = "This is a reminder. " + why
 	}
 	return subject, "Hello " + n.Name + ",\r\n\r\n" + why + "\r\n\r\n" +
 		can + " you can sign in at " + issuer + " and export your data from each app. Mail sent to you is no longer delivered.\r\n"

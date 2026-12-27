@@ -615,7 +615,8 @@ type EraseNotice struct {
 	// Reminder: the second mail, exportReminder before the date.
 	Reminder bool
 	// RecoveryID and RecoverySealed are the verified recovery email to use instead of Email,
-	// which is a mailbox here and gets no mail any more.
+	// which is a mailbox here and gets no mail any more. A contact is stored only once its
+	// proof was checked (VerifyGuidedRecoveryTx), at most one per member and kind.
 	RecoveryID, RecoverySealed string
 }
 
