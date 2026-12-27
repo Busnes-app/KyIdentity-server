@@ -555,3 +555,91 @@ func TestMembersAreToldTwiceThatThePlanEnded(t *testing.T) {
 		t.Errorf("a blocked organisation is told to export: %+v", got)
 	}
 }
+
+// What changes while the notices go out counts for the next one, and a mail sent for the earlier
+// date uses up nothing of the later one.
+func TestNoticesFollowChangesDuringAPass(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	p := s.Platform()
+	erasureOrg(t, s, "home", map[string]string{"kid": "active", "sister": "active"})
+	billing := int64(1)
+	write := func(fn func(tx *sql.Tx, now time.Time) (*PlatformOrg, error)) {
+		t.Helper()
+		billing++
+		if _, err := lifecycle(s, uuid.NewString(), fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	schedule := func(days int) {
+		write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ScheduleDeletion(tx, now, testCaller, "home", days, billing)
+		})
+	}
+	resume := func() {
+		write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ResumeOrg(tx, now, testCaller, "home", billing)
+		})
+	}
+	// pass sends the due notices; during runs inside the first mail, which ends with result.
+	pass := func(at time.Time, during func(), result error) (names []string) {
+		t.Helper()
+		if _, err := p.SendEraseNotices(context.Background(), at, func(n EraseNotice) error {
+			names = append(names, n.Name)
+			if len(names) > 1 {
+				return nil
+			}
+			during()
+			return result
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	all := []string{"home-holder", "home-kid", "home-sister"}
+	at := time.Now().UTC().Add(time.Second)
+	for _, result := range []error{nil, errors.New("refused")} {
+		for _, days := range []int{7, 30} {
+			schedule(days)
+			if got := pass(at, func() { resume(); schedule(30) }, result); !slices.Equal(got, all[:1]) && !slices.Equal(got, all) {
+				t.Errorf("%d days: told %v", days, got)
+			}
+			if n := rowCount(t, s, `SELECT COUNT(*) FROM erase_notices WHERE user_id='home-holder' AND NOT reminder AND attempts=0`); n != 1 {
+				t.Errorf("%d days, %v: the new date's notice was used up", days, result)
+			}
+			if got := pass(at.Add(time.Hour), func() {}, nil); !slices.Contains(got, "home-holder") {
+				t.Errorf("%d days, %v: told of the new date: %v", days, result, got)
+			}
+			resume()
+		}
+	}
+
+	schedule(30)
+	if got := pass(at, resume, nil); !slices.Equal(got, all[:1]) {
+		t.Errorf("told of a deletion taken back during the pass: %v", got)
+	}
+	schedule(30)
+	if got := pass(at, func() { tenancyExec(t, s, `UPDATE orgs SET status_reason='abuse' WHERE id='home'`) }, nil); !slices.Equal(got, all[:1]) {
+		t.Errorf("told to export after the block: %v", got)
+	}
+	tenancyExec(t, s, `UPDATE orgs SET status_reason='' WHERE id='home'`)
+	resume()
+	schedule(30)
+	if got := pass(at, func() { tenancyExec(t, s, `UPDATE users SET status='disabled' WHERE id='home-kid'`) }, nil); !slices.Equal(got, []string{"home-holder", "home-sister"}) {
+		t.Errorf("a member disabled during the pass: %v", got)
+	}
+
+	// The address stops receiving after a failed mail: dropped, and the reason is on record.
+	resume()
+	schedule(30)
+	pass(at, func() {}, errors.New("refused"))
+	if _, _, err := s.SetSuiteEmailDomains([]string{"test.invalid"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pass(at.Add(time.Hour), func() {}, nil)
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='account.erase_notice' AND details_json LIKE '%home-holder%no_address%'`); n != 1 {
+		t.Errorf("%d audited as not reached after an earlier failure", n)
+	}
+}
