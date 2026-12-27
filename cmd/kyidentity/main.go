@@ -205,6 +205,11 @@ func main() {
 	backup.SweepScratch(cfg.DataDir)
 	dbStore.SetRecoveryTextLimit(cfg.RecoveryTextsPerDay)
 	dbStore.SetDKIMSuffix(cfg.DKIMSuffix)
+	mailCells, err := config.ParseMailCells(cfg.MailCells)
+	if err != nil {
+		log.Fatalf("mail cells: %v", err)
+	}
+	dbStore.SetMailCells(mailCells)
 	if cfg.Verify != nil {
 		dbStore.SetRecoveryCountryLimit(cfg.Verify.CountryPerDay)
 	}

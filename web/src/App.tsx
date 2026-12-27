@@ -23,6 +23,7 @@ import { AdminAudit } from './components/AdminAudit';
 import { AdminBackup } from './components/AdminBackup';
 import { AdminMail } from './components/AdminMail';
 import { AdminBranding } from './components/AdminBranding';
+import { AdminDomains } from './components/AdminDomains';
 import { AdminSuiteSettings } from './components/AdminSuiteSettings';
 import { AdminSCIM } from './components/AdminSCIM';
 import { AdminAccessRequests } from './components/AdminAccessRequests';
@@ -226,6 +227,7 @@ export const App: React.FC = () => {
             {activeTab === 'admin-mail' && <AdminMail />}
             {activeTab === 'admin-branding' && <AdminBranding />}
             {activeTab === 'admin-suite' && <AdminSuiteSettings />}
+            {activeTab === 'admin-domains' && currentUser.keyringEligible !== undefined && currentUser.access?.admin && <AdminDomains />}
             {activeTab === 'admin-scim' && <AdminSCIM />}
             {activeTab === 'admin-requests' && <AdminAccessRequests />}
             {activeTab === 'admin-alerts' && <AdminAlerts access={currentUser.access} onSaved={checkSession} />}

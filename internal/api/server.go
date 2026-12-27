@@ -402,6 +402,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("GET /api/user/org-domains", authM(s.domains.only(http.HandlerFunc(s.domains.List))))
 	mux.Handle("POST /api/user/org-domains", authM(s.domains.only(s.middleware.RateLimit("org_domain_add", 10, 0.05)(s.requireStepUp(http.HandlerFunc(s.domains.Add))))))
 	mux.Handle("POST /api/user/org-domains/{id}/verify", authM(s.domains.only(http.HandlerFunc(s.domains.Verify))))
+	mux.Handle("POST /api/user/org-domains/{id}/check-records", authM(s.domains.only(http.HandlerFunc(s.domains.CheckRecords))))
 	mux.Handle("DELETE /api/user/org-domains/{id}", authM(s.domains.only(s.requireStepUp(http.HandlerFunc(s.domains.Remove)))))
 	mux.Handle("POST /api/user/org-domains/{id}/rotate-key", authM(s.domains.only(s.requireStepUp(http.HandlerFunc(s.domains.RotateKey)))))
 

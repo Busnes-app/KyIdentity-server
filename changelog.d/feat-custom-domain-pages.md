@@ -1,0 +1,3 @@
+Added
+
+- **Pages for an organisation's own mail domain.** For hosted servers with custom domains turned on. The person who holds the plan gets **Settings > Email domains**: add a domain, copy the DNS records, see which ones are right, ask for a new signing key and remove the domain. Staff get **System > Email domains**: claims that need a decision, exceptions for names that look like a well-known brand, and every domain with who holds it. The receiving and sender records appear once `KYIDENTITY_MAIL_CELLS` names the mail servers of the organisation's region. Nothing changes for customers while custom domains are off, or on a server with one organisation.

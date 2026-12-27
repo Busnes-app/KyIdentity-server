@@ -5,6 +5,7 @@ export const SETTINGS_SECTIONS = [
   ['devices', 'Phones & apps'],
   ['appearance', 'Appearance'],
   ['keyring', 'Suite keyring'],
+  ['domains', 'Email domains'],
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number][0];
 

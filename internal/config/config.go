@@ -230,6 +230,8 @@ type Config struct {
 	// DKIMSuffix is the zone customers' DKIM CNAMEs point into (DKIMSuffixEnv), multi-tenant
 	// only. KyPost must have the same one.
 	DKIMSuffix string
+	// MailCells is MailCellsEnv, checked; ParseMailCells reads it. Multi-tenant only.
+	MailCells string
 	// PoWEnabled (KYIDENTITY_POW, on unless "off") puts the proof-of-work check in front of
 	// password sign-in, link redemption, recovery codes and mail-sending routes. PoWBase and
 	// PoWCeiling (KYIDENTITY_POW_BASE, KYIDENTITY_POW_CEILING) bound the puzzle size: the
@@ -597,6 +599,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	mailCells, err := loadMailCells(tenancy)
+	if err != nil {
+		return nil, err
+	}
 	platformPortalClient := strings.TrimSpace(os.Getenv("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID"))
 	if platformPortalClient != "" && tenancy != "multi" {
 		return nil, errors.New("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID is for multi-tenant mode only")
@@ -695,6 +701,7 @@ func Load() (*Config, error) {
 		Verify:                     verify,
 		DomainResolver:             domainResolver,
 		DKIMSuffix:                 dkimSuffix,
+		MailCells:                  mailCells,
 	}, nil
 }
 
