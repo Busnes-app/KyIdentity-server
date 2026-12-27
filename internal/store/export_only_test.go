@@ -142,6 +142,8 @@ func TestExportOnlySessions(t *testing.T) {
 	}
 	if sess, err := newSessionFor(s, "asked-kid"); err != nil || !exportOnly(t, s, sess) {
 		t.Errorf("the other member: %v", err)
+	} else if status, err := s.SessionEnrollmentStatus("asked-kid", sess.ID); err != nil || status.EndReason != EndReasonHolder || status.ExportUntil == 0 {
+		t.Errorf("the other member's status %+v %v", status, err)
 	}
 	erasureOrg(t, s, "open", map[string]string{"kid": "active"})
 	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id='open'`)
@@ -149,6 +151,8 @@ func TestExportOnlySessions(t *testing.T) {
 	for _, user := range []string{"open-holder", "open-kid"} {
 		if sess, err := newSessionFor(s, user); err != nil || exportOnly(t, s, sess) {
 			t.Errorf("%s: %v", user, err)
+		} else if status, err := s.SessionEnrollmentStatus(user, sess.ID); err != nil || status.EndReason != "" || status.ExportUntil != 0 {
+			t.Errorf("%s: status %+v %v", user, status, err)
 		}
 	}
 	// The apps are told the same.

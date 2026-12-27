@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -44,5 +45,47 @@ func TestEraseNoticeUncertainEmailIsNotRetried(t *testing.T) {
 		if err := sendEraseNotice(settings, "https://id.example.test", n); (err != nil) != owed {
 			t.Errorf("status %d: err %v, owed %v", code, err, owed)
 		}
+	}
+}
+
+// The mail names the reason and the date, and goes to the recovery email where the store says so.
+func TestEraseNoticeMail(t *testing.T) {
+	at := time.Unix(1800000000, 0)
+	for _, c := range []struct {
+		n             store.EraseNotice
+		subject, says string
+	}{
+		{store.EraseNotice{Reason: store.EndReasonHolder}, "Your organisation is being deleted", "asked for everything in it to be deleted"},
+		{store.EraseNotice{Reason: store.EndReasonPlan}, "Your plan has ended: export your data until 15 January 2027", "Until then you can"},
+		{store.EraseNotice{Reason: store.EndReasonPayment}, "Your plan has ended: export your data until 15 January 2027", "plan has ended"},
+		{store.EraseNotice{Reason: store.EndReasonTrial}, "Your free trial has ended: export your data until 15 January 2027", "free trial has ended without a plan"},
+		{store.EraseNotice{}, "Your organisation is being deleted: export your data until 15 January 2027", "Your organisation is being deleted."},
+		{store.EraseNotice{Reason: store.EndReasonPlan, AccessEnds: at.AddDate(0, 0, -5)}, "Your plan has ended: export your data until 10 January 2027", "Until 10 January 2027, when your own account ends, you can"},
+		{store.EraseNotice{Reason: store.EndReasonPlan, Reminder: true}, "Your data will be deleted on 15 January 2027", "This is a reminder"},
+	} {
+		c.n.Name, c.n.DeleteAfter = "Member", at
+		subject, body := eraseNoticeMail("https://id.example.test", c.n)
+		if subject != c.subject || !strings.Contains(body, c.says) || !strings.Contains(body, "will be deleted on 15 January 2027") ||
+			!strings.Contains(body, "sign in at https://id.example.test and export your data") {
+			t.Errorf("%q\n%s", subject, body)
+		}
+	}
+
+	key := []byte(strings.Repeat("k", 32))
+	sealed, err := crypto.Seal(key, "recovery_contact", "contact", []byte("reach@elsewhere.test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{encryptionKey: key}
+	for want, n := range map[string]store.EraseNotice{
+		"member@elsewhere.test": {Email: "member@elsewhere.test"},
+		"reach@elsewhere.test":  {Email: "member@here.test", RecoveryID: "contact", RecoverySealed: sealed},
+	} {
+		if to, err := e.noticeAddress(n); err != nil || to != want {
+			t.Errorf("mailed to %q, %v, want %q", to, err, want)
+		}
+	}
+	if to, err := e.noticeAddress(store.EraseNotice{Email: "member@here.test", RecoveryID: "other", RecoverySealed: sealed}); err == nil {
+		t.Errorf("a contact that doesn't open is mailed at %q", to)
 	}
 }

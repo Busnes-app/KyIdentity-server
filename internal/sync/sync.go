@@ -987,9 +987,23 @@ func (e *Engine) SendEraseNotices(ctx context.Context, now time.Time) error {
 		return err
 	}
 	_, err = e.store.Platform().SendEraseNotices(ctx, now, func(n store.EraseNotice) error {
+		to, err := e.noticeAddress(n)
+		if err != nil {
+			return err
+		}
+		n.Email = to
 		return sendEraseNotice(settings, e.issuerURL, n)
 	})
 	return err
+}
+
+// noticeAddress is the member's sign-in email, or the recovery email the store chose instead.
+func (e *Engine) noticeAddress(n store.EraseNotice) (string, error) {
+	if n.RecoveryID == "" {
+		return n.Email, nil
+	}
+	to, err := crypto.Open(e.encryptionKey, "recovery_contact", n.RecoveryID, n.RecoverySealed)
+	return string(to), err
 }
 
 // sendEraseNotice fails so the notice is retried, except after an uncertain Twilio Email
@@ -998,15 +1012,40 @@ func sendEraseNotice(settings *mail.Settings, issuer string, n store.EraseNotice
 	if settings == nil {
 		return errors.New("mail not configured")
 	}
-	err := settings.Send(n.Email, "Your organisation is being deleted", eraseNoticeBody(n.Name, issuer, n.DeleteAfter))
+	subject, body := eraseNoticeMail(issuer, n)
+	err := settings.Send(n.Email, subject, body)
 	if errors.Is(err, mail.ErrEmailUncertain) {
 		return nil
 	}
 	return err
 }
 
-func eraseNoticeBody(name, issuer string, at time.Time) string {
-	return "Hello " + name + ",\r\n\r\nThe account holder of your organisation asked for everything in it to be deleted. " +
-		"Your account and everything in it will be deleted on " + at.UTC().Format("2 January 2006") + ". This cannot be undone.\r\n\r\n" +
-		"Until then you can sign in at " + issuer + " and export your data from each app. Mail sent to you is no longer delivered.\r\n"
+func eraseNoticeMail(issuer string, n store.EraseNotice) (subject, body string) {
+	day := func(at time.Time) string { return at.UTC().Format("2 January 2006") }
+	at, until, can := day(n.DeleteAfter), day(n.DeleteAfter), "Until then"
+	if !n.AccessEnds.IsZero() {
+		until = day(n.AccessEnds)
+		can = "Until " + until + ", when your own account ends,"
+	}
+	// Why the organisation is deleted, in a word for the subject and in a sentence.
+	short, why := "Your organisation is being deleted", "Your organisation is being deleted."
+	switch n.Reason {
+	case store.EndReasonTrial:
+		short, why = "Your free trial has ended", "Your organisation's free trial has ended without a plan."
+	case store.EndReasonPlan, store.EndReasonPayment:
+		short, why = "Your plan has ended", "Your organisation's plan has ended."
+	}
+	subject = short + ": export your data until " + until
+	why += " Your account and everything in it will be deleted on " + at + "."
+	if n.Reason == store.EndReasonHolder {
+		subject = short
+		why = "The account holder of your organisation asked for everything in it to be deleted. " +
+			"Your account and everything in it will be deleted on " + at + ". This cannot be undone."
+	}
+	if n.Reminder {
+		subject = "Your data will be deleted on " + at
+		why = "This is a reminder: your account and everything in it will be deleted on " + at + "."
+	}
+	return subject, "Hello " + n.Name + ",\r\n\r\n" + why + "\r\n\r\n" +
+		can + " you can sign in at " + issuer + " and export your data from each app. Mail sent to you is no longer delivered.\r\n"
 }

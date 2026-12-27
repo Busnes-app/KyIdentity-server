@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -323,5 +324,48 @@ func TestPlatformWritesDuringAStaffBlock(t *testing.T) {
 		if o, err = write(c.org, resume); err != nil || o.Status != "active" {
 			t.Fatalf("%s: resumed after the block: %+v %v", c.name, o, err)
 		}
+	}
+}
+
+// Members hear nothing of the export while staff block their organisation, and of its date once
+// the block is lifted. A holder who asked for the deletion isn't invited to export.
+func TestLiftedBlockTellsMembersTheDate(t *testing.T) {
+	t.Parallel()
+	f := newHoldsFixture(t)
+	for _, org := range []string{"billed", "asked"} {
+		erasureOrg(t, f.s, org, map[string]string{"kid": "active"})
+	}
+	if _, err := erase(t, f.s, "asked", "asked-holder", "totp"); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, f.s, `UPDATE orgs SET status='deletion_scheduled',delete_after=? WHERE id='billed'`, time.Now().Add(time.Hour).Unix())
+	mailed := func() map[string]time.Time {
+		t.Helper()
+		got := map[string]time.Time{}
+		if _, err := f.s.Platform().SendEraseNotices(t.Context(), time.Now().Add(time.Second), func(n EraseNotice) error { got[n.Name] = n.DeleteAfter; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, org := range []string{"billed", "asked"} {
+		if _, err := f.block(org); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := mailed(); len(got) != 0 {
+		t.Fatalf("told to export during the block: %v", got)
+	}
+	want := map[string]time.Time{}
+	for org, names := range map[string][]string{"billed": {"billed-holder", "billed-kid"}, "asked": {"asked-kid"}} {
+		o, err := f.lift(org, "deletion_scheduled")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			want[name] = time.Unix(*o.DeleteAfter, 0).UTC()
+		}
+	}
+	if got := mailed(); !maps.Equal(got, want) {
+		t.Fatalf("told %v, want %v", got, want)
 	}
 }

@@ -765,6 +765,11 @@ func applyOrgStatusTx(tx *sql.Tx, now time.Time, o *PlatformOrg, status, reason 
 	} else if err := endExportCodesTx(tx, o.ID); err != nil {
 		return err
 	}
+	if status == "deletion_scheduled" {
+		if _, err := queueDeletionNoticesTx(tx, o.ID, now); err != nil {
+			return err
+		}
+	}
 	if event == "" {
 		return nil
 	}

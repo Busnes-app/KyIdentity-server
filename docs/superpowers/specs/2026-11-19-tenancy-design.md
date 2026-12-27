@@ -601,7 +601,7 @@ holder's name and email on create.
 | `PATCH /orgs/{id}` | `orgs:write` | `{revision}` plus any of: plan, `max_seats`, `storage_bytes`, `storage_per_seat_bytes`, apps and quotas, name, `account_holder_user_id` (a live member of the org, pending or activated: see Account holder guard). `max_seats` below the seats in use is `409 seats_in_use` with `seats_used`, and nothing changes: billing removes members first (Plans and orgs P3). A change that lowers the pool to below the org's usage is `409 storage_over_pool` without `storage_over_pool_ack` (Org storage pool). `400 invalid_max_seats` and `400 invalid_storage` as for `POST`. |
 | `POST /orgs/{id}/suspend` | `orgs:write` | `{reason: payment\|abuse, revision}`. Semantics below. `payment` replaces no other reason, since it opens the exports; `abuse` replaces each. A closed org keeps its reason until it is resumed or, for `abuse` and `operator`, staff lift it (`docs/RUNBOOKS.md`, "Blocking an organisation"). In `deletion_scheduled`, `abuse` ends all access at once and keeps status and `delete_after` (event `org.suspended` with that status); `payment` is `409`. |
 | `POST /orgs/{id}/resume` | `orgs:write` | `{revision}`. From `suspended`, or from `deletion_scheduled` before `delete_after`, and only without a reason or for `payment`; any other reason is staff's to lift (`409 org_state`). Sign-in works again. Sessions do not come back. |
-| `POST /orgs/{id}/schedule-deletion` | `orgs:write` | `{grace_days 7–90, revision}`. Suspends the org and sets `delete_after`. Its members can still sign in to a restricted, export-only session until then, unless the org was suspended for abuse (the `active_principals` exception under Views). |
+| `POST /orgs/{id}/schedule-deletion` | `orgs:write` | `{grace_days 7–90, revision}`. Suspends the org and sets `delete_after`. Its members can still sign in to a restricted, export-only session until then, unless the org was suspended for abuse (the `active_principals` exception under Views). *Amended 24 Dec 2026:* every activated member, the account holder included, is mailed the date at once and again 7 days before it (Export notices). |
 | `POST /orgs/{id}/terminate` | `orgs:delete` | *Amended 29 Nov 2026 (owner).* No body and no `revision`. Needs the account holder's token. Deletes the org at once, members included: see Immediate termination. |
 | `DELETE /orgs/{id}` | `orgs:delete` | No `revision`: the state gate replaces it. Only for `deletion_scheduled` once `delete_after` has passed, otherwise `409`, so a late `DELETE` after a resume does nothing. Deletes every org-owned and derived row in one transaction and leaves the tombstone. That includes the org's `audit_events`. This is a second, named audit-deletion path beside `DeleteAuditEventsOlderThan`, and the audit retention contract in `AGENTS.md` must be amended to say so. The org's audit is in the account holder's export. In the same transaction, a platform audit row (`org_id` NULL), `platform.org_deleted`, records the org ID, the token and row counts per table, with no content. If it cannot be written, nothing is deleted (fail closed). A test proves both. |
 
@@ -891,6 +891,26 @@ everything", called K here). Multi-tenant only: in a single-tenant install every
 
 Staff and `default` org accounts have no button. A pending account cannot sign in, so it
 cannot click.
+
+**Export notices** (*added 24 Dec 2026*, schema version 78). `erase_notices` also holds the
+mails for a deletion that billing schedules (`schedule-deletion`, `expire-hosted`), queued in
+the same transaction. Billing knows only the account holder's address, and writes to it only
+about the plan.
+
+- One mail at the start of the export time; after it is sent, the same row becomes the
+  `reminder`, due 7 days before `delete_after`. There is none when that is less than a day
+  away, as for Delete everything's own 7 days.
+- Sent only while the org is open for exports (`orgExportSQL`), so an org blocked for abuse
+  or resumed gets none. A later deletion date replaces every notice of the earlier one.
+- The mail names the reason on record, as the export page does (`endReason`): a trial or a plan
+  that ended, or only the deletion when nothing says why. A member whose own account ends
+  before the deletion is told that date as the end of the export, and nothing after it.
+- To the sign-in email. When that address is on a platform, suite mail or connected custom
+  domain, its mailbox no longer receives, and the mail goes to the member's verified recovery
+  email. Without one, the notice is dropped and audited `account.erase_notice` with the reason
+  `no_address`.
+- An export-only session's status names the date (`exportUntil`) and the reason
+  (`endReason`), for the sign-in page and the export page.
 
 **Confirming.** `POST /api/user/erase` with `{"address"}`.
 

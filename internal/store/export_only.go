@@ -87,11 +87,15 @@ const (
 // endReasonSQL is why the org of session s waits for its deletion; ” when it doesn't, or
 // when nothing recorded says why. An expired setup that was never finished had no trial.
 func endReasonSQL(s string) string {
-	return `COALESCE((SELECT CASE WHEN EXISTS(SELECT 1 FROM org_erasures re WHERE re.org_id=ro.id) THEN '` + EndReasonHolder + `'
- WHEN ro.hosted_expiry_at IS NOT NULL THEN CASE WHEN ro.onboarding_deadline IS NULL OR ro.onboarding_completed_at IS NOT NULL THEN '` + EndReasonTrial + `' ELSE '' END
- WHEN ro.status_reason='payment' THEN '` + EndReasonPayment + `'
- WHEN ro.first_payment_completed_at IS NOT NULL THEN '` + EndReasonPlan + `' ELSE '' END
- FROM users ru JOIN orgs ro ON ro.id=ru.org_id WHERE ru.id=` + s + `.user_id AND ro.status='deletion_scheduled'),'')`
+	return `COALESCE((SELECT ` + orgEndReasonSQL("ro") + ` FROM users ru JOIN orgs ro ON ro.id=ru.org_id WHERE ru.id=` + s + `.user_id AND ro.status='deletion_scheduled'),'')`
+}
+
+// orgEndReasonSQL is endReasonSQL for org o, which waits for its deletion.
+func orgEndReasonSQL(o string) string {
+	return `CASE WHEN EXISTS(SELECT 1 FROM org_erasures re WHERE re.org_id=` + o + `.id) THEN '` + EndReasonHolder + `'
+ WHEN ` + o + `.hosted_expiry_at IS NOT NULL THEN CASE WHEN ` + o + `.onboarding_deadline IS NULL OR ` + o + `.onboarding_completed_at IS NOT NULL THEN '` + EndReasonTrial + `' ELSE '' END
+ WHEN ` + o + `.status_reason='payment' THEN '` + EndReasonPayment + `'
+ WHEN ` + o + `.first_payment_completed_at IS NOT NULL THEN '` + EndReasonPlan + `' ELSE '' END`
 }
 
 // orgHolderSQL: session s is its org's account holder's, who can settle an open payment.
