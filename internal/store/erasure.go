@@ -41,7 +41,18 @@ const (
 	msgErasedReused = "an erased subject is never reused"
 )
 
-// otherLiveSQL: a live member of org other than holder (SQL expressions or placeholders).
+// otherMemberSQL: org has a member other than holder who is pending or may still sign in
+// (SQL expressions or placeholders). One with an end date counts until then: they may export.
+func otherMemberSQL(org, holder, now string) string {
+	return `EXISTS(SELECT 1 FROM users u WHERE u.org_id=` + org + ` AND u.id<>` + holder + ` AND ` + otherMemberRow("u", now) + `)`
+}
+
+func otherMemberRow(u, now string) string {
+	return `(` + u + `.pending OR ` + u + `.status='active') AND (` + u + `.ends_at IS NULL OR ` + u + `.ends_at>` + now + `)`
+}
+
+// otherLiveSQL is otherMemberSQL as the triggers before schema version 79 have it: a member
+// with any end date doesn't count.
 func otherLiveSQL(org, holder string) string {
 	return `EXISTS(SELECT 1 FROM users u WHERE u.org_id=` + org + ` AND u.id<>` + holder + ` AND ` + liveHolder("u") + `)`
 }
@@ -211,42 +222,57 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 		return out, tx.Commit()
 	}
 	var others bool
-	if err := tx.QueryRow(`SELECT `+otherLiveSQL("?", "?"), o.org, userID).Scan(&others); err != nil {
+	if err := tx.QueryRow(`SELECT `+otherMemberSQL("?", "?", "unixepoch()"), o.org, userID).Scan(&others); err != nil {
 		return nil, err
 	}
 	if audit != nil {
 		audit.TargetID, audit.TargetType = o.org, "org"
 	}
 	setAuditDetails(audit, map[string]any{"scope": "org", "orgId": o.org, "immediate": !others})
-	if _, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,?,?)`, o.org, userID, !others, now); err != nil {
-		return nil, erasureError(err)
-	}
 	if !others {
+		if err := askErasureTx(tx, o.org, userID, true, now); err != nil {
+			return nil, err
+		}
 		if err := o.s.deleteOrgTx(tx, o.org, audit, now); err != nil {
 			return nil, err
 		}
 		out.Deleted = true
 		return out, tx.Commit()
 	}
-	if out.Notices, err = queueDeletionNoticesTx(tx, o.org, now); err != nil {
-		return nil, err
-	}
-	// The org stops as a suspension does: every grant of every member ends now.
-	if err := endOrgAccessTx(tx, o.org, now); err != nil {
-		return nil, err
-	}
-	out.DeleteAfter = now.Add(erasureGrace).Truncate(time.Second)
-	if _, err := tx.Exec(`UPDATE orgs SET status='deletion_scheduled',status_reason='',delete_after=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
-		out.DeleteAfter.Unix(), now, o.org); err != nil {
-		return nil, erasureError(err)
-	}
-	if err := queuePlatformEventTx(tx, o.org, "org.deletion_scheduled", "", "", now); err != nil {
+	if out.Notices, out.DeleteAfter, err = scheduleErasureTx(tx, o.org, userID, now); err != nil {
 		return nil, err
 	}
 	if err := recordAuditTx(tx, audit); err != nil {
 		return nil, err
 	}
 	return out, tx.Commit()
+}
+
+// askErasureTx records that holder asked for the erasure of org.
+func askErasureTx(tx *sql.Tx, org, holder string, immediate bool, now time.Time) error {
+	_, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,?,?)`, org, holder, immediate, now)
+	return erasureError(err)
+}
+
+// scheduleErasureTx is holder's request while org has other members: they are owed a notice
+// and may export for erasureGrace, and FinishDueErasures then deletes the org. The org stops
+// as a suspension does: every grant of every member ends now.
+func scheduleErasureTx(tx *sql.Tx, org, holder string, now time.Time) (notices int, after time.Time, err error) {
+	if err := askErasureTx(tx, org, holder, false, now); err != nil {
+		return 0, after, err
+	}
+	if notices, err = queueDeletionNoticesTx(tx, org, now); err != nil {
+		return 0, after, err
+	}
+	if err := endOrgAccessTx(tx, org, now); err != nil {
+		return 0, after, err
+	}
+	after = now.Add(erasureGrace).Truncate(time.Second)
+	if _, err := tx.Exec(`UPDATE orgs SET status='deletion_scheduled',status_reason='',delete_after=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
+		after.Unix(), now, org); err != nil {
+		return 0, after, erasureError(err)
+	}
+	return notices, after, queuePlatformEventTx(tx, org, "org.deletion_scheduled", "", "", now)
 }
 
 func setAuditDetails(audit *AuditEvent, details map[string]any) {
@@ -271,7 +297,7 @@ func (o *OrgStore) ErasureScope(userID string) (*ErasureScope, error) {
 	var kind, status, holder string
 	var others int
 	err = o.s.db.QueryRow(`SELECT kind,status,COALESCE(account_holder_user_id,''),
- (SELECT COUNT(*) FROM users u WHERE u.org_id=orgs.id AND u.id<>? AND `+liveHolder("u")+`) FROM orgs WHERE id=?`, userID, o.org).Scan(&kind, &status, &holder, &others)
+ (SELECT COUNT(*) FROM users u WHERE u.org_id=orgs.id AND u.id<>? AND `+otherMemberRow("u", "unixepoch()")+`) FROM orgs WHERE id=?`, userID, o.org).Scan(&kind, &status, &holder, &others)
 	if err != nil {
 		return nil, err
 	}
@@ -589,7 +615,8 @@ type EraseNotice struct {
 	// Reminder: the second mail, exportReminder before the date.
 	Reminder bool
 	// RecoveryID and RecoverySealed are the verified recovery email to use instead of Email,
-	// which is a mailbox here and gets no mail any more.
+	// which is a mailbox here and gets no mail any more. A contact is stored only once its
+	// proof was checked (VerifyGuidedRecoveryTx), at most one per member and kind.
 	RecoveryID, RecoverySealed string
 }
 

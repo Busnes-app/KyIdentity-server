@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
 )
 
 func testTOTPCodeAt(t *testing.T, secret string, step int64) string {
@@ -122,6 +125,15 @@ func TestPlatformTerminateDeletesTheOrgAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ps.holders[org] = ps.signAccess(holder.ID, "portal", freshJTI, org, freshExp)
+	// Nobody else could still export: one member left, the other never activated.
+	db, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE users SET status='disabled' WHERE id=?`, kid.ID); err != nil {
+		t.Fatal(err)
+	}
 	code, out, body := ps.call(ps.billing, "POST", path, "t1", "")
 	if code != 200 || out["status"] != "deleted" {
 		t.Fatalf("terminate: %d %s", code, body)
@@ -167,6 +179,70 @@ func TestPlatformTerminateDeletesTheOrgAtOnce(t *testing.T) {
 	}
 	if o, err := ps.db.Platform().PlatformOrg(other); err != nil || o.Status != "active" {
 		t.Errorf("other org: %+v %v", o, err)
+	}
+}
+
+// With another activated member, a termination is Delete everything with members: the holder is
+// out at once, the member is told and has 7 days to export, and nobody can take it back.
+func TestPlatformTerminateGivesMembersSevenDays(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	org := ps.create("tw", "holder-tw@example.test")["id"].(string)
+	holder := ps.activate("holder-tw@example.test")
+	token, _, sess := ps.holderToken(org, holder)
+	ps.holders[org] = token
+	if code, _, raw := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+org+"/members", "add", `{"email":"kid-tw@example.test","name":"M"}`); code != 201 {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	kid := ps.activate("kid-tw@example.test")
+	at := time.Now().UTC()
+	setHolderSessionAuth(t, ps.srv.cfg.DBPath, holder.ID, sess, "totp", &at, &at, true)
+	expires := at.Add(15 * time.Minute)
+	if err := ps.db.RecordIssuedToken(&store.IssuedToken{JTI: "fresh-tw", UserID: holder.ID, ClientID: "portal", SessionID: sess, ExpiresAt: expires}); err != nil {
+		t.Fatal(err)
+	}
+	ps.holders[org] = ps.signAccess(holder.ID, "portal", "fresh-tw", org, expires)
+	path := "/platform/v1/orgs/" + org
+	code, out, body := ps.call(ps.billing, "POST", path+"/terminate", "t", "")
+	after, _ := out["delete_after"].(float64)
+	if left := time.Until(time.Unix(int64(after), 0)); code != 200 || out["status"] != "deletion_scheduled" || left < 7*24*time.Hour-time.Minute || left > 7*24*time.Hour {
+		t.Fatalf("terminate: %d %s", code, body)
+	}
+	if code, _, again := ps.call(ps.billing, "POST", path+"/terminate", "t", ""); code != 200 || again != body {
+		t.Errorf("replay: %d %s", code, again)
+	}
+	events := ps.events(org)
+	if last := events[len(events)-1]; last["type"] != "org.deletion_scheduled" || last["status"] != "deletion_scheduled" {
+		t.Errorf("last event: %v", last)
+	}
+	var told []store.EraseNotice
+	if _, err := ps.db.Platform().SendEraseNotices(context.Background(), time.Now().UTC(), func(n store.EraseNotice) error { told = append(told, n); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(told) != 1 || told[0].Email != kid.Email || told[0].Reason != store.EndReasonHolder || told[0].DeleteAfter.Unix() != int64(after) {
+		t.Errorf("told %+v", told)
+	}
+	session := func(user string) error {
+		now := time.Now().UTC()
+		return ps.db.CreateSession(&store.Session{ID: uuid.NewString(), UserID: user, SessionTokenHash: uuid.NewString(), ExpiresAt: now.Add(time.Hour)})
+	}
+	if err := session(holder.ID); !errors.Is(err, store.ErrOrgSuspended) {
+		t.Errorf("the holder signs in again: %v", err)
+	}
+	if err := session(kid.ID); err != nil {
+		t.Errorf("the member can't export: %v", err)
+	}
+	if code, _, raw := ps.call(ps.billing, "POST", path+"/resume", "back", `{"revision":99}`); code != 409 {
+		t.Errorf("billing takes it back: %d %s", code, raw)
+	}
+	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='platform.org_terminated' AND target_id=?`, org, org).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d audit rows, %v", n, err)
 	}
 }
 

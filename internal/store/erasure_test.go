@@ -28,6 +28,14 @@ func erasureOrg(t *testing.T, s *Store, org string, members map[string]string) {
 	tenancyExec(t, s, `UPDATE orgs SET account_holder_user_id='`+org+`-holder' WHERE id='`+org+`'`)
 }
 
+// endsAt gives id an end date that far from now; none for 0.
+func endsAt(t *testing.T, s *Store, id string, in time.Duration) {
+	t.Helper()
+	if in != 0 {
+		tenancyExec(t, s, fmt.Sprintf(`UPDATE users SET ends_at=%d WHERE id='%s'`, time.Now().Add(in).Unix(), id))
+	}
+}
+
 // erasureGrant gives userID a session and a step-up grant for the button proved with factor.
 func erasureGrant(t *testing.T, s *Store, userID, factor string) (session, hash string) {
 	t.Helper()
@@ -129,6 +137,29 @@ func TestErasureTriggers(t *testing.T) {
 	refused(t, s, msgErasureKept, `UPDATE erased_subjects SET revision=2`)
 	refused(t, s, msgErasureKept, `DELETE FROM erased_subjects`)
 	refused(t, s, msgErasedReused, `INSERT INTO users(id,username,display_name,email,password_hash,role,status,org_id) VALUES('home-kid2','k2','k2','k2@test.invalid','','user','active','home')`)
+}
+
+// A member with an end date still to come may export until then, so Delete everything waits as
+// for any other; one whose date has passed doesn't count.
+func TestEraseWaitsForAMemberWithAnEndDate(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	for org, c := range map[string]struct {
+		in     time.Duration
+		others int
+	}{"coming": {time.Hour, 1}, "passed": {-time.Hour, 0}} {
+		erasureOrg(t, s, org, map[string]string{"kid": "active"})
+		endsAt(t, s, org+"-kid", c.in)
+		scope, err := s.Org(OrgID{org}).ErasureScope(org + "-holder")
+		if err != nil || scope.OtherMembers != c.others {
+			t.Errorf("%s: the page says %+v, %v", org, scope, err)
+		}
+		out, err := erase(t, s, org, org+"-holder", "totp")
+		if err != nil || out.Deleted != (c.others == 0) || out.Notices != c.others {
+			t.Errorf("%s: %+v, %v", org, out, err)
+		}
+	}
 }
 
 // A holder alone: the org is deleted now, every org row goes, and the tombstones stay.

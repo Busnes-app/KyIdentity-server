@@ -245,3 +245,55 @@ func TestTerminateOrgStoreEnforcesHolderStepUp(t *testing.T) {
 		t.Fatalf("fresh step-up terminate: %v", err)
 	}
 }
+
+// A suspended org's termination waits for the members who may export, and for nobody else.
+func TestSuspendedTerminationWaitsForWhoMayExport(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		reason, kid string
+		waits       bool
+		ends        time.Duration
+	}{
+		"open payment":                  {"payment", "active", true, 0},
+		"open payment, invited only":    {"payment", "pending", false, 0},
+		"open payment, disabled only":   {"payment", "disabled", false, 0},
+		"open payment, end date coming": {"payment", "active", true, time.Hour},
+		"open payment, end date passed": {"payment", "active", false, -time.Hour},
+		"abuse":                         {"abuse", "active", false, 0},
+		"no reason":                     {"", "active", false, 0},
+		"a reason nobody listed":        {"operator", "active", false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			erasureOrg(t, s, "home", map[string]string{"kid": c.kid})
+			endsAt(t, s, "home-kid", c.ends)
+			tenancyExec(t, s, `UPDATE orgs SET status='suspended',status_reason='`+c.reason+`' WHERE id='home'`)
+			grant := requestTestTerminationGrant(t, s, "home-holder@test.invalid")
+			var o *PlatformOrg
+			if err := s.inTx(func(tx *sql.Tx) (err error) {
+				o, err = s.Platform().TerminateOrg(tx, rowTime(), PlatformCaller{}, "home", grant.Raw, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]string{true: "deletion_scheduled", false: "deleted"}[c.waits]; o.Status != want {
+				t.Fatalf("%s, want %s", o.Status, want)
+			}
+			if !c.waits {
+				return
+			}
+			if _, err := newSessionFor(s, "home-kid"); err != nil {
+				t.Errorf("the member can't export: %v", err)
+			}
+			if _, err := newSessionFor(s, "home-holder"); !errors.Is(err, ErrOrgSuspended) {
+				t.Errorf("the holder signs in again: %v", err)
+			}
+			tenancyExec(t, s, `DROP TRIGGER orgs_erasure_held`+map[bool]string{true: ` ON orgs`}[OnPostgresTest()], `UPDATE orgs SET delete_after=1 WHERE id='home'`)
+			if n, err := s.Platform().FinishDueErasures(); err != nil || n != 1 || rowCount(t, s, `SELECT COUNT(*) FROM users WHERE org_id='home'`) != 0 {
+				t.Errorf("after the date: %d finished, %v", n, err)
+			}
+		})
+	}
+}
