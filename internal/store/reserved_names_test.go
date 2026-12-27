@@ -58,6 +58,16 @@ func TestReservedNameCorpus(t *testing.T) {
 	if keys, err := reservedKeys("Ｍｅｔａ"); err != nil || keys[0] != "meta" {
 		t.Fatalf("literal compatibility key: %v %v", keys, err)
 	}
+	// A reserved word is compared as it is written: "Ian" reserves neither "Lan" nor "Iane".
+	reserved, err := reservedKeys("Ian")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]bool{"IAN": true, "Lan": false, "Iane": false} {
+		if keys, err := nameKeys(value); err != nil || matchReserved(keys, reservedRule{keys: reserved}) != want {
+			t.Errorf("%q against a reserved Ian: want %v, error %v", value, want, err)
+		}
+	}
 	falsePositives := 0
 	for _, c := range corpus.Legitimate {
 		ids, _, err := p.matches(NameClaim{Field: nameDisplay, Value: c.Value})

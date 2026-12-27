@@ -71,18 +71,14 @@ var leetI = strings.NewReplacer("0", "o", "1", "i", "3", "e", "4", "a", "5", "s"
 // hiddenControl is a control character, or one that changes the direction of the text.
 func hiddenControl(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) }
 
+// reservedKeys is how a reserved word is compared, and the start of nameKeys.
 func reservedKeys(value string) ([]string, error) {
 	if len(value) > 512 || !utf8.ValidString(value) || strings.ContainsRune(value, '�') || strings.ContainsFunc(value, hiddenControl) {
 		return nil, errInvalidName
 	}
 	// Bound expansion by the input limit and the pinned Unicode tables. Neither the
 	// stored spelling nor the address uniqueness key uses these comparison keys.
-	base := strings.Map(func(r rune) rune {
-		if ignorables[r] || unicode.IsSpace(r) || unicode.Is(unicode.Dash, r) || r == '.' || r == '_' {
-			return -1
-		}
-		return r
-	}, norm.NFKC.String(cases.Fold().String(norm.NFKC.String(value))))
+	base := nameLetters(value)
 	if base == "" {
 		return nil, errInvalidName
 	}
@@ -91,17 +87,69 @@ func reservedKeys(value string) ([]string, error) {
 		if len(keys) > 0 && v == base {
 			continue
 		}
-		var skeleton strings.Builder
-		for _, r := range norm.NFD.String(v) {
-			if mapping, ok := confusables[r]; ok {
-				skeleton.WriteString(mapping)
-			} else {
-				skeleton.WriteRune(r)
-			}
-		}
-		keys = append(keys, v, norm.NFD.String(skeleton.String()))
+		keys = append(keys, v, lookAlike(v))
 	}
 	return keys, nil
+}
+
+// nameLetters is value folded, without the characters that don't tell names apart.
+func nameLetters(value string) string {
+	return strings.Map(func(r rune) rune {
+		if ignorables[r] || unicode.IsSpace(r) || unicode.Is(unicode.Dash, r) || r == '.' || r == '_' {
+			return -1
+		}
+		return r
+	}, norm.NFKC.String(cases.Fold().String(norm.NFKC.String(value))))
+}
+
+// lookAlike is value with each letter as the confusables table writes it.
+func lookAlike(value string) string {
+	var b strings.Builder
+	for _, r := range norm.NFD.String(value) {
+		if mapping, ok := confusables[r]; ok {
+			b.WriteString(mapping)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return norm.NFD.String(b.String())
+}
+
+// nameKeys is reservedKeys for a name to check, which is also read by what its letters look
+// like as they are written: a capital and its small letter can look like different ones. What
+// looks like an "l" and is none counts as an "i" too. A Latin capital I is an "l" only in a
+// name with small letters: "APPIE" is no "APPLE". This reading leaves out a word with a letter
+// of another script that looks like none of A to Z: people read that word in its own script.
+func nameKeys(value string) ([]string, error) {
+	keys, err := reservedKeys(value)
+	if err != nil {
+		return nil, err
+	}
+	shown := norm.NFD.String(norm.NFKC.String(value))
+	small := strings.ContainsFunc(shown, unicode.IsLower)
+	var asL, asI strings.Builder
+	for _, word := range strings.FieldsFunc(shown, func(r rune) bool { return ignorables[r] || unicode.IsSpace(r) || unicode.IsPunct(r) }) {
+		var l, i strings.Builder
+		ownScript := false
+		for _, r := range word {
+			same, ok := confusables[r]
+			if !ok || r == 'I' && !small {
+				same = string(r)
+			}
+			ownScript = ownScript || unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) &&
+				strings.ContainsFunc(same, func(r rune) bool { return r > unicode.MaxASCII && unicode.IsLetter(r) })
+			l.WriteString(same)
+			if same == "l" && r != 'l' {
+				same = "i"
+			}
+			i.WriteString(same)
+		}
+		if !ownScript {
+			asL.WriteString(l.String())
+			asI.WriteString(i.String())
+		}
+	}
+	return append(keys, lookAlike(nameLetters(asL.String())), lookAlike(nameLetters(asI.String()))), nil
 }
 
 type reservedRule struct {
