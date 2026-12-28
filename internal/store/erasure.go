@@ -145,6 +145,26 @@ CREATE TRIGGER users_deleted_account AFTER DELETE ON users FOR EACH ROW EXECUTE 
 	return err
 }
 
+// migrateEarlierDeletedAccounts fills deleted_accounts once with the accounts deleted before
+// version 69, from sync_resource_state, which outlives them. A state row is only ever written for
+// an account this server had, IDs are never reused, and a users row leaves by deletion alone: so
+// a recorded removal of somebody who has no account now is a deletion. Disabling records a removal
+// too, but keeps the account. Whoever has no recorded removal, or whose rows name more than one
+// org, stays unknown, and CheckPurge goes on refusing them. A deleted org's rows count: they
+// are kept (orgKeptTables). Rows are only added, and the version 69 trigger records a deletion
+// that runs beside this.
+func migrateEarlierDeletedAccounts(tx *sql.Tx) error {
+	_, err := tx.Exec(`INSERT INTO deleted_accounts(user_id,org_id)
+ SELECT st.resource_id,MIN(st.org_id) FROM sync_resource_state st
+ WHERE st.kind='user' AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=st.resource_id)
+ AND NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=st.resource_id)
+ GROUP BY st.resource_id
+ HAVING COUNT(DISTINCT st.org_id)=1 AND SUM(CASE WHEN st.active THEN 0 ELSE 1 END)>0
+ AND MIN(st.org_id) IN (SELECT id FROM orgs)
+ ON CONFLICT DO NOTHING`)
+	return err
+}
+
 // erasureError maps the triggers' refusals to the store's errors.
 func erasureError(err error) error {
 	switch {
@@ -821,8 +841,9 @@ type PurgeFacts struct {
 // with an erasure that covers these subjects. Only what this directory recorded as erased
 // itself may be: the org is deleted, or the member is in erased_subjects. Nobody listed may
 // have an account now, and every listed one must be known here as the org's: erased, or
-// deleted before (deleted_accounts). Neither record is ever taken
-// back, so an order signed after this answer still holds.
+// deleted before (deleted_accounts; for deletions before version 69, what
+// migrateEarlierDeletedAccounts could prove). Neither record is ever taken back, so an order
+// signed after this answer still holds.
 func (p *PlatformStore) CheckPurge(ctx context.Context, clientID, org, subject string, listed []string) (*PurgeFacts, error) {
 	app, err := p.s.suiteAppID(clientID)
 	if err != nil {
