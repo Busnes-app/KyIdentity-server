@@ -431,6 +431,8 @@ var orgSQLAllowlist = map[string]string{
 	"settleRepeatsTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"releaseAttemptEventTx":                         "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"followRemovalTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"Store.giveWayToRemovalTx":                      "platform: the dispatcher drops the event it finished, by its ID",
+	"Store.soonForResetTx":                          "platform: the dispatcher asks about the event it finished, by its ID",
 	"forgetProfileTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"sendAgainTx":                                   "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"releaseFencesByVersionTx":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

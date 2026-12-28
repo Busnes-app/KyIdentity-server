@@ -47,9 +47,19 @@ func claimIDs(t *testing.T, s *Store) ([]string, map[string]AccountSyncEvent) {
 // answer finishes a claimed event as the engine does: a refusal spends an attempt and waits an hour.
 func answer(t *testing.T, s *Store, ev AccountSyncEvent, httpStatus int, retryAfter time.Duration) {
 	t.Helper()
+	begin(t, s, ev)
+	finish(t, s, ev, httpStatus, retryAfter)
+}
+
+func begin(t *testing.T, s *Store, ev AccountSyncEvent) {
+	t.Helper()
 	if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
 		t.Fatal("begin", ok, err)
 	}
+}
+
+func finish(t *testing.T, s *Store, ev AccountSyncEvent, httpStatus int, retryAfter time.Duration) {
+	t.Helper()
 	status, message, next := "delivered", "", (*time.Time)(nil)
 	if httpStatus != http.StatusOK {
 		at := time.Now().UTC().Add(time.Hour)
@@ -157,6 +167,73 @@ func TestBusyWaitEndsAtTheLimit(t *testing.T) {
 	answer(t, s, claimOne(t, s), http.StatusServiceUnavailable, busyLimit-time.Minute)
 	if attempts, busy, wait := eventRow(t, s, "ev"); attempts != 0 || !busy || wait > 2*time.Minute || wait < 2*time.Minute-3*time.Second {
 		t.Fatal(attempts, busy, wait)
+	}
+}
+
+// A removal queued while an update is being sent goes out as soon as the app has answered: the
+// update gives way, however long the app asks for.
+func TestAnsweredUpdateGivesWayToARemoval(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		for _, kind := range []string{"user", "group"} {
+			t.Run(fmt.Sprint(status, kind), func(t *testing.T) {
+				s := busyFixture(t, "app")
+				mustExec(t, s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,provisioned) VALUES(?,?,?,?,TRUE,1,TRUE)`, DefaultOrgID, "app", "x", kind)
+				if err := s.DefaultOrg().CreateUser(&User{ID: "x", Username: "x", Email: "x@test.invalid", PasswordHash: "x", Role: "user", Status: "active"}); err != nil {
+					t.Fatal(err) // An event of somebody deleted is dropped anyway (forgetProfileTx).
+				}
+				queueEvent(t, s, "ev", "app", "x", kind+".updated", `{"active":true}`)
+				ev := claimOne(t, s)
+				begin(t, s, ev)
+				queueState(t, s, kind, false)
+				if ids, _ := claimIDs(t, s); len(ids) != 0 {
+					t.Fatal("overtook an attempt under way", ids)
+				}
+				finish(t, s, ev, status, busyLimit)
+				if got := claimOne(t, s); got.ID == "ev" || !got.Removal() {
+					t.Fatalf("%+v", got)
+				}
+				if n := countRows(t, s, `SELECT COUNT(*) FROM account_sync_events`); n != 1 {
+					t.Fatal("the update stayed", n)
+				}
+			})
+		}
+	}
+}
+
+// An update that an MFA reset queued meanwhile waits behind is sent again soon.
+func TestAnsweredUpdateDoesNotHoldAResetForLong(t *testing.T) {
+	s := busyFixture(t, "app")
+	queueEvent(t, s, "ev", "app", "u", "user.updated", `{"active":true}`)
+	ev := claimOne(t, s)
+	begin(t, s, ev)
+	queueEvent(t, s, "reset", "app", "u", "user.mfa_reset", `{"active":true}`)
+	for attempt := 1; attempt < SyncAttemptBudget; attempt++ {
+		finish(t, s, ev, http.StatusServiceUnavailable, busyLimit)
+		if attempts, _, wait := eventRow(t, s, "ev"); attempts != attempt || wait > busyHoldMax {
+			t.Fatal(attempts, wait)
+		}
+		allDue(t, s)
+		ev = claimOne(t, s)
+		begin(t, s, ev)
+	}
+	finish(t, s, ev, http.StatusServiceUnavailable, busyLimit)
+	if got := claimOne(t, s); got.ID != "reset" {
+		t.Fatal(got.ID)
+	}
+}
+
+func queueState(t *testing.T, s *Store, kind string, active bool) {
+	t.Helper()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := queueDesiredStateTx(tx, desiredState{systemID: "app", resourceID: "x", kind: kind, active: active, payload: []byte(fmt.Sprintf(`{"active":%t}`, active))}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -394,20 +471,7 @@ func TestChangesDoNotRenewTheBusyWait(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			r := newOutageRig(t)
 			mustExec(t, r.s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,provisioned) VALUES(?,?,?,?,TRUE,1,TRUE)`, DefaultOrgID, "app", "x", kind)
-			change := func(active bool) {
-				t.Helper()
-				tx, err := r.s.db.Begin()
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback()
-				if err := queueDesiredStateTx(tx, desiredState{systemID: "app", resourceID: "x", kind: kind, active: active, payload: []byte(`{"active":true}`)}, time.Now().UTC()); err != nil {
-					t.Fatal(err)
-				}
-				if err := tx.Commit(); err != nil {
-					t.Fatal(err)
-				}
-			}
+			change := func(active bool) { t.Helper(); queueState(t, r.s, kind, active) }
 			refuse := func() {
 				t.Helper()
 				mustExec(t, r.s, `UPDATE paired_systems SET busy_until=NULL`)

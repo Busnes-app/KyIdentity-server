@@ -248,6 +248,10 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 		}
 		if waits = may; waits {
 			status, attempts, next = "pending", ev.Attempts, &until
+		} else if status == "pending" {
+			if next, err = s.soonForResetTx(tx, ev.ID, next, now); err != nil {
+				return err
+			}
 		}
 	}
 	// No answer at all says nothing about how busy the app is.
@@ -291,10 +295,25 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 			return err
 		}
 	}
+	if status == "pending" && ans.HTTPStatus != 0 {
+		if err = s.giveWayToRemovalTx(tx, ev.ID); err != nil {
+			return err
+		}
+	}
 	if err = forgetProfileTx(tx, ev.ID, false); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// giveWayToRemovalTx drops a create or update that the receiver answered without taking it, once a
+// removal queued during the attempt waits behind it. Queued after the answer, the removal would
+// have replaced it (queueStateBatchTx).
+func (s *Store) giveWayToRemovalTx(tx *sql.Tx, eventID string) error {
+	_, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=? AND status='pending' AND `+s.createOrUpdateSQL()+`
+ AND EXISTS(SELECT 1 FROM (SELECT system_id AS s,user_id AS u,rowid AS n FROM account_sync_events WHERE status='pending' AND `+s.removalSQL()+`) w
+ WHERE w.s=account_sync_events.system_id AND w.u=account_sync_events.user_id AND w.n>account_sync_events.rowid)`, eventID)
+	return err
 }
 
 // forgetProfileTx takes the name and addresses out of an event whose attempt has ended, or that

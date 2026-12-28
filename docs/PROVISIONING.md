@@ -130,7 +130,10 @@ come back. KyIdentity treats that as "later", not as a failure:
   and at most a minute (10 seconds without the header). For five minutes after that it gets
   them one at a time.
 - Removals and MFA resets go out during that time too and keep their own retry schedule. So
-  does an update that an MFA reset for the same person waits behind.
+  does an update that an MFA reset for the same person waits behind; it is retried within a
+  minute, whatever `Retry-After` says.
+- A create or update that was being sent when a removal of the same account or group was queued
+  is dropped once the app has answered without taking it. The removal goes out next.
 
 An app that only answers busy for about five minutes, without accepting anything, or that keeps one event
 waiting for 30 minutes raises the provisioning alert ([Alerts](AUDIT-AND-ALERTS.md#alerts)).

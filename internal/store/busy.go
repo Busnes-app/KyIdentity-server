@@ -123,6 +123,20 @@ func (s *Store) waitForBusyTx(tx *sql.Tx, eventID string, retryAfter time.Durati
 	return true, now.Add(min(wait, busyLimit-waited)), nil
 }
 
+// soonForResetTx is when a create or update is sent again that the app was too busy for: next, but
+// within busyHoldMax if an MFA reset queued during the attempt waits behind it.
+func (s *Store) soonForResetTx(tx *sql.Tx, eventID string, next *time.Time, now time.Time) (*time.Time, error) {
+	soon := now.Add(busyHoldMax)
+	if next == nil || !next.After(soon) {
+		return next, nil
+	}
+	var holds bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE id=? AND `+s.createOrUpdateSQL()+` AND `+resetBehindSQL+`)`, eventID).Scan(&holds); err != nil || !holds {
+		return next, err
+	}
+	return &soon, nil
+}
+
 // busySinceTx returns, by person or group, since when a busy app has kept their unsent creates and
 // updates waiting. where and arg select them by user_id.
 func busySinceTx(tx *sql.Tx, system, where string, arg any) (map[string]time.Time, error) {
