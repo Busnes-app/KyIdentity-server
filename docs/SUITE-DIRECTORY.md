@@ -1069,7 +1069,7 @@ A refusal is `409 {"error":"<reason>"}`, and nothing is signed:
 |---|---|
 | `not_erased` | KyIdentity has not recorded this organisation or member as erased |
 | `current_account` | the list has somebody who has an account now, also a deleted one that can still be restored |
-| `unknown_member` | the list has somebody this organisation never had |
+| `unknown_member` | the list has somebody KyIdentity has no record of as this organisation's: it never had them, or nothing proves their deletion |
 | `other_members` | a member's list has another person, or not the member |
 | `other_issuer` | an issuer that is not this install |
 | `unknown_org` | no organisation this app is told about |
