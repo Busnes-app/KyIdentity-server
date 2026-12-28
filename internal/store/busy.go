@@ -26,7 +26,7 @@ const (
 	busyEventMax = 5 * time.Minute
 )
 
-// busyColumns: busy_since is when the app first answered busy to the event, busy_until when the
+// busyColumns: busy_since is when the app first answered busy to the event or to one it replaced, busy_until when the
 // connector's hold ends. failing_since and failing_seen are the start and the last sight of an
 // outage, for evaluateOutages.
 var busyColumns = [][3]string{
@@ -119,8 +119,46 @@ func (s *Store) waitForBusyTx(tx *sql.Tx, eventID string, retryAfter time.Durati
 	if waited >= busyLimit {
 		return false, now, nil
 	}
-	wait := max(busyHold(retryAfter), min(waited, busyEventMax), min(retryAfter, busyLimit))
-	return true, now.Add(wait), nil
+	wait := max(busyHold(retryAfter), min(waited, busyEventMax), retryAfter)
+	return true, now.Add(min(wait, busyLimit-waited)), nil
+}
+
+// busySinceTx returns, by person or group, since when a busy app has kept their unsent creates and
+// updates waiting. where and arg select them by user_id.
+func busySinceTx(tx *sql.Tx, system, where string, arg any) (map[string]time.Time, error) {
+	rows, err := tx.Query(`SELECT user_id,busy_since FROM account_sync_events WHERE system_id=? AND `+where+` AND busy_since IS NOT NULL AND `+unsentSQL, system, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var id string
+		var since time.Time
+		if err := rows.Scan(&id, &since); err != nil {
+			return nil, err
+		}
+		if first, ok := out[id]; !ok || since.Before(first) {
+			out[id] = since
+		}
+	}
+	return out, rows.Err()
+}
+
+// keepBusySinceTx gives a create or update the waiting time of the ones it replaced, so that
+// frequent changes neither renew the wait nor hide an app that accepts nothing. A removal has a
+// schedule of its own. One by one: only what a busy app has refused has a time.
+func keepBusySinceTx(tx *sql.Tx, since map[string]time.Time, queued []queuedState) error {
+	for _, q := range queued {
+		at, ok := since[q.Resource]
+		if !ok || !q.Active {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE account_sync_events SET busy_since=? WHERE id=?`, at, q.Event); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReleaseIfBusy hands a claimed event back unsent, without spending an attempt, when its connector

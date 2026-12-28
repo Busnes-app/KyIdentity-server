@@ -146,6 +146,20 @@ func TestBusyWaitHasALimit(t *testing.T) {
 	}
 }
 
+// The last wait ends at busyLimit, however long the app asks for.
+func TestBusyWaitEndsAtTheLimit(t *testing.T) {
+	s := busyFixture(t, "app")
+	queueEvent(t, s, "ev", "app", "u", "user.updated", `{"active":true}`)
+	answer(t, s, claimOne(t, s), http.StatusServiceUnavailable, 0)
+	mustExec(t, s, `UPDATE account_sync_events SET busy_since=?`, time.Now().UTC().Add(-busyLimit+2*time.Minute))
+	mustExec(t, s, `UPDATE paired_systems SET busy_until=NULL`)
+	allDue(t, s)
+	answer(t, s, claimOne(t, s), http.StatusServiceUnavailable, busyLimit-time.Minute)
+	if attempts, busy, wait := eventRow(t, s, "ev"); attempts != 0 || !busy || wait > 2*time.Minute || wait < 2*time.Minute-3*time.Second {
+		t.Fatal(attempts, busy, wait)
+	}
+}
+
 func TestBusyAppGetsOneAtATime(t *testing.T) {
 	s := busyFixture(t, "app", "other")
 	for _, sys := range []string{"app", "other"} {
@@ -371,6 +385,67 @@ func TestOnlyBusyAnswersAreAnOutage(t *testing.T) {
 	answer(t, r.s, claimOne(t, r.s), http.StatusServiceUnavailable, 0)
 	r.pass(busySilence + outageOpensAfter + time.Minute)
 	r.mails(1, 0)
+}
+
+// Each change replaces the update that waits. It takes over the waiting time, so an app that
+// accepts nothing is reported and the attempts count from busyLimit on.
+func TestChangesDoNotRenewTheBusyWait(t *testing.T) {
+	for _, kind := range []string{"user", "group"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newOutageRig(t)
+			mustExec(t, r.s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,provisioned) VALUES(?,?,?,?,TRUE,1,TRUE)`, DefaultOrgID, "app", "x", kind)
+			change := func(active bool) {
+				t.Helper()
+				tx, err := r.s.db.Begin()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if err := queueDesiredStateTx(tx, desiredState{systemID: "app", resourceID: "x", kind: kind, active: active, payload: []byte(`{"active":true}`)}, time.Now().UTC()); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refuse := func() {
+				t.Helper()
+				mustExec(t, r.s, `UPDATE paired_systems SET busy_until=NULL`)
+				answer(t, r.s, claimOne(t, r.s), http.StatusServiceUnavailable, 0)
+			}
+			since := func() (at time.Time) {
+				t.Helper()
+				if err := r.s.db.QueryRow(`SELECT busy_since FROM account_sync_events`).Scan(&at); err != nil {
+					t.Fatal(err)
+				}
+				return at
+			}
+			change(true)
+			refuse()
+			for waited := time.Minute; waited <= 5*time.Minute; waited += time.Minute {
+				first := r.now.Add(-waited)
+				mustExec(t, r.s, `UPDATE account_sync_events SET busy_since=?`, first)
+				change(true)
+				refuse()
+				if at := since(); !at.Equal(first) {
+					t.Fatal("the change renewed the wait", waited, at, first)
+				}
+			}
+			r.pass(outageOpensAfter + time.Minute)
+			r.mails(1, 0)
+			mustExec(t, r.s, `UPDATE account_sync_events SET busy_since=?`, r.now.Add(-busyLimit-time.Hour))
+			change(true)
+			refuse()
+			if n := countRows(t, r.s, `SELECT COUNT(*) FROM account_sync_events WHERE attempts=1`); n != 1 {
+				t.Fatal("the attempt after the limit does not count")
+			}
+			// A removal has its own schedule.
+			change(false)
+			if n := countRows(t, r.s, `SELECT COUNT(*) FROM account_sync_events WHERE busy_since IS NOT NULL`); n != 0 {
+				t.Fatal("the removal took the waiting time over")
+			}
+		})
+	}
 }
 
 // A busy app that still takes deliveries is no outage before busyLimit.

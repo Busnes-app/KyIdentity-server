@@ -162,6 +162,8 @@ var orgSQLAllowlist = map[string]string{
 	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",
 	"Store.slowTurnSQL":                       "platform: how much a busy connector is sent at once, whoever the events are about",
 	"Store.waitForBusyTx":                     "platform: the dispatcher asks about the event it claimed, by its ID",
+	"busySinceTx":                             "platform: part of queueStateBatchTx",
+	"keepBusySinceTx":                         "platform: part of queueStateBatchTx",
 	"failingConnectorsTx":                     "platform: the state of a connector; its alert is raised per org by the caller",
 	"queueDeliveriesTx":                       "platform: the limit on alert mails counts every org's, as they share one mail relay",
 	"resetBehindSQL":                          "compares events of one connector and one account; an account has one org",

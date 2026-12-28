@@ -124,7 +124,8 @@ An app that can't take an event now answers `503`, with `Retry-After` if it know
 come back. KyIdentity treats that as "later", not as a failure:
 
 - A create or update waits and spends none of its five attempts, for up to 30 minutes from
-  the first `503`. After that each `503` counts like any other failed attempt.
+  the first `503`, whatever `Retry-After` says. After that each `503` counts like any other
+  failed attempt. A newer change to the same account or group takes over the time already waited.
 - The app gets no other create or update for the length of `Retry-After`, at least 5 seconds
   and at most a minute (10 seconds without the header). For five minutes after that it gets
   them one at a time.

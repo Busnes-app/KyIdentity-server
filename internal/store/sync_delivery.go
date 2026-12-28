@@ -242,11 +242,11 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	now := time.Now().UTC()
 	busy, waits := status != "delivered" && busyAnswer(ans), false
 	if busy {
-		until, werr := now, error(nil)
-		if waits, until, werr = s.waitForBusyTx(tx, ev.ID, ans.RetryAfter, now); werr != nil && !errors.Is(werr, sql.ErrNoRows) {
-			return werr
+		may, until, err := s.waitForBusyTx(tx, ev.ID, ans.RetryAfter, now)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
-		if waits {
+		if waits = may; waits {
 			status, attempts, next = "pending", ev.Attempts, &until
 		}
 	}
