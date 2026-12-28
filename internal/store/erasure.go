@@ -146,13 +146,16 @@ CREATE TRIGGER users_deleted_account AFTER DELETE ON users FOR EACH ROW EXECUTE 
 }
 
 // migrateEarlierDeletedAccounts fills deleted_accounts once with the accounts deleted before
-// version 69, from sync_resource_state, which outlives them. A state row is only ever written for
-// an account this server had, IDs are never reused, and a users row leaves by deletion alone: so
-// a recorded removal of somebody who has no account now is a deletion. Disabling records a removal
-// too, but keeps the account. Whoever has no recorded removal, or whose rows name more than one
-// org, stays unknown, and CheckPurge goes on refusing them. A deleted org's rows count: they
-// are kept (orgKeptTables). Rows are only added, and the version 69 trigger records a deletion
-// that runs beside this.
+// version 69, from sync_resource_state, which outlives them. In a customer or staff org such a
+// row proves an account: every writer takes the org from the users row, or copies it from a row
+// that did (resourceOrgTx), and refuses an ID it knows nowhere. Only the default org takes unknown
+// IDs, so it is left out; it never gets an erasure order (suiteOrgVisibleSQL). The revision says
+// nothing: a deletion told an app that had no row for the person at revision 0, and a resync
+// raises it. IDs are random and never reused, and a users row leaves by deletion alone, so a
+// removal on record of somebody who has no account now is a deletion; disabling keeps the account.
+// Whoever has no removal on record, or whose rows name more than one org, stays unknown, and
+// CheckPurge goes on refusing them. A deleted org's rows count: they are kept (orgKeptTables).
+// Rows are only added, and the version 69 trigger records a deletion that runs beside this.
 func migrateEarlierDeletedAccounts(tx *sql.Tx) error {
 	_, err := tx.Exec(`INSERT INTO deleted_accounts(user_id,org_id)
  SELECT st.resource_id,MIN(st.org_id) FROM sync_resource_state st
@@ -160,7 +163,7 @@ func migrateEarlierDeletedAccounts(tx *sql.Tx) error {
  AND NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=st.resource_id)
  GROUP BY st.resource_id
  HAVING COUNT(DISTINCT st.org_id)=1 AND SUM(CASE WHEN st.active THEN 0 ELSE 1 END)>0
- AND MIN(st.org_id) IN (SELECT id FROM orgs)
+ AND MIN(st.org_id) IN (SELECT id FROM orgs WHERE kind<>'default')
  ON CONFLICT DO NOTHING`)
 	return err
 }

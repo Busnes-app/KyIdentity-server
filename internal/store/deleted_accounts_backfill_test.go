@@ -128,6 +128,78 @@ func TestAccountsDeletedBeforeTheRecordAreFilledIn(t *testing.T) {
 	check("current_account other-holder", "home", "home-left", "other-holder")
 }
 
+// Both ways a state row got revision 0 at schema 68, through the code that wrote them. A
+// deletion told an app that had no row for the person: that is recorded. An event of somebody this
+// server never had an account for left a row too, and a resync then makes it look like a decided
+// removal: only the default org takes such an event, and nobody of that org is recorded.
+func TestEarlierDeletionsAreToldFromUnknownPeople(t *testing.T) {
+	s, upgrade := schemaBefore(t, 69)
+	erasureOrg(t, s, "home", map[string]string{"left": "active"})
+	tenancyExec(t, s, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','mail','suite_webhook','https://mail.test/cb','x','active')`)
+	// Today's code reads these columns of version 71, which adds only what is missing.
+	for _, column := range []string{"deleted_at BIGINT", "erase_after BIGINT", "deleted_status TEXT", "deleted_by TEXT"} {
+		tenancyExec(t, s, `ALTER TABLE users ADD COLUMN `+column)
+	}
+	revisions := func(id string) int {
+		t.Helper()
+		if n := rowCount(t, s, `SELECT COUNT(*) FROM sync_resource_state WHERE resource_id='`+id+`' AND NOT active`); n != 1 {
+			t.Fatalf("%d removals of %s on record, want 1", n, id)
+		}
+		return rowCount(t, s, `SELECT revision FROM sync_resource_state WHERE resource_id='`+id+`'`)
+	}
+
+	if err := (&OrgStore{s: s, org: "home"}).DeleteUserAtOnceForTest("home-left", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := revisions("home-left"); n != 0 {
+		t.Fatalf("the deletion has revision %d, want 0", n)
+	}
+
+	event := func(id string) error {
+		t.Helper()
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := insertResourceEventTx(tx, "mail", id, "user.updated", scimInactivePayload(id), 0, time.Now().UTC()); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err := event("nobody"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimDueSyncEvents(10, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if n := revisions("nobody"); n != 0 {
+		t.Fatalf("the event left revision %d, want 0", n)
+	}
+	if _, err := s.ResyncSystem("mail", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := revisions("nobody"); n == 0 {
+		t.Fatal("the resync did not raise the revision")
+	}
+
+	s = upgrade()
+	got, err := scanStrings(s.db.Query(`SELECT user_id||' '||org_id FROM deleted_accounts ORDER BY user_id`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"home-left home"}; !slices.Equal(got, want) {
+		t.Fatalf("recorded %q, want %q", got, want)
+	}
+	// A multi-tenant install has no default org, so there the event is refused.
+	tenancyExec(t, s, `DELETE FROM account_sync_events WHERE org_id='`+DefaultOrgID+`'`,
+		`DELETE FROM sync_resource_state WHERE org_id='`+DefaultOrgID+`'`,
+		`DELETE FROM orgs WHERE id='`+DefaultOrgID+`'`)
+	if err := event("nobody-else"); err == nil {
+		t.Fatal("an event of an unknown person was taken without a default org")
+	}
+}
+
 // How long the migration takes: KYIDENTITY_BACKFILL_ROWS deleted accounts, each with a state row.
 func TestEarlierDeletedAccountsDuration(t *testing.T) {
 	rows, _ := strconv.Atoi(os.Getenv("KYIDENTITY_BACKFILL_ROWS"))
