@@ -146,10 +146,11 @@ CREATE TRIGGER users_deleted_account AFTER DELETE ON users FOR EACH ROW EXECUTE 
 }
 
 // migrateEarlierDeletedAccounts fills deleted_accounts once with the accounts deleted before
-// version 69, from sync_resource_state, which outlives them. A state row is only ever written for
-// an account this server had, IDs are never reused, and a users row leaves by deletion alone: so
-// a recorded removal of somebody who has no account now is a deletion. Disabling records a removal
-// too, but keeps the account. Whoever has no recorded removal, or whose rows name more than one
+// version 69, from sync_resource_state, which outlives them. A revision above 0 is a state this
+// server decided for an account it had (recordStatesTx); at 0 the row only keeps the version of an
+// outbox event or remote mapping, and proves no account. IDs are random and never reused, and a
+// users row leaves by deletion alone: so a decided removal of somebody who has no account now is
+// a deletion. Disabling records a removal too, but keeps the account. Whoever has no recorded removal, or whose rows name more than one
 // org, stays unknown, and CheckPurge goes on refusing them. A deleted org's rows count: they
 // are kept (orgKeptTables). Rows are only added, and the version 69 trigger records a deletion
 // that runs beside this.
@@ -159,7 +160,7 @@ func migrateEarlierDeletedAccounts(tx *sql.Tx) error {
  WHERE st.kind='user' AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=st.resource_id)
  AND NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=st.resource_id)
  GROUP BY st.resource_id
- HAVING COUNT(DISTINCT st.org_id)=1 AND SUM(CASE WHEN st.active THEN 0 ELSE 1 END)>0
+ HAVING COUNT(DISTINCT st.org_id)=1 AND SUM(CASE WHEN NOT st.active AND st.revision>0 THEN 1 ELSE 0 END)>0
  AND MIN(st.org_id) IN (SELECT id FROM orgs)
  ON CONFLICT DO NOTHING`)
 	return err

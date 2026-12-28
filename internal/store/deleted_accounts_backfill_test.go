@@ -71,6 +71,8 @@ func TestAccountsDeletedBeforeTheRecordAreFilledIn(t *testing.T) {
 	state("other", "files", "two-orgs", "user", false)
 	state("other", "mail", "other-left", "user", false)
 	state("gone", "mail", "gone-left", "user", false)
+	// An event of nobody this server had an account for: the row keeps its version, no more.
+	tenancyExec(t, s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision) VALUES('home','mail','home-event','user',FALSE,0)`)
 	tenancyExec(t, s, `INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES('home-erased','home',1,CURRENT_TIMESTAMP)`,
 		`DELETE FROM users WHERE id IN ('home-left','home-onesided','home-erased','home-heldon','home-unseen','other-left','gone-left')`)
 	end := func(s *Store, org string) {
@@ -122,7 +124,7 @@ func TestAccountsDeletedBeforeTheRecordAreFilledIn(t *testing.T) {
 
 	end(s, "home") // an org that was active at the upgrade and ends later
 	check("", "home", "home-left", "home-onesided", "home-erased", "home-off", "home-stays", "home-holder")
-	for _, id := range []string{"nobody", "other-left", "gone-left", "two-orgs", "home-heldon", "home-unseen", "home-team"} {
+	for _, id := range []string{"nobody", "other-left", "gone-left", "two-orgs", "home-heldon", "home-unseen", "home-team", "home-event"} {
 		check("unknown_member "+id, "home", "home-left", id)
 	}
 	check("current_account other-holder", "home", "home-left", "other-holder")
