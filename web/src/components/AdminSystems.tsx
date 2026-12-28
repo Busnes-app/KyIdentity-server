@@ -70,7 +70,7 @@ const PRESET_METADATA: Record<
 };
 
 /** A legacy or unknown type: delivery pauses until an administrator picks a protocol. */
-const needsReview = (s: PairedSystem) => !['scim', 'active_directory', 'suite_webhook', 'kypost', 'kypasswords', 'kybookmarks', 'kynotes'].includes(s.systemType);
+export const needsReview = (s: PairedSystem) => !['scim', 'active_directory', 'suite_webhook', 'kypost', 'kypasswords', 'kybookmarks', 'kynotes'].includes(s.systemType);
 
 /** The connections a restored KyPost can ask for signed evidence: its own type, or the webhook linked to its app. */
 export const signsRecovery = (s: PairedSystem, mailSystemId: string) => s.systemType === 'kypost' || s.systemType === 'suite_webhook' && s.id === mailSystemId;
@@ -78,7 +78,9 @@ export const signsRecovery = (s: PairedSystem, mailSystemId: string) => s.system
 /** Why the server would refuse to sign for this connection whatever is asked; '' when it wouldn't. */
 export const recoveryRefusal = (s: PairedSystem) => s.provisioningHold ? 'held after a restore' : s.status === 'disabled' ? 'connection disabled' : '';
 
-export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false }) => {
+/** `operations` is the hosted server's repair page: its rollout makes the connections, so they can't be
+ * added, changed or removed there, and their addresses aren't shown. */
+export const AdminSystems: React.FC<{ canSign?: boolean; operations?: boolean }> = ({ canSign = false, operations = false }) => {
   const [recoverySystem, setRecoverySystem] = useState<PairedSystem | null>(null);
   const [mailSystemId, setMailSystemId] = useState('');
   const [deliverySystem, setDeliverySystem] = useState<PairedSystem | null>(null);
@@ -258,12 +260,13 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
       {stepUpPrompt}
       <div className="page-header">
         <div>
-          <h1 className="page-title">Suite sync</h1>
+          <h1 className="page-title">{operations ? 'Operations' : 'Suite sync'}</h1>
+          {operations && <p>Repairs for the account changes this server sends to each app.</p>}
         </div>
-        <button className="primary-btn sm" onClick={handleOpenModal}>
+        {!operations && <button className="primary-btn sm" onClick={handleOpenModal}>
           <Plus size={14} />
           <span>Connect service</span>
-        </button>
+        </button>}
       </div>
       {listError && <div className="alert-box error" role="alert">{listError}<button className="secondary-btn sm" onClick={fetchSystems}>Retry</button></div>}
 
@@ -278,7 +281,7 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
             <tr>
               <th>Name</th>
               <th>Type</th>
-              <th>Destination URL</th>
+              {!operations && <th>Destination URL</th>}
               <th>Sync status</th>
               <th>Last synced</th>
               <th className="text-right"><span className="sr-only">Actions</span></th>
@@ -287,8 +290,8 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
           <tbody>
             {systems?.length === 0 ? (
               <tr>
-                <td colSpan={6} className="text-center py-5 text-muted">
-                  No downstream services connected yet. Click <strong>Connect service</strong> to connect a service.
+                <td colSpan={operations ? 5 : 6} className="text-center py-5 text-muted">
+                  {operations ? 'No app is connected yet.' : <>No downstream services connected yet. Click <strong>Connect service</strong> to connect a service.</>}
                 </td>
               </tr>
             ) : (
@@ -317,7 +320,7 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
                   <td data-label="Type">
                     <span className="font-mono badge-type">{s.systemType}</span>
                   </td>
-                  <td data-label="Destination URL"><UrlCell values={[s.callbackUrl]} /></td>
+                  {!operations && <td data-label="Destination URL"><UrlCell values={[s.callbackUrl]} /></td>}
                   <td data-label="Sync status" className="cell-badges">
                     {s.groupsEnabled && <span className="badge-type">Groups</span>}
                     {needsReview(s) && <span className="ky-status" data-ky-status="warning">Protocol review required — delivery paused</span>}
@@ -347,13 +350,13 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
                   <td data-label="Actions" className="text-right">
                     <SystemRowActions
                       system={s}
-                      onConnection={() => openConnection(s)}
+                      onConnection={operations ? undefined : () => openConnection(s)}
                       onDeliveries={() => setDeliverySystem(s)}
                       onProvisioning={() => setProvisioningSystem(s)}
                       onTest={() => testConnection(s)}
                       onResync={() => handleTriggerResync(s)}
                       onRecovery={canSign && signsRecovery(s, mailSystemId) ? () => setRecoverySystem(s) : undefined}
-                      onDelete={() => handleDeleteSystem(s)}
+                      onDelete={operations ? undefined : () => handleDeleteSystem(s)}
                     />
                   </td>
                 </tr>
@@ -513,14 +516,15 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
 /** Every row action behind one quiet ⋯ menu, so the table keeps one narrow actions column. */
 export const SystemRowActions: React.FC<{
   system: PairedSystem;
-  onConnection: () => void;
+  /** Absent on a hosted server, like onDelete: its rollout makes the connections. */
+  onConnection?: () => void;
   onDeliveries: () => void;
   onProvisioning: () => void;
   onTest: () => void;
   onResync: () => void;
   /** Absent where there is nothing to sign, or nobody who may. */
   onRecovery?: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
 }> = ({ system: s, onConnection, onDeliveries, onProvisioning, onTest, onResync, onRecovery, onDelete }) => {
   const menuId = useId();
   const review = needsReview(s);
@@ -533,7 +537,7 @@ export const SystemRowActions: React.FC<{
       <div id={menuId} popover="auto" className="row-actions-menu" role="group" aria-label={`More actions for ${s.name}`} onClickCapture={event => {
         if (event.target instanceof Element && event.target.closest('button')) event.currentTarget.hidePopover();
       }}>
-        {(review || s.systemType === 'scim' || s.systemType === 'active_directory') && <button type="button" className="row-action" onClick={onConnection}>
+        {onConnection && (review || s.systemType === 'scim' || s.systemType === 'active_directory') && <button type="button" className="row-action" onClick={onConnection}>
           <Settings size={15} aria-hidden="true" />{review ? 'Review connection' : s.systemType === 'active_directory' ? 'Directory settings' : 'Connection settings'}
         </button>}
         <button type="button" className="row-action" onClick={onDeliveries}>
@@ -551,9 +555,9 @@ export const SystemRowActions: React.FC<{
         {onRecovery && <button type="button" className="row-action" disabled={refusal !== ''} onClick={onRecovery}>
           <FileKey size={15} aria-hidden="true" />{refusal ? `Sign for a recovery: ${refusal}` : 'Sign for a recovery'}
         </button>}
-        <button type="button" className="row-action danger" onClick={onDelete}>
+        {onDelete && <button type="button" className="row-action danger" onClick={onDelete}>
           <Trash2 size={15} aria-hidden="true" />Disconnect
-        </button>
+        </button>}
       </div>
     </div>
   );

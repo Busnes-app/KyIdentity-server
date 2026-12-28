@@ -851,6 +851,30 @@ func (s *Store) SyncBacklog(systemID string) (SyncBacklog, error) {
 	return b, err
 }
 
+// SystemBacklog counts what one connector's app has not taken yet: Refused is what it answered
+// with a permanent refusal, Waiting the rest.
+type SystemBacklog struct{ Waiting, Refused int }
+
+// SystemBacklogs returns the undelivered work of every connector that has some.
+func (s *Store) SystemBacklogs() (map[string]SystemBacklog, error) {
+	rows, err := s.rdb.Query(`SELECT system_id, SUM(CASE WHEN refused_at IS NULL THEN 1 ELSE 0 END), SUM(CASE WHEN refused_at IS NULL THEN 0 ELSE 1 END)
+ FROM account_sync_events WHERE status IN ('pending','failed') GROUP BY system_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]SystemBacklog{}
+	for rows.Next() {
+		var id string
+		var b SystemBacklog
+		if err := rows.Scan(&id, &b.Waiting, &b.Refused); err != nil {
+			return nil, err
+		}
+		out[id] = b
+	}
+	return out, rows.Err()
+}
+
 // prepareSyncDeliveryTx runs only after durable-fence exclusion. Wire ordering belongs
 // to deliveries, not desired-state supersession: a reset consumes a version without
 // making an exhausted create/update appear obsolete. Persist once so retries/restarts

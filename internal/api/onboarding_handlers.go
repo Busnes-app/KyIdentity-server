@@ -473,7 +473,11 @@ func (h *OnboardingHandler) GetMail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-	writeGroupJSON(w, settings.View())
+	view := settings.View()
+	if h.multiTenant {
+		view.Host, view.Username = "", ""
+	}
+	writeGroupJSON(w, view)
 }
 
 func (h *OnboardingHandler) PutMail(w http.ResponseWriter, r *http.Request) {

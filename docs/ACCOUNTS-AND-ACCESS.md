@@ -351,6 +351,9 @@ on that user's next call without waiting for their session to end.
 | Auditor | Read every administration page: users, groups, app connections, provisioning, connectors, clients, policies, mail settings, backup status, audit log | Change anything, including step-up protected writes and the recovery capsule export |
 | App owner (per app) | List users and groups to pick principals; see the owned app's access, roles and access explanations; assign users and groups to the app; create and delete its roles and map principals to them; decide access requests for the app | See or touch any other app; change the app's access mode, authentication policy, claim switches, links, OAuth credentials or provisioning connection |
 
+On a hosted (multi-tenant) server the deployment sets the app connections, so nobody deletes an
+app's role or decides an access request there.
+
 Everyone holding a delegation falls under the *administrators* MFA enrollment policy
 from the moment it is granted: a required policy restricts their session until they
 enrol, and a user who cannot satisfy it cannot be delegated to. Nobody but a global

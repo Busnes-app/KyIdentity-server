@@ -63,14 +63,10 @@ func TestHostedSessionCeilingHTTP(t *testing.T) {
 			t.Fatalf("PUT auth-policy 8h/24h: %d %s", res.Code, res.Body.String())
 		}
 
-		// POST/PUT /api/admin/proxy-apps refuses > 24h in multi mode.
+		// Proxy apps are not part of the hosted service.
 		if res := adminRequest(t, srv, "POST", "/api/admin/proxy-apps", admin,
-			`{"name":"Edge","host":"edge.example.test","sessionSeconds":86401}`); res.Code != http.StatusBadRequest {
-			t.Fatalf("POST proxy-apps >24h: %d %s, want 400", res.Code, res.Body.String())
-		}
-		if res := adminRequest(t, srv, "POST", "/api/admin/proxy-apps", admin,
-			`{"name":"Edge","host":"edge.example.test","sessionSeconds":86400}`); res.Code != http.StatusCreated {
-			t.Fatalf("POST proxy-apps 24h: %d %s, want 201", res.Code, res.Body.String())
+			`{"name":"Edge","host":"edge.example.test","sessionSeconds":86400}`); res.Code != http.StatusNotFound {
+			t.Fatalf("POST proxy-apps: %d %s, want 404", res.Code, res.Body.String())
 		}
 
 		// Login cookies: normal <= 24h, export-only <= 1h, idle slide and absolute cap enforced.

@@ -183,7 +183,7 @@ func TestOnlyReplacingAnAuthenticatorAppEndsSiblingSessions(t *testing.T) {
 // status it does not know.
 func TestLogoutViewSaysWhatWaitsForItsApp(t *testing.T) {
 	t.Parallel()
-	views := logoutViews([]store.LogoutDelivery{{Status: "queued", Waiting: true}, {Status: "queued"}}, true)
+	views := logoutViews([]store.LogoutDelivery{{Status: "queued", Waiting: true}, {Status: "queued"}}, true, false)
 	if !views[0].Waiting || views[0].Status != "queued" || views[1].Waiting {
 		t.Fatalf("views = %+v", views)
 	}

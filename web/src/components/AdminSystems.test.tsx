@@ -42,6 +42,14 @@ describe('suite sync row actions', () => {
   });
 });
 
+describe('hosted repairs', () => {
+  it('leave out what the deployment sets: the connection itself', () => {
+    const repairs = (s: PairedSystem) => actions(renderToStaticMarkup(<SystemRowActions system={s} onDeliveries={none} onProvisioning={none} onTest={none} onResync={none} />));
+    expect(repairs(system)).toEqual(['Deliveries', 'Provisioning', 'Test connection', 'Resync directory']);
+    expect(repairs({ ...system, systemType: 'custom' })).toEqual(['Deliveries', 'Provisioning', 'Resync directory']);
+  });
+});
+
 describe('url cell', () => {
   it('truncates one line and keeps every URL in the title', () => {
     const html = renderToStaticMarkup(<UrlCell values={['https://yard.urlxl.us:30443/api/sso/kyidentity/callback', 'https://yard.urlxl.com/cb']} />);

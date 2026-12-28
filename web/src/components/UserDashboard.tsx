@@ -138,7 +138,7 @@ const Applications: React.FC<UserDashboardProps> = ({ user, onNavigateToDevices,
       {loadFailed && <LauncherLoadError retry={load} />}
       {launcher && apps.length === 0 && (
         <p className="app-empty">
-          {user.role === 'admin'
+          {user.role === 'admin' && user.keyringEligible === undefined
             ? 'No applications are available to you. Manage assignments under App connections.'
             : 'No applications are available to you. Ask an administrator for access.'}
         </p>

@@ -82,6 +82,9 @@ func (s *Server) hrStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"internal_error"}`, 500)
 		return
 	}
+	if s.cfg.Tenancy == "multi" {
+		c.WritebackURL = "" // as hosted_views.go
+	}
 	writeGroupJSON(w, map[string]any{"connection": c, "workers": workers, "offset": offset})
 }
 

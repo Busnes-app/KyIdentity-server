@@ -305,6 +305,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.AlertRecipientCount":                     "platform: the install-wide alert recipients, by the IDs in the alert settings; answers a number only",
 	"Store.CountRefusedRemovals":                    "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.ListRefusedRemovals":                     "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"Store.SystemBacklogs":                          "platform: the provisioning worker and its admin views (platform routes), over every org; counts only",
 	"Store.stuckWorkSQL":                            "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"recordAnswerTx":                                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.ForwardSessionFor":                       "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",

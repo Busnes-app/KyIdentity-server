@@ -1,8 +1,8 @@
 import React, { Fragment, useEffect, useState } from 'react';
-import { User } from '../types';
+import { Access, User, canAdminister } from '../types';
 import { LicenseFooter } from './LicenseFooter';
 import { useBranding } from '../branding';
-import { Shield, LayoutGrid, Settings, Users, UsersRound, RefreshCw, Key, FileText, Archive, LogOut, Mail, Database, Inbox, Bell, ChevronRight, AppWindow, Palette, Globe, AtSign } from 'lucide-react';
+import { Shield, LayoutGrid, Settings, Users, UsersRound, RefreshCw, Key, FileText, Archive, LogOut, Mail, Database, Inbox, Bell, ChevronRight, AppWindow, Palette, Globe, AtSign, Building2, Wrench } from 'lucide-react';
 import { names, profile } from '../brand';
 
 interface SidebarProps {
@@ -43,6 +43,28 @@ export const ADMIN: Section[] = [
     ['admin-mail', 'Mail delivery', Mail],
     ['admin-branding', 'Branding', Palette],
     ['admin-suite', 'Suite settings', Globe],
+  ]],
+];
+
+/**
+ * The staff pages of a hosted server. What its rollout or deployment sets has no page here:
+ * app connections, OAuth clients, inbound SCIM, access requests, backups, mail, branding and
+ * suite settings.
+ */
+export const HOSTED_ADMIN: Section[] = [
+  ['Directory', [
+    ['admin-orgs', 'Organisations', Building2],
+    ['admin-users', 'Users', Users],
+    ['admin-groups', 'Groups', UsersRound],
+  ]],
+  ['Security', [
+    ['admin-enrollment', 'Sign-in policies', Shield],
+    ['admin-audit', 'Audit log', FileText],
+    ['admin-alerts', 'Alerts', Bell],
+  ]],
+  ['System', [
+    ['admin-systems', 'Suite sync', RefreshCw],
+    ['admin-operations', 'Operations', Wrench],
     ['admin-domains', 'Email domains', AtSign],
   ]],
 ];
@@ -66,22 +88,42 @@ const SignOut: React.FC<{ onLogout: () => void }> = ({ onLogout }) => (
   </button>
 );
 
+/** Only a hosted server sends keyringEligible. */
+export const isHosted = (user: User) => user.keyringEligible !== undefined;
+
+// Pages of a hosted server an auditor or the helpdesk can read. The server keeps the others to
+// administrators, because they cover every organisation at once.
+const AUDITOR_PAGES = ['admin-orgs', 'admin-users', 'admin-groups', 'admin-audit', 'admin-alerts'];
+const HELPDESK_PAGES = ['admin-orgs', 'admin-users'];
+
+const only = (sections: Section[], allowed: (tab: string) => boolean) =>
+  sections.map(([title, items]): Section => [title, items.filter(([tab]) => allowed(tab))]).filter(([, items]) => items.length > 0);
+
 /** Navigation is a convenience; the server enforces every route. */
-function adminSections({ access: a, keyringEligible }: User): Section[] {
+export function adminSections(user: User): Section[] {
+  const a: Access | undefined = user.access;
   if (!a) return [];
-  // Only a hosted server sends keyringEligible; its operator runs the backups there, and only
-  // its staff administrators look after customers' email domains.
-  if (a.admin || a.auditor) {
-    const elsewhere = keyringEligible === undefined ? ['admin-domains'] : a.admin ? ['admin-backup'] : ['admin-backup', 'admin-domains'];
-    return ADMIN.map(([title, items]): Section => [title, items.filter(([tab]) => !elsewhere.includes(tab))]);
+  if (isHosted(user)) {
+    return only(HOSTED_ADMIN, tab => a.admin || (a.auditor && AUDITOR_PAGES.includes(tab)) || (a.helpdesk && HELPDESK_PAGES.includes(tab)));
   }
-  const allowed = (tab: string) => (tab === 'admin-users' && a.helpdesk) || ((tab === 'admin-app-registry' || tab === 'admin-requests') && a.appOwner.length > 0);
-  return ADMIN.map(([title, items]): Section => [title, items.filter(([tab]) => allowed(tab))]).filter(([, items]) => items.length > 0);
+  if (a.admin || a.auditor) return ADMIN;
+  return only(ADMIN, tab => (tab === 'admin-users' && a.helpdesk) || ((tab === 'admin-app-registry' || tab === 'admin-requests') && a.appOwner.length > 0));
+}
+
+/**
+ * Whether an administration page opens for this person: `hidden` when this server has no such
+ * page, `denied` when it isn't for them. A self-hosted delegate still reaches a page by its
+ * address, and the server answers for it.
+ */
+export function pageAccess(user: User, tab: string): 'ok' | 'hidden' | 'denied' {
+  const has = (sections: Section[]) => sections.some(([, items]) => items.some(([t]) => t === navTab(tab)));
+  if (!has(isHosted(user) ? HOSTED_ADMIN : ADMIN)) return 'hidden';
+  return (isHosted(user) ? has(adminSections(user)) : canAdminister(user.access)) ? 'ok' : 'denied';
 }
 
 function roleLabel(user: User): string | null {
   if (user.role === 'admin') return 'Administrator';
-  if (adminSections(user).length > 0) return 'Delegated administrator';
+  if (canAdminister(user.access)) return 'Delegated administrator';
   return profile === 'krotri' ? null : 'Everyday account';
 }
 

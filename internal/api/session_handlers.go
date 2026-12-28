@@ -18,6 +18,8 @@ type SessionHandler struct {
 	store      *store.Store
 	audit      *audit.Logger
 	middleware *MiddlewareManager
+	// multiTenant leaves receiver hosts out of delivery errors.
+	multiTenant bool
 }
 
 func NewSessionHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager) *SessionHandler {
@@ -58,7 +60,7 @@ func (h *SessionHandler) writeInventory(w http.ResponseWriter, org *store.OrgSto
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-	logouts := logoutViews(deliveries, admin)
+	logouts := logoutViews(deliveries, admin, h.multiTenant)
 	views := make([]sessionView, 0, len(sessions))
 	for _, s := range sessions {
 		views = append(views, sessionView{
@@ -72,13 +74,17 @@ func (h *SessionHandler) writeInventory(w http.ResponseWriter, org *store.OrgSto
 }
 
 // logoutViews is the only shape a delivery leaves the server in: never the claim token,
-// the client-scoped sid or the receiver URI, and the transport error only for admins.
-func logoutViews(deliveries []store.LogoutDelivery, admin bool) []logoutDeliveryView {
+// the client-scoped sid or the receiver URI, and the transport error only for admins,
+// without its text on a hosted server.
+func logoutViews(deliveries []store.LogoutDelivery, admin, hosted bool) []logoutDeliveryView {
 	out := make([]logoutDeliveryView, 0, len(deliveries))
 	for _, d := range deliveries {
 		v := logoutDeliveryView{ID: d.ID, ClientID: d.ClientID, ClientName: d.ClientName, Status: d.Status, Waiting: d.Waiting, Attempts: d.Attempts, NextAttemptAt: d.NextAttemptAt, UpdatedAt: d.UpdatedAt}
 		if admin {
 			v.LastError = d.LastError
+			if hosted {
+				v.LastError = hostedLogoutError(d.LastError)
+			}
 		}
 		out = append(out, v)
 	}

@@ -2,7 +2,7 @@ import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api';
-import { initialOrg, loadRestoreHolds, OrgPickerView, parseRestoreHolds, parseStaffOrgs, RestoreHoldsNotice, type StaffOrg } from './OrgPicker';
+import { CurrentOrg, initialOrg, loadRestoreHolds, NotStaff, OrgPickerView, OrgSummary, parseRestoreHolds, parseStaffOrgs, RestoreHoldsNotice, type StaffOrg } from './OrgPicker';
 
 const staff: StaffOrg = { id: 's', name: 'Staff', kind: 'staff', status: 'active', billingRef: '', seatsUsed: 1, maxSeats: 0 };
 
@@ -14,7 +14,7 @@ describe('org picker', () => {
   // The admin pages wait for a selection; no failure may leave them waiting for ever.
   it('leaves no selection, and the pages free, when there is none to make', async () => {
     expect(await initialOrg(() => Promise.reject(new ApiError(404, { error: 'not_found' })))).toEqual({ org: null, error: null });
-    expect(await initialOrg(() => Promise.reject(new ApiError(403, { error: 'forbidden' })))).toEqual({ org: null, error: 'forbidden' });
+    expect(await initialOrg(() => Promise.reject(new ApiError(403, { error: 'forbidden' })))).toEqual({ org: null, error: 'forbidden', denied: true });
     expect(await initialOrg(() => Promise.reject(new Error('offline')))).toEqual({ org: null, error: 'offline' });
     expect(await initialOrg(() => Promise.resolve([]))).toEqual({ org: null, error: 'No staff organisation found.' });
   });
@@ -61,6 +61,16 @@ describe('org picker', () => {
     expect(missing(1)).not.toContain('held after a restore');
     expect(missing(9)).toContain('Only the first 1 reports are shown.');
     for (const bad of [null, {}, { ...answer, orgs: [{ id: 'a' }] }, { ...answer, unknown_orgs: [{ ...lost, used_bytes: '5' }] }]) expect(() => parseRestoreHolds(bad)).toThrow();
+  });
+
+  it('says plainly on a hosted server who the pages are for and which organisation they show', () => {
+    expect(renderToStaticMarkup(createElement(NotStaff))).toMatch(/role="alert".*Ask a staff administrator for access/);
+    const current = (org: StaffOrg | null, error: string | null) => renderToStaticMarkup(createElement(CurrentOrg, { org, error, onChange: () => {} }));
+    expect(current(staff, null)).toContain('Working in <strong>Staff (staff)</strong>');
+    expect(current(null, 'offline')).toMatch(/offline.*No organisation selected.*Find an organisation/);
+    const customer = { ...staff, id: 'c1', name: 'Acme', kind: 'customer', billingRef: 'cus_1', seatsUsed: 3, maxSeats: 5 };
+    const summary = renderToStaticMarkup(createElement(OrgSummary, { org: customer, pages: [{ tab: 'admin-users', label: 'Users' }], open: () => {} }));
+    for (const text of ['Acme', 'c1', 'Customer', 'Active', '3 of 5 used', 'cus_1', '>Users</button>']) expect(summary).toContain(text);
   });
 
   it('refuses a malformed list', () => {

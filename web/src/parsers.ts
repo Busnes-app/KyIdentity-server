@@ -411,6 +411,8 @@ export function parsePairedSystems(value: unknown): PairedSystem[] {
       groupsEnabled: bool(s, 'groupsEnabled'),
       provisioningHold: bool(s, 'provisioningHold'),
       reconcileHours: s.reconcileHours === undefined ? 0 : directoryCount(s, 'reconcileHours'),
+      waiting: s.waiting === undefined ? undefined : directoryCount(s, 'waiting'),
+      refused: s.refused === undefined ? undefined : directoryCount(s, 'refused'),
     };
   });
 }

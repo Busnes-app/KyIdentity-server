@@ -2052,3 +2052,15 @@ details.settings-section > :not(summary) { margin: 0 1.25rem 1rem; }
 .domain-exception .form-group { margin: 0; }
 .domain-exception .primary-btn { justify-self: start; }
 @media (min-width: 701px) { .domain-record .connection-details { align-items: center; } }
+
+/* Staff organisation finder and summary. */
+.settings-card { padding: 1rem 1.25rem; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 1.25rem; }
+.settings-card h2 { font-size: var(--ky-type-section); font-weight: 600; margin: 0 0 0.75rem; }
+.settings-card .action-buttons-wrap { flex-wrap: wrap; justify-content: flex-start; margin-top: 1rem; }
+.org-find { flex-wrap: wrap; gap: 0.5rem; }
+.org-find label { flex: 1 0 100%; }
+.org-find input { flex: 1 1 10rem; min-width: 0; width: auto; }
+.org-results { list-style: none; margin: 1rem 0 0; padding: 0; }
+.org-results li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.org-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0 0 0.75rem; margin-bottom: 1.25rem; }
+.org-bar p { margin: 0; }

@@ -709,3 +709,35 @@ func TestSyncBacklogFailsWorkBehindAbandonedAttempt(t *testing.T) {
 		t.Fatalf("resumed backlog = %+v", b)
 	}
 }
+
+// Suite sync's read-only counts: delivered work counts nowhere, refused work never as waiting.
+func TestSystemBacklogs(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	for _, id := range []string{"busy", "idle"} {
+		if err := s.CreatePairedSystem(&PairedSystem{ID: id, Name: id, SystemType: "scim", CallbackURL: "https://example.com/scim", Status: "active"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range []struct {
+		id, system, status string
+		refused            any
+	}{
+		{"a", "busy", "pending", nil},
+		{"b", "busy", "failed", nil},
+		{"c", "busy", "failed", time.Now().UTC()},
+		{"d", "busy", "delivered", nil},
+		{"e", "idle", "delivered", nil},
+	} {
+		if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: e.id, SystemID: e.system, UserID: u.ID, EventType: "user.updated", PayloadJSON: `{}`, Status: "pending"}); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `UPDATE account_sync_events SET status=?, refused_at=? WHERE id=?`, e.status, e.refused, e.id)
+	}
+	got, err := s.SystemBacklogs()
+	if err != nil || len(got) != 1 || got["busy"] != (SystemBacklog{Waiting: 2, Refused: 1}) {
+		t.Fatalf("SystemBacklogs = %+v, %v", got, err)
+	}
+}

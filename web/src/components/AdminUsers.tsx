@@ -41,7 +41,7 @@ const DISABLING_ENDS = `Disabling signs this person out of every app and ends th
 export const MemberAppsField: React.FC<{ apps: readonly MemberApp[]; withheld: readonly string[]; unavailable: boolean; disabled: boolean; onChange: (withheld: string[]) => void }> = ({ apps, withheld, unavailable, disabled, onChange }) => (
   <fieldset className="form-group">
     <legend className="form-label">Apps</legend>
-    {unavailable && <p className="text-muted">The new member gets no apps automatically, because this server’s billing portal client is not set up. Assign apps with Manage access under App connections.</p>}
+    {unavailable && <p className="text-muted">The new member gets no apps automatically, because this server’s billing portal client is not set up. Ask the operator of this server to assign them.</p>}
     {!unavailable && apps.length === 0 && <p className="text-muted">No apps are enabled for this organisation yet.</p>}
     {apps.map(a => (
       <div key={a.id}><label>
@@ -50,7 +50,7 @@ export const MemberAppsField: React.FC<{ apps: readonly MemberApp[]; withheld: r
         {a.name || a.id}{a.everyone && ' (open to every member)'}
       </label></div>
     ))}
-    {apps.length > 0 && <p className="text-muted">The new member can open the ticked apps. To change this later, use Manage access under App connections.</p>}
+    {apps.length > 0 && <p className="text-muted">The new member can open the ticked apps. The operator of this server can change this later.</p>}
   </fieldset>
 );
 

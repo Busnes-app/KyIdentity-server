@@ -23,5 +23,5 @@ func (h *AdminHandler) UserOffboarding(w http.ResponseWriter, r *http.Request) {
 	writeGroupJSON(w, struct {
 		*store.Offboarding
 		Logouts []logoutDeliveryView `json:"logouts"`
-	}{off, logoutViews(off.Logouts, true)})
+	}{off, logoutViews(off.Logouts, true, h.multiTenant)})
 }
