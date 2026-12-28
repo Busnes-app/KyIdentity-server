@@ -77,9 +77,11 @@ failed or refused scheduled access removal, a database that looks restored while
 (`database_rewound`, a platform alert to every staff administrator, or to the configured recipients
 on a single-tenant install; it closes with `fence-restored-database`, [RESTORE.md](RESTORE.md)),
 an erasure order for KyPost that KyIdentity did not sign
-(`purge_refused`, one per organisation, and one for all requests that are malformed or name an unknown organisation, issuer or app; mailed to every staff administrator, at most once in four hours;
+(`purge_refused`, one per organisation, and one for all requests that are malformed or name an unknown organisation, issuer or app; mailed to every staff administrator, at most once in four hours; the same order refused again
+adds to the count and isn't mailed again, also after an acknowledgement, until it has been quiet for seven days;
 [reasons](SUITE-DIRECTORY.md#post-apisuitepurge-orders)), and outages (a connector whose deliveries are failing,
-given up, a removal still retrying after five attempts or blocked past recovery, a client that has refused a back-channel logout for 15 minutes). Every audit insert
+given up, a removal still retrying after five attempts or blocked past recovery, a connector that has answered busy for 30 minutes or
+took nothing while busy, a client that has refused a back-channel logout for 15 minutes). Every audit insert
 queues its id through a trigger, the evaluator writes alerts and drains the queue in one
 transaction, and a worker goroutine of its own runs it every few seconds with a bounded
 pass, so a crash can repeat work but never skip a trigger, a stuck relay never delays
@@ -87,8 +89,11 @@ provisioning or expiry follow-up, and history recorded before this version is no
 re-alerted.
 Repeats fold into one open alert per rule and subject with a count; an acknowledged
 alert reopens on the next occurrence rather than hiding it; an outage stays one alert
-for its whole duration, resolves itself when deliveries succeed again, and a later
-failure opens a fresh one. Alert text names the account (by ID), connector or app and nothing
+for its whole duration. It opens once the failure has lasted three minutes and resolves
+after five minutes without one, so a connector that fails on and off gives one alert, and
+a later failure opens a fresh one. The mail that an outage is over goes out only if its
+opening was mailed. At most ten opening mails per rule are sent in an hour; later alerts
+are on the page only. An approved MFA reset is always mailed. Alert text names the account (by ID), connector or app and nothing
 else (alerts from before schema version 70 got a general text at the upgrade): the audit details behind it, and any recovery code or credential, never reach the
 alert, the mail or the page. Recipients (`PUT /api/admin/alerts/settings`, administrators
 with step-up, usernames on the wire) must be administrators or auditors when configured

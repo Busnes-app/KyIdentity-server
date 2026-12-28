@@ -159,6 +159,14 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
+	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",
+	"Store.slowTurnSQL":                       "platform: how much a busy connector is sent at once, whoever the events are about",
+	"Store.waitForBusyTx":                     "platform: the dispatcher asks about the event it claimed, by its ID",
+	"busySinceTx":                             "platform: part of queueStateBatchTx",
+	"keepBusySinceTx":                         "platform: part of queueStateBatchTx",
+	"failingConnectorsTx":                     "platform: the state of a connector; its alert is raised per org by the caller",
+	"queueDeliveriesTx":                       "platform: the limit on alert mails counts every org's, as they share one mail relay",
+	"resetBehindSQL":                          "compares events of one connector and one account; an account has one org",
 	"Store.AccountTokenUser":                  "pre-org registration: the hashed token identifies its own user; compare only that user's current primary",
 	"appUsernameSQL":                          "the outer user is its caller's; it asks only whether an older account of any org has an ID that begins the same",
 	"issueActivationTx":                       "keyed by the user its caller admitted in the owning org",
@@ -423,6 +431,8 @@ var orgSQLAllowlist = map[string]string{
 	"settleRepeatsTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"releaseAttemptEventTx":                         "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"followRemovalTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"Store.giveWayToRemovalTx":                      "platform: the dispatcher drops the event it finished, by its ID",
+	"Store.soonForResetTx":                          "platform: the dispatcher asks about the event it finished, by its ID",
 	"forgetProfileTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"sendAgainTx":                                   "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"releaseFencesByVersionTx":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

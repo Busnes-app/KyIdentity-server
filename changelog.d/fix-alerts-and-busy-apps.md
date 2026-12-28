@@ -1,0 +1,3 @@
+Changed
+
+- **Busy apps get more time, and alerts send less mail (schema version 81).** When an app answers that it is busy (`503`), KyIdentity now waits and tries again without using up the attempts of a new or changed account, for up to 30 minutes, and sends that app less for a while. Removals and MFA resets are never held back. The provisioning alert opens once a failure has lasted three minutes and closes after five minutes without one, so an outage gives one mail when it starts and one when it is over. At most ten alert mails per rule go out in an hour, apart from approved MFA resets; the Alerts page shows every alert. A refused erasure order that arrives again isn't mailed again. Alert mails and the texts people see name the product as it is called on that server.

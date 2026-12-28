@@ -331,6 +331,10 @@ func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, n
 		return err
 	}
 	theirs, list = inListSQL(`user_id`, ids)
+	busy, err := busySinceTx(tx, system, theirs, list)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE system_id=? AND `+theirs+` AND `+unsentSQL+`
  AND event_type IN ('user.created','user.updated','group.updated','group.deleted')`, system, list); err != nil {
 		return err
@@ -399,6 +403,9 @@ func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, n
 	if _, err := tx.Exec(`INSERT INTO account_sync_events (org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision)
  SELECT r.value->>'org',r.value->>'event',r.value->>'resource',?,r.value->>'type',r.value->>'payload',0,'pending',?,?,CAST(r.value->>'revision' AS INTEGER)
  FROM json_each(?, '$') r ORDER BY r.value->>'resource'`, system, now, now, string(batch)); err != nil {
+		return err
+	}
+	if err := keepBusySinceTx(tx, busy, rows); err != nil {
 		return err
 	}
 	return followResetsTx(tx, resets, rows, now)
@@ -593,6 +600,12 @@ func queueUserNotificationTx(tx *sql.Tx, u *User, eventType string, now time.Tim
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	if eventType == "user.mfa_reset" {
+		// What the reset waits behind doesn't wait any longer for a busy app.
+		if _, err := tx.Exec(`UPDATE account_sync_events SET next_attempt_at=NULL WHERE user_id=? AND status='pending' AND busy_since IS NOT NULL`, u.ID); err != nil {
+			return err
+		}
 	}
 	for _, t := range targets {
 		payload, err := scimUserPayloadTx(tx, u, u.Status == "active", t.id)

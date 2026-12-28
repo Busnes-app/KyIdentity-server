@@ -483,10 +483,10 @@ func (s *Store) classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, no
 			org := alertText(e.target)
 			if slices.Contains([]string{"not_found", "invalid_request", "other_issuer", "unknown_org"}, e.detail("reason")) {
 				return alertSpec{"purge_refused", "invalid-requests", "critical", "Invalid erasure orders refused",
-					"KyIdentity refused a request for an erasure order: " + alertText(e.detail("reason")) + ". The audit log has every request.", 1}, nil
+					config.ProductName(config.HostedBuild) + " refused a request for an erasure order: " + alertText(e.detail("reason")) + ". The audit log has every request.", 1}, nil
 			}
 			return alertSpec{"purge_refused", org, "critical", "Erasure order refused for " + org,
-				"KyIdentity did not sign the erasure of mail in organisation " + org + ": " + alertText(e.detail("reason")) + ". Nothing of it is erased until this is resolved.", 1}, nil
+				config.ProductName(config.HostedBuild) + " did not sign the erasure of mail in organisation " + org + ": " + alertText(e.detail("reason")) + ". Nothing of it is erased until this is resolved.", 1}, nil
 		}
 	case "auth.password_reset":
 		if success {
@@ -565,10 +565,12 @@ func (s *Store) classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, no
 }
 
 // raiseAlertTx folds the occurrence into the live alert for its rule, key and org, or
-// opens one. An acknowledged alert reopens and is mailed again; an open one only counts.
+// opens one. An acknowledged alert reopens and is mailed again; an open one only counts. An
+// erasure order is asked for again until it is signed, so its repeats reopen without a mail.
 func raiseAlertTx(tx *sql.Tx, now time.Time, spec alertSpec, recipients []string, org sql.NullString) error {
 	var id, status string
-	err := tx.QueryRow(`SELECT id, status FROM alerts WHERE org_id IS NOT DISTINCT FROM ? AND rule=? AND key=? AND status<>'resolved'`, org, spec.rule, spec.key).Scan(&id, &status)
+	var last time.Time
+	err := tx.QueryRow(`SELECT id, status, last_seen FROM alerts WHERE org_id IS NOT DISTINCT FROM ? AND rule=? AND key=? AND status<>'resolved'`, org, spec.rule, spec.key).Scan(&id, &status, &last)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		id = uuid.NewString()
@@ -595,13 +597,40 @@ func raiseAlertTx(tx *sql.Tx, now time.Time, spec alertSpec, recipients []string
 	if _, err := tx.Exec(`UPDATE alerts SET count=count+1, last_seen=?, summary=?, status='open', acknowledged_at=NULL, acknowledged_by=NULL WHERE id=?`, now, spec.summary, id); err != nil {
 		return err
 	}
-	if status == "acknowledged" {
+	if status == "acknowledged" && (spec.rule != "purge_refused" || now.Sub(last) >= purgeRefusedQuiet) {
 		return queueDeliveriesTx(tx, now, id, "opened", recipients)
 	}
 	return nil
 }
 
+const (
+	// alertMailsPerHour bounds the opening mailings of one rule in an hour; alerts past it are on
+	// the page only. Alert mail shares the install's mail account with invitations and resets.
+	alertMailsPerHour = 10
+	// purgeRefusedQuiet is how long the same erasure order must not have been refused before its
+	// acknowledged alert is mailed again.
+	purgeRefusedQuiet = 7 * 24 * time.Hour
+	// outageOpensAfter is how long a connector fails before that is mailed, outageClearAfter how
+	// long it must not fail before the outage is over: one outage, one pair of mails.
+	outageOpensAfter = 3 * time.Minute
+	outageClearAfter = 5 * time.Minute
+)
+
+// queueDeliveriesTx mails an alert to recipients, within alertMailsPerHour. An alert whose opening
+// was not mailed is not mailed as resolved either. An approved MFA reset is always mailed: it is
+// what tells the other administrators, and each takes two of them.
 func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipients []string) error {
+	var mail bool
+	var err error
+	if kind == "opened" {
+		err = tx.QueryRow(`SELECT rule='mfa_reset_approved' OR (SELECT COUNT(*) FROM (SELECT DISTINCT d.alert_id, d.created_at FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id
+ WHERE a.rule=alerts.rule AND d.kind='opened' AND d.created_at>?) m)<? FROM alerts WHERE id=?`, now.Add(-time.Hour), alertMailsPerHour, alertID).Scan(&mail)
+	} else {
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM alert_deliveries WHERE alert_id=? AND kind='opened')`, alertID).Scan(&mail)
+	}
+	if err != nil || !mail {
+		return err
+	}
 	for _, r := range recipients {
 		if _, err := tx.Exec(`INSERT INTO alert_deliveries(alert_id,user_id,kind,status,next_attempt_at,created_at,updated_at) VALUES(?,?,?,'pending',?,?,?)`, alertID, r, kind, now, now, now); err != nil {
 			return err
@@ -610,15 +639,18 @@ func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipien
 	return nil
 }
 
-// evaluateOutages keeps one alert per connector that is failing right now, resolves it
-// when the connector delivers again, and opens a fresh one if it fails later, so an
-// acknowledged outage never hides a new one. While it lasts, its text follows the numbers in it,
-// without another mail.
+// evaluateOutages keeps one alert per outage, resolves it when that is over, and opens a fresh one
+// if it comes back later, so an acknowledged outage never hides a new one. While it lasts, its text
+// follows the numbers in it, without another mail. A connector's outage opens and ends with a delay
+// (failingConnectorsTx), so refusals between deliveries are one outage.
 func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
-	// A paired system s in outage; it takes SyncAttemptBudget and now.
+	// A paired system s in outage; it takes outageArgs.
 	const outageSQL = `status<>'disabled' AND (status='failing'
  OR EXISTS (SELECT 1 FROM account_sync_events e WHERE e.system_id=s.id AND (e.status='failed' OR (e.status='pending' AND e.attempts>=?)))
- OR EXISTS (SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=s.id AND a.recover_after<=?))`
+ OR EXISTS (SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=s.id AND a.recover_after<=?)
+ OR EXISTS (SELECT 1 FROM account_sync_events e WHERE e.system_id=s.id AND e.status='pending'
+  AND (e.busy_since<=? OR (e.busy_since<=? AND (s.last_synced_at IS NULL OR s.last_synced_at<e.busy_since)))))`
+	outageArgs := []any{SyncAttemptBudget, now, now.Add(-busyLimit), now.Add(-busySilence)}
 	// An expired held notice alerts for seven days; DeleteExpiredRecoveryRows then purges it.
 	// A send is uncertain while it is in flight. Its deadline is the proof's expiry, at most
 	// five minutes after the reservation, so only older uncertain rows are stuck.
@@ -638,7 +670,8 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	// No outage and none open: nothing to write. The transaction below decides.
 	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage') AND status<>'resolved')
  OR EXISTS(SELECT 1 FROM logout_deliveries WHERE `+logoutOutageSQL+`)
- OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, untried, refusedSince, SyncAttemptBudget, now, textAlertAt, countryAlertAt); err != nil || !work {
+ OR EXISTS(SELECT 1 FROM paired_systems WHERE failing_since IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, slices.Concat([]any{untried, refusedSince}, outageArgs, []any{textAlertAt, countryAlertAt})...); err != nil || !work {
 		return err
 	}
 	tx, err := s.db.BeginTx(alertScope, nil)
@@ -648,12 +681,16 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	defer tx.Rollback()
 	type outage struct{ rule, key, title, summary string }
 	var live []outage
+	failing, err := failingConnectorsTx(tx, now, outageSQL, outageArgs)
+	if err != nil {
+		return err
+	}
 	// Failing, or holding work that needs attention: given up, a removal retrying past the
 	// attempt budget, or an attempt held past its recovery time with its outcome unknown.
 	// held counts the people and groups whose updates wait until an administrator resumes them.
 	rows, err := tx.Query(`SELECT id, name, (SELECT COUNT(*) FROM sync_delivery_attempts h WHERE h.system_id=s.id AND h.recover_after<=?
   AND h.event_id NOT IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`) AND NOT `+appliesByVersionSQL("s.id")+`)
- FROM paired_systems s WHERE `+outageSQL, now, SyncAttemptBudget, now)
+ FROM paired_systems s WHERE `+outageSQL, append([]any{now}, outageArgs...)...)
 	if err != nil {
 		return err
 	}
@@ -663,6 +700,9 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 		if err := rows.Scan(&id, &name, &held); err != nil {
 			rows.Close()
 			return err
+		}
+		if !failing[id] {
+			continue
 		}
 		name = alertText(name)
 		summary := "Deliveries to " + name + " are failing, retrying or held; accounts there may be out of date. See its Deliveries."
@@ -700,6 +740,9 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 		live = append(live, outage{"recovery_outage", "install", "Recovery delivery needs attention", fmt.Sprintf("Recovery delivery failed, has an unknown outcome, has a backlog, or has used %d of today's %d SMS/Voice reservations, or %d of the %d one country gets. Check provider billing and delivery; do not resend unknown outcomes.", textAlertAt, textLimit, countryAlertAt, countryLimit)})
 	}
 	keep := map[string]bool{}
+	for id := range failing {
+		keep["provisioning_outage/"+id] = true
+	}
 	for _, o := range live {
 		keep[o.rule+"/"+o.key] = true
 		var id string
@@ -750,6 +793,46 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// failingConnectorsTx keeps the start and the last sight of each connector's outage, and returns the
+// connectors whose outage is not over yet; true is one that has lasted long enough to be reported.
+// A delivery still being retried keeps an outage from ending, but starts none.
+func failingConnectorsTx(tx *sql.Tx, now time.Time, outageSQL string, outageArgs []any) (map[string]bool, error) {
+	over := now.Add(-outageClearAfter)
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE paired_systems SET failing_since=NULL, failing_seen=NULL WHERE failing_since IS NOT NULL AND status='disabled'`, nil},
+		// An alert from before these columns goes on.
+		{`UPDATE paired_systems SET failing_since=?, failing_seen=? WHERE failing_since IS NULL AND status<>'disabled'
+ AND id IN (SELECT key FROM alerts WHERE org_id IS NULL AND rule='provisioning_outage' AND status<>'resolved')`, []any{now, now}},
+		{`UPDATE paired_systems SET failing_since=CASE WHEN failing_since IS NULL OR failing_seen<=? THEN ? ELSE failing_since END, failing_seen=?
+ WHERE id IN (SELECT s.id FROM paired_systems s WHERE ` + outageSQL + `)`, append([]any{over, now, now}, outageArgs...)},
+		{`UPDATE paired_systems SET failing_seen=? WHERE failing_since IS NOT NULL
+ AND id IN (SELECT system_id FROM account_sync_events WHERE status='pending' AND last_error<>'' AND busy_since IS NULL)`, []any{now}},
+		{`UPDATE paired_systems SET failing_since=NULL, failing_seen=NULL WHERE failing_seen<=?`, []any{over}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := tx.Query(`SELECT id, failing_since FROM paired_systems WHERE failing_since IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	failing := map[string]bool{}
+	for rows.Next() {
+		var id string
+		var since time.Time
+		if err := rows.Scan(&id, &since); err != nil {
+			return nil, err
+		}
+		failing[id] = now.Sub(since) >= outageOpensAfter
+	}
+	return failing, rows.Err()
 }
 
 const alertVisibleSQL = `(a.org_id=? OR a.org_id IS NULL AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=? AND o.kind IN ('default','staff')))`
@@ -830,6 +913,16 @@ func alertBackoff(attempts int) time.Duration {
 		d *= 4
 	}
 	return min(d, 6*time.Hour)
+}
+
+// alertMail is the message that names an alert, never the audit details behind it.
+func alertMail(product, kind, title, summary, severity, status string, count int, first, last time.Time) (subject, body string) {
+	subject = product + " alert: " + title
+	if kind == "resolved" {
+		subject = product + " alert resolved: " + title
+	}
+	return subject, fmt.Sprintf("%s\r\n\r\nSeverity: %s\r\nStatus: %s\r\nOccurrences: %d (first %s, last %s)\r\n\r\nReview it on the Alerts page of the %s console, which has every alert: at most %d new ones of a kind are mailed in an hour. This message carries no further detail by design.\r\n",
+		summary, severity, status, count, first.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339), product, alertMailsPerHour)
 }
 
 // DeliverAlerts sends every due message through send, one attempt each, until ctx
@@ -921,12 +1014,7 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 			return sent, nil
 		}
 		delete(unreached, d.id)
-		subject := "KySignOn alert: " + d.title
-		if d.kind == "resolved" {
-			subject = "KySignOn alert resolved: " + d.title
-		}
-		body := fmt.Sprintf("%s\r\n\r\nSeverity: %s\r\nStatus: %s\r\nOccurrences: %d (first %s, last %s)\r\n\r\nReview it on the Alerts page of the KySignOn console. This message carries no further detail by design.\r\n",
-			d.summary, d.sev, d.state, d.count, d.first.UTC().Format(time.RFC3339), d.last.UTC().Format(time.RFC3339))
+		subject, body := alertMail(config.ProductName(config.HostedBuild), d.kind, d.title, d.summary, d.sev, d.state, d.count, d.first, d.last)
 		sent++
 		sendErr := send(email, subject, body)
 		attempts := d.attempts + 1

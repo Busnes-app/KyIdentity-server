@@ -120,11 +120,11 @@ func (s *Store) reconcileSyncEvents(withRefused bool) error {
 }
 
 // removalSQL is AccountSyncEvent.Removal for an account_sync_events row: a deletion, or
-// an update whose payload says "active": false (or 0).
+// an update whose payload says "active": false (or 0). It is never NULL, so it can be negated.
 func (s *Store) removalSQL() string {
 	if s.postgres {
 		return `(event_type IN ('user.deleted','user.erased','group.deleted') OR (event_type='user.updated'
- AND CASE WHEN payload_json IS JSON THEN payload_json::jsonb->'active' END IN ('false'::jsonb,'0'::jsonb)))`
+ AND COALESCE(CASE WHEN payload_json IS JSON THEN payload_json::jsonb->'active' END IN ('false'::jsonb,'0'::jsonb),FALSE)))`
 	}
 	return `(event_type IN ('user.deleted','user.erased','group.deleted') OR (event_type='user.updated'
  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.active') END IS 0))`
@@ -215,7 +215,8 @@ func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, 
 // FinishSyncDeliveryAnswer is FinishSyncDelivery that also records the receiver's HTTP
 // answer (status 0: none) and a bounded sanitised body. A delivery sets the connector
 // active only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
-// hide a refused or overdue removal.
+// hide a refused or overdue removal. When the receiver is busy, a create or update waits instead
+// (waitForBusyTx), whatever status, attempts and next say, and the connector is slowed down.
 func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, ans DeliveryAnswer) error {
 	if status == "pending" && PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
 		status, next = "failed", nil
@@ -239,7 +240,24 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 		return errors.New("delivery attempt changed")
 	}
 	now := time.Now().UTC()
-	r, err = tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=? WHERE id=? AND claim_token=?`, status, message, attempts, next, now, ev.ID, ev.ClaimToken)
+	busy, waits := status != "delivered" && busyAnswer(ans), false
+	if busy {
+		may, until, err := s.waitForBusyTx(tx, ev.ID, ans.RetryAfter, now)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if waits = may; waits {
+			status, attempts, next = "pending", ev.Attempts, &until
+		} else if status == "pending" {
+			if next, err = s.soonForResetTx(tx, ev.ID, next, now); err != nil {
+				return err
+			}
+		}
+	}
+	// No answer at all says nothing about how busy the app is.
+	forget := status != "pending" || (ans.HTTPStatus != 0 && !busy)
+	r, err = tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=?,
+ busy_since=CASE WHEN ? THEN NULL WHEN ? THEN COALESCE(busy_since,?) ELSE busy_since END WHERE id=? AND claim_token=?`, status, message, attempts, next, now, forget, waits, now, ev.ID, ev.ClaimToken)
 	if err != nil {
 		return err
 	}
@@ -266,16 +284,36 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 			return err
 		}
 		_, err = tx.Exec(`UPDATE paired_systems SET status=CASE WHEN `+s.stuckWorkSQL()+` THEN 'failing' ELSE 'active' END,last_synced_at=? WHERE id=? AND status<>'disabled'`, now.Add(-StuckRemovalAge), now, now, ev.SystemID)
-	} else if message != "" {
+	} else if message != "" && !waits {
 		_, err = tx.Exec(`UPDATE paired_systems SET status='failing' WHERE id=? AND status<>'disabled'`, ev.SystemID)
 	}
 	if err != nil {
 		return err
 	}
+	if busy {
+		if _, err = tx.Exec(`UPDATE paired_systems SET busy_until=? WHERE id=?`, now.Add(busyHold(ans.RetryAfter)), ev.SystemID); err != nil {
+			return err
+		}
+	}
+	if status == "pending" && ans.HTTPStatus != 0 {
+		if err = s.giveWayToRemovalTx(tx, ev.ID); err != nil {
+			return err
+		}
+	}
 	if err = forgetProfileTx(tx, ev.ID, false); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// giveWayToRemovalTx drops a create or update that the receiver answered without taking it, once a
+// removal queued during the attempt waits behind it. Queued after the answer, the removal would
+// have replaced it (queueStateBatchTx).
+func (s *Store) giveWayToRemovalTx(tx *sql.Tx, eventID string) error {
+	_, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=? AND status='pending' AND `+s.createOrUpdateSQL()+`
+ AND EXISTS(SELECT 1 FROM (SELECT system_id AS s,user_id AS u,rowid AS n FROM account_sync_events WHERE status='pending' AND `+s.removalSQL()+`) w
+ WHERE w.s=account_sync_events.system_id AND w.u=account_sync_events.user_id AND w.n>account_sync_events.rowid)`, eventID)
+	return err
 }
 
 // forgetProfileTx takes the name and addresses out of an event whose attempt has ended, or that
@@ -413,7 +451,7 @@ func releaseAttemptEventTx(tx *sql.Tx, eventID string) error {
 			return err
 		}
 	}
-	_, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',delivery_revision=CASE WHEN ? THEN 0 ELSE delivery_revision END,updated_at=? WHERE id=?`, reset, time.Now().UTC(), eventID)
+	_, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',busy_since=NULL,delivery_revision=CASE WHEN ? THEN 0 ELSE delivery_revision END,updated_at=? WHERE id=?`, reset, time.Now().UTC(), eventID)
 	if err != nil {
 		return err
 	}
@@ -501,7 +539,8 @@ func (s *Store) releaseFencesForRemovalsTx(tx *sql.Tx, now time.Time) error {
 }
 
 // FailingSyncEvent is an outbox event that needs attention: given up, refused by the
-// receiver, or a removal still retrying past the attempt budget or StuckRemovalAge.
+// receiver, waiting for a busy one longer than busySilence, or a removal still retrying past the
+// attempt budget or StuckRemovalAge.
 type FailingSyncEvent struct {
 	UserID      string     `json:"userId"`
 	EventType   string     `json:"eventType"`
@@ -515,8 +554,9 @@ type FailingSyncEvent struct {
 }
 
 func (s *Store) ListFailingSyncEvents(systemID string) ([]FailingSyncEvent, error) {
+	now := time.Now().UTC()
 	rows, err := s.db.Query(`SELECT user_id,event_type,status,attempts,COALESCE(last_error,''),COALESCE(last_http_status,0),last_error_body,refused_at,next_attempt_at FROM account_sync_events
- WHERE system_id=? AND (status='failed' OR (status='pending' AND (attempts>=? OR refused_at IS NOT NULL OR (created_at<=? AND `+s.removalSQL()+`)))) ORDER BY created_at LIMIT 100`, systemID, SyncAttemptBudget, time.Now().UTC().Add(-StuckRemovalAge))
+ WHERE system_id=? AND (status='failed' OR (status='pending' AND (attempts>=? OR refused_at IS NOT NULL OR busy_since<=? OR (created_at<=? AND `+s.removalSQL()+`)))) ORDER BY created_at LIMIT 100`, systemID, SyncAttemptBudget, now.Add(-busySilence), now.Add(-StuckRemovalAge))
 	if err != nil {
 		return nil, err
 	}

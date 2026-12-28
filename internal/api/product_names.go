@@ -3,6 +3,7 @@ package api
 import (
 	"strings"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -23,10 +24,7 @@ var (
 // identityBrandName returns the user-facing display name for this identity service.
 // hosted follows the build tag: "Krotri Account" in hosted builds, "KyIdentity" in self-hosted.
 func identityBrandName(hosted bool) string {
-	if hosted {
-		return "Krotri Account"
-	}
-	return "KyIdentity"
+	return config.ProductName(hosted)
 }
 
 // clientDisplayName is the name a client's card shows: the admin's launcher name, else its

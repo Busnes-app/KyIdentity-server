@@ -121,8 +121,9 @@ func workerScope(caller pgdialect.LockCaller, worker string) context.Context {
 	return pgdialect.WithWriteUser(pgdialect.WithLockCaller(context.Background(), caller), "", "worker:"+worker)
 }
 
-// alertScope covers every writer of alerts, alert_queue and alert_deliveries except the
-// global ones (settings, acknowledgment, erasure, retention, restore), which exclude it.
+// alertScope covers every writer of alerts, alert_queue, alert_deliveries and the paired_systems
+// columns failing_since and failing_seen except the global ones (settings, acknowledgment, erasure,
+// retention, restore), which exclude it.
 var alertScope = workerScope(pgdialect.LockAlerts, "alerts")
 
 // sweepBatchLimit bounds each PostgreSQL expired-row delete so housekeeping runs on

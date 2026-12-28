@@ -54,9 +54,16 @@ func outbox(t *testing.T, s *store.Store, systemID, userID string) []outboxRow {
 
 func elapse(t *testing.T, s *store.Store) {
 	t.Helper()
+	busyOver(t, s)
 	past := time.Now().UTC().Add(-time.Second)
 	execRaw(t, s, `UPDATE account_sync_events SET next_attempt_at=? WHERE next_attempt_at IS NOT NULL`, past)
 	execRaw(t, s, `UPDATE sync_delivery_attempts SET recover_after=?`, past)
+}
+
+// busyOver ends the time in which a connector that answered 503 is sent less.
+func busyOver(t *testing.T, s *store.Store) {
+	t.Helper()
+	execRaw(t, s, `UPDATE paired_systems SET busy_until=NULL`)
 }
 
 func dispatch(t *testing.T, e *Engine) {
@@ -66,11 +73,21 @@ func dispatch(t *testing.T, e *Engine) {
 	}
 }
 
+// outageOpen reports whether the connector's outage is open after 6 minutes of its present state.
 func outageOpen(t *testing.T, s *store.Store, systemID string) bool {
 	t.Helper()
-	if err := s.EvaluateAlerts(time.Now().UTC()); err != nil {
-		t.Fatal(err)
+	evaluate := func() {
+		t.Helper()
+		if err := s.EvaluateAlerts(time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
 	}
+	past := func(d time.Duration) time.Time { return time.Now().UTC().Add(-d) }
+	evaluate()
+	execRaw(t, s, `UPDATE paired_systems SET failing_since=?,failing_seen=? WHERE failing_since IS NOT NULL`, past(3*time.Minute), past(3*time.Minute))
+	evaluate()
+	execRaw(t, s, `UPDATE paired_systems SET failing_seen=? WHERE failing_seen<?`, past(6*time.Minute), past(time.Minute))
+	evaluate()
 	alerts, _, err := s.DefaultOrg().ListAlerts("all", 100, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +367,7 @@ func TestSuiteNotFoundOfAnActiveAccount(t *testing.T) {
 // re-sends it from current desired state for a suite webhook, as for SCIM.
 func TestExhaustedWebhookCreateIsRevived(t *testing.T) {
 	e, s, u, sys, recv := suiteFixture(t)
-	recv.down.Store(true)
+	recv.script = slices.Repeat([]int{http.StatusTooManyRequests}, store.SyncAttemptBudget)
 	for i := 0; i < store.SyncAttemptBudget; i++ {
 		dispatch(t, e)
 		elapse(t, s)

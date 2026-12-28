@@ -57,6 +57,18 @@ func evaluate(t *testing.T, s *Store) {
 	}
 }
 
+// evaluateLater evaluates now, 3 minutes later and 6 minutes later, by moving what is recorded of
+// an outage into the past: long enough for one to open, or for one that is over to resolve.
+func evaluateLater(t *testing.T, s *Store) {
+	t.Helper()
+	evaluate(t, s)
+	past := func(d time.Duration) time.Time { return time.Now().UTC().Add(-d) }
+	mustExec(t, s, `UPDATE paired_systems SET failing_since=?,failing_seen=? WHERE failing_since IS NOT NULL`, past(outageOpensAfter), past(outageOpensAfter))
+	evaluate(t, s)
+	mustExec(t, s, `UPDATE paired_systems SET failing_seen=? WHERE failing_seen<?`, past(2*outageOpensAfter), past(outageOpensAfter/2))
+	evaluate(t, s)
+}
+
 func openAlerts(t *testing.T, s *Store) map[string]Alert {
 	t.Helper()
 	all, _, err := s.DefaultOrg().ListAlerts("all", 100, 0)
@@ -519,14 +531,14 @@ func TestProvisioningOutageOpensOnceAndResolves(t *testing.T) {
 		}
 	}
 	set("failing")
-	evaluate(t, s)
+	evaluateLater(t, s)
 	evaluate(t, s)
 	got := openAlerts(t, s)
 	if a, ok := got["provisioning_outage/hr"]; !ok || a.Status != "open" || len(got) != 1 {
 		t.Fatalf("outage %+v", got)
 	}
 	set("active")
-	evaluate(t, s)
+	evaluateLater(t, s)
 	if len(openAlerts(t, s)) != 0 {
 		t.Fatal("recovered connector should resolve the alert")
 	}
@@ -535,7 +547,7 @@ func TestProvisioningOutageOpensOnceAndResolves(t *testing.T) {
 		t.Fatal("resolved history", all, err)
 	}
 	set("failing")
-	evaluate(t, s)
+	evaluateLater(t, s)
 	if all, total, _ := s.DefaultOrg().ListAlerts("all", 10, 0); total != 2 || all[0].Status != "open" {
 		t.Fatal("a new outage after resolution is a new alert", all)
 	}
@@ -686,7 +698,7 @@ func TestOutageResolutionIsMailed(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE paired_systems SET status='failing' WHERE id='hr'`); err != nil {
 		t.Fatal(err)
 	}
-	evaluate(t, s)
+	evaluateLater(t, s)
 	evaluate(t, s)
 	var subjects []string
 	send := func(_, subject, _ string) error { subjects = append(subjects, subject); return nil }
@@ -696,7 +708,7 @@ func TestOutageResolutionIsMailed(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE paired_systems SET status='active' WHERE id='hr'`); err != nil {
 		t.Fatal(err)
 	}
-	evaluate(t, s)
+	evaluateLater(t, s)
 	if _, err := s.DeliverAlerts(context.Background(), time.Now().UTC(), send); err != nil {
 		t.Fatal(err)
 	}
@@ -751,6 +763,11 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 		`CREATE TABLE recovery_sends (channel TEXT, at BIGINT, outcome TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE recovery_outbox (notice BOOLEAN, expires_at BIGINT, queued_at BIGINT NOT NULL DEFAULT 0)`,
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at ` + colType,
+		// And the columns of version 81, which adds only what is missing.
+		`ALTER TABLE account_sync_events ADD COLUMN busy_since ` + colType,
+		`ALTER TABLE paired_systems ADD COLUMN busy_until ` + colType,
+		`ALTER TABLE paired_systems ADD COLUMN failing_since ` + colType,
+		`ALTER TABLE paired_systems ADD COLUMN failing_seen ` + colType,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -768,7 +785,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	}
 	auditedFrom(t, s, "203.0.113.9", "auth.login", "", "", "", "failure", "")
 	audited(t, s, "admin.mail_configured", "root", "", "", "success", "")
-	evaluate(t, s)
+	evaluateLater(t, s)
 	// What the code before this version wrote: every alert in the default org.
 	stamp := `DROP TRIGGER alerts_org_immutable; UPDATE alerts SET org_id='` + DefaultOrgID + `'; ` +
 		sqliteTriggerSQL(tenancyTrigger{"alerts_org_immutable", "BEFORE UPDATE OF org_id", "alerts", "", msgOrgChanged}, tenancyRefusals("unixepoch()")["org_changed"])

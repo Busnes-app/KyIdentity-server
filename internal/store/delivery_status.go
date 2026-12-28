@@ -58,6 +58,8 @@ type DeliveryAnswer struct {
 	HTTPStatus int
 	ErrorCode  string
 	Body       string
+	// RetryAfter is how long a receiver that answers busy (503) asks to be left alone; 0 is unsaid.
+	RetryAfter time.Duration
 }
 
 var permanentErrorCodes = map[string]bool{

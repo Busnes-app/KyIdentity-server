@@ -32,7 +32,8 @@ survives process restart and local user deletion. Unsent claims may expire, but 
 attempt whose request was written stays blocked after a lost response, HTTP 408 or
 5xx other than 503, or asynchronous acceptance (202), except where the receiver applies by
 version ([Sent again without an answer](#sent-again-without-an-answer)). A request that never left (DNS,
-refused connection, TLS failure) and 429/503 refusals back off without blocking. A response acknowledging completion
+refused connection, TLS failure) and 429/503 refusals back off without blocking
+([Busy apps](#busy-apps)). A response acknowledging completion
 and its event status are persisted atomically. These rules rely on the receiver honoring
 its synchronous success/rejection responses; they cannot fence a nonconforming receiver.
 
@@ -102,8 +103,9 @@ To recover an expired attempt:
    clearing one stays a per-attempt decision.
 
 The oldest 100 attempts are shown; resolving them exposes the next page. A definitive
-4xx rejection (except 408) or 503 uses ordinary backoff and the five-attempt budget
-(removals and MFA resets have none); Retry-After extends backoff up to 30 minutes. Do not use resync or disconnect/reconnect
+4xx rejection (except 408) uses ordinary backoff and the five-attempt budget
+(removals and MFA resets have none); Retry-After extends backoff up to 30 minutes. A 503
+spends no attempt at first ([Busy apps](#busy-apps)). Do not use resync or disconnect/reconnect
 as an uncertain-write recovery mechanism. Stop old-version workers before upgrading;
 they do not honor the new persisted fences. Existing remote operations must finish
 before the upgraded worker starts.
@@ -115,6 +117,26 @@ required** and retain pending events without spending retries. **Review connecti
 requires step-up: select the actual protocol, supplying a target-issued token for
 SCIM or retaining the existing signing secret for a suite webhook. Review preserves
 the destination URL, connection ID, application linkage and assignments.
+
+### Busy apps
+
+An app that can't take an event now answers `503`, with `Retry-After` if it knows when to
+come back. KyIdentity treats that as "later", not as a failure:
+
+- A create or update waits and spends none of its five attempts, for up to 30 minutes from
+  the first `503`, whatever `Retry-After` says. After that each `503` counts like any other
+  failed attempt. A newer change to the same account or group takes over the time already waited.
+- The app gets no other create or update for the length of `Retry-After`, at least 5 seconds
+  and at most a minute (10 seconds without the header). For five minutes after that it gets
+  them one at a time.
+- Removals and MFA resets go out during that time too and keep their own retry schedule. So
+  does an update that an MFA reset for the same person waits behind; it is retried within a
+  minute, whatever `Retry-After` says.
+- A create or update that was being sent when a removal of the same account or group was queued
+  is dropped once the app has answered without taking it. The removal goes out next.
+
+An app that only answers busy for about five minutes, without accepting anything, or that keeps one event
+waiting for 30 minutes raises the provisioning alert ([Alerts](AUDIT-AND-ALERTS.md#alerts)).
 
 ### Provisioning scope
 

@@ -140,6 +140,14 @@ func TestEarlierDeletionsAreToldFromUnknownPeople(t *testing.T) {
 	for _, column := range []string{"deleted_at BIGINT", "erase_after BIGINT", "deleted_status TEXT", "deleted_by TEXT"} {
 		tenancyExec(t, s, `ALTER TABLE users ADD COLUMN `+column)
 	}
+	// And these of version 81, likewise.
+	for _, c := range busyColumns {
+		typ := c[2]
+		if s.postgres {
+			typ = "TIMESTAMPTZ"
+		}
+		tenancyExec(t, s, `ALTER TABLE `+c[0]+` ADD COLUMN `+c[1]+` `+typ)
+	}
 	revisions := func(id string) int {
 		t.Helper()
 		if n := rowCount(t, s, `SELECT COUNT(*) FROM sync_resource_state WHERE resource_id='`+id+`' AND NOT active`); n != 1 {

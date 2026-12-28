@@ -14,6 +14,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/scim"
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -128,7 +129,7 @@ func (h *SCIMHandler) ServiceProviderConfig(w http.ResponseWriter, r *http.Reque
 		"changePassword":        map[string]any{"supported": false},
 		"sort":                  map[string]any{"supported": false},
 		"etag":                  map[string]any{"supported": true},
-		"authenticationSchemes": []map[string]any{{"type": "oauthbearertoken", "name": "Bearer token", "description": "Connector token issued by a KySignOn administrator"}},
+		"authenticationSchemes": []map[string]any{{"type": "oauthbearertoken", "name": "Bearer token", "description": "Connector token issued by a " + config.ProductName(config.HostedBuild) + " administrator"}},
 		"meta":                  map[string]any{"resourceType": "ServiceProviderConfig", "location": h.issuerURL + "/scim/v2/ServiceProviderConfig"},
 	})
 }
@@ -169,7 +170,7 @@ func (h *SCIMHandler) Schemas(w http.ResponseWriter, r *http.Request) {
 	name["subAttributes"] = []map[string]any{attr("formatted", "string", "readWrite", false), attr("givenName", "string", "readWrite", false), attr("familyName", "string", "readWrite", false)}
 	schema := map[string]any{
 		"schemas": []string{"urn:ietf:params:scim:schemas:core:2.0:Schema"}, "id": scim.UserSchema, "name": "User",
-		"description": "KySignOn user. Passwords and roles are never provisioned; a new account is invited and activates through a link.",
+		"description": config.ProductName(config.HostedBuild) + " user. Passwords and roles are never provisioned; a new account is invited and activates through a link.",
 		"attributes":  []map[string]any{userName, externalID, attr("displayName", "string", "readWrite", false), name, emails, attr("active", "boolean", "readWrite", false)},
 		"meta":        map[string]any{"resourceType": "Schema", "location": h.issuerURL + "/scim/v2/Schemas/" + scim.UserSchema},
 	}
@@ -180,7 +181,7 @@ func (h *SCIMHandler) Schemas(w http.ResponseWriter, r *http.Request) {
 	groupExternal["uniqueness"] = "server"
 	groupSchema := map[string]any{
 		"schemas": []string{"urn:ietf:params:scim:schemas:core:2.0:Schema"}, "id": scimGroupSchema, "name": "Group",
-		"description": "KySignOn directory group. Members are Users of this connector only; nested groups are refused.",
+		"description": config.ProductName(config.HostedBuild) + " directory group. Members are Users of this connector only; nested groups are refused.",
 		"attributes":  []map[string]any{attr("displayName", "string", "readWrite", true), groupExternal, members},
 		"meta":        map[string]any{"resourceType": "Schema", "location": h.issuerURL + "/scim/v2/Schemas/" + scimGroupSchema},
 	}

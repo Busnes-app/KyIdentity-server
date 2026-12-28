@@ -219,6 +219,7 @@ func TestStuckRemovalKeepsConnectorFailing(t *testing.T) {
 				execRaw(t, s, `UPDATE account_sync_events SET created_at=? WHERE user_id=? AND status='pending'`, time.Now().UTC().Add(-tc.age), a.ID)
 			}
 			touch(t, s, b)
+			busyOver(t, s)
 			dispatch(t, e) // the removal is not due: only b's update is sent
 			if got := outbox(t, s, sys.ID, b.ID); len(got) != 0 {
 				t.Fatalf("unrelated update not delivered: %+v", got)
@@ -250,6 +251,7 @@ func TestFreshRemovalFailureDoesNotPinConnector(t *testing.T) {
 	setStatus(t, s, a, "disabled")
 	dispatch(t, e)
 	touch(t, s, b)
+	busyOver(t, s)
 	dispatch(t, e)
 	if got := connectorStatus(t, s, sys.ID); got != "active" {
 		t.Fatalf("connector %s", got)
