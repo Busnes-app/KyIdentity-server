@@ -1741,6 +1741,7 @@ func (s *Store) GetPendingSyncEvents(limit int) ([]AccountSyncEvent, error) {
 // the resource durably once a dispatcher might send a remote write.
 func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyncEvent, error) {
 	now := time.Now().UTC()
+	slowSince := now.Add(-busySlowFor)
 	// Removals and MFA resets can remain pending beyond the normal attempt budget.
 	due := `
 		WHERE status = 'pending'
@@ -1751,9 +1752,9 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 		  AND (lease_until IS NULL OR lease_until <= ?)
 		  AND NOT ` + s.behindRemovalSQL()
-	if ready, err := s.pollHasWork(`SELECT EXISTS(`+s.waitingRemovalsSQL()+`SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
+	if ready, err := s.pollHasWork(`SELECT EXISTS(`+s.waitingRemovalsSQL()+`SELECT 1 FROM account_sync_events `+due+` AND (NOT `+s.slowedSQL()+` OR `+s.slowTurnSQL()+`)) OR EXISTS(
  SELECT 1 FROM account_sync_events WHERE id IN (`+expiredAttemptsSQL+`) AND `+s.removalSQL()+`) OR EXISTS(
- SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now, now, now); err != nil || !ready {
+ SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now, slowSince, slowSince, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -1778,14 +1779,32 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil
 	}
 
-	rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
-		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, limit)
+	rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` AND NOT `+s.slowedSQL()+`
+		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, slowSince, limit)
 	if err != nil {
 		return nil, err
 	}
 	events, err := scanSyncEvents(rows)
 	if err != nil {
 		return nil, err
+	}
+	// A connector that was busy lately gets one create or update per claim, outside the limit, so
+	// its backlog takes no place from the others.
+	slow, err := scanStrings(tx.Query(`SELECT id FROM paired_systems WHERE busy_until>? AND busy_until<=? AND status<>'disabled' ORDER BY id`, slowSince, now))
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range slow {
+		rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` AND `+s.slowTurnSQL()+` AND system_id=?
+		ORDER BY created_at, rowid LIMIT 1`, now, now, now, now, slowSince, now, now, id)
+		if err != nil {
+			return nil, err
+		}
+		turn, err := scanSyncEvents(rows)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, turn...)
 	}
 	if len(events) == 0 {
 		return nil, commit()

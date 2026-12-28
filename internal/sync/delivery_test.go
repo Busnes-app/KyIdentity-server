@@ -190,7 +190,8 @@ func TestDeliveryFencesOnlyWrittenRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name, url string
 		fenced    bool
-	}{{"refused", refusedURL, false}, {"unavailable", unavailable.URL, false}, {"lost", lost.URL, true}} {
+		attempts  int
+	}{{"refused", refusedURL, false, 1}, {"unavailable", unavailable.URL, false, 0}, {"lost", lost.URL, true, 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, s, u, cleanup := setupSync(t)
 			defer cleanup()
@@ -210,7 +211,7 @@ func TestDeliveryFencesOnlyWrittenRequests(t *testing.T) {
 				return
 			}
 			pending, err := s.GetPendingSyncEvents(10)
-			if err != nil || len(pending) != 1 || pending[0].Attempts != 1 || pending[0].NextAttempt == nil || !pending[0].NextAttempt.After(time.Now()) {
+			if err != nil || len(pending) != 1 || pending[0].Attempts != tc.attempts || pending[0].NextAttempt == nil || !pending[0].NextAttempt.After(time.Now()) {
 				t.Fatalf("not backed off: %+v %v", pending, err)
 			}
 		})

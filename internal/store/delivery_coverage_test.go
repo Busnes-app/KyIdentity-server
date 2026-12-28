@@ -302,7 +302,7 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 			t.Fatalf("attempt %d begin: %v %v", attempt, ok, err)
 		}
 		past := time.Now().UTC().Add(-time.Second)
-		if err := s.FinishSyncDeliveryAnswer(*ev, "pending", "SCIM HTTP 503", attempt, &past, DeliveryAnswer{HTTPStatus: 503}); err != nil {
+		if err := s.FinishSyncDeliveryAnswer(*ev, "pending", "SCIM HTTP 429", attempt, &past, DeliveryAnswer{HTTPStatus: 429}); err != nil {
 			t.Fatalf("attempt %d finish: %v", attempt, err)
 		}
 	}

@@ -594,6 +594,12 @@ func queueUserNotificationTx(tx *sql.Tx, u *User, eventType string, now time.Tim
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if eventType == "user.mfa_reset" {
+		// What the reset waits behind doesn't wait any longer for a busy app.
+		if _, err := tx.Exec(`UPDATE account_sync_events SET next_attempt_at=NULL WHERE user_id=? AND status='pending' AND busy_since IS NOT NULL`, u.ID); err != nil {
+			return err
+		}
+	}
 	for _, t := range targets {
 		payload, err := scimUserPayloadTx(tx, u, u.Status == "active", t.id)
 		if err != nil {

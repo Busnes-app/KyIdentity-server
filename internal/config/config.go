@@ -77,6 +77,14 @@ const MinBackupDepositInterval = 15 * time.Minute
 // display name. Existing KySignOn pairings and capsule filenames must remain usable.
 const DefaultAppName = "KySignOn"
 
+// ProductName is what people call this service: Krotri Account on hosted, KyIdentity on self-hosted.
+func ProductName(hosted bool) string {
+	if hosted {
+		return "Krotri Account"
+	}
+	return "KyIdentity"
+}
+
 // VAPIDKeyFile is the UnifiedPush VAPID private key, under the data directory.
 const VAPIDKeyFile = "push-vapid-private.key"
 

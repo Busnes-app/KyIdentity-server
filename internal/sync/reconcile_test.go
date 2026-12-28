@@ -384,7 +384,7 @@ func TestRepairedGroupGetsItsMemberOnceTheMemberIsCreated(t *testing.T) {
 	}
 	drain(t, e)
 	remote.mu.Lock()
-	remote.users, remote.groups, remote.userPostStatus = map[string]scim.User{}, map[string]scimGroup{}, 503
+	remote.users, remote.groups, remote.userPostStatus = map[string]scim.User{}, map[string]scimGroup{}, 429
 	remote.mu.Unlock()
 	if report := runJob(t, e, s, sys.ID, "repair"); !report.Repaired || report.MissingCount != 1 {
 		t.Fatalf("repair %+v", report)

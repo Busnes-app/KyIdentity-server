@@ -469,9 +469,9 @@ func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 					finish("pending", DeliveryAnswer{HTTPStatus: 422, Body: "stale"})
 					waiting(1)
 				case "retried":
-					finish("pending", DeliveryAnswer{HTTPStatus: 503})
+					finish("pending", DeliveryAnswer{HTTPStatus: 429})
 				case "retried after a resync": // the event itself is new now
-					finish("pending", DeliveryAnswer{HTTPStatus: 503})
+					finish("pending", DeliveryAnswer{HTTPStatus: 429})
 					if _, err := s.ResyncSystem("target", nil); err != nil {
 						t.Fatal(err)
 					}

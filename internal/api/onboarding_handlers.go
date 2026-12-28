@@ -11,6 +11,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
 	"github.com/Busnes-app/kyidentity-server/internal/auth"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -526,7 +527,8 @@ func (h *OnboardingHandler) TestMail(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusConflict, "email_unsettled", "Your own email may not be yours any more, so nothing was sent to it. Confirm it or enter the right one in Edit user.")
 		return
 	}
-	err = settings.Send(admin.MailTo(), "KySignOn mail test", "This message confirms that KySignOn can send mail.\r\n")
+	product := config.ProductName(config.HostedBuild)
+	err = settings.Send(admin.MailTo(), product+" mail test", "This message confirms that "+product+" can send mail.\r\n")
 	outcome, details := "success", map[string]any{"recipientUserId": admin.ID}
 	if err != nil {
 		outcome, details["reason"] = "failure", mail.SafeError(err)

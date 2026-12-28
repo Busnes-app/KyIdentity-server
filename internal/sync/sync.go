@@ -448,10 +448,17 @@ func (e *Engine) finish(ctx context.Context, began time.Time, ev store.AccountSy
 func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncEvent) error {
 	var sys *store.PairedSystem
 	var secret string
-	loaded, haveSecret := false, false
+	loaded, haveSecret, busy := false, false, false
 	for _, ev := range events {
 		if ctx.Err() != nil {
 			return nil
+		}
+		if busy {
+			if released, err := e.store.ReleaseIfBusy(ev); err != nil {
+				return err
+			} else if released {
+				continue
+			}
 		}
 		began := time.Now()
 		begun, err := e.store.BeginSyncDelivery(ev, deliveryLease)
@@ -564,6 +571,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 				HTTPStatus: int(outcome.status.Load()),
 				ErrorCode:  answerErrorCode(derr),
 				Body:       answerBody(derr),
+				RetryAfter: answerRetryAfter(derr),
 			}
 			var rerr *receiverError
 			if errors.As(derr, &rerr) {
@@ -590,6 +598,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 				}
 			}
 			refused := store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
+			busy = busy || ans.HTTPStatus == http.StatusServiceUnavailable
 			if ev.Removal() && refused {
 				// The fleet's log alerting matches this event; IDs only, no remote text.
 				log.Printf(`{"level":"ERROR","component":"sync","event":"directory_removal_refused","system_id":%q,"event_id":%q,"event_type":%q,"http_status":%d,"attempts":%d}`, ev.SystemID, ev.ID, ev.EventType, ans.HTTPStatus, attempts)

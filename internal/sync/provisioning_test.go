@@ -911,6 +911,7 @@ func TestSuiteRemovalWhileCreateRetries(t *testing.T) {
 	}
 	drain(t, e)
 	setStatus(t, s, u, "active")
+	busyOver(t, s)
 	drain(t, e)
 	mu.Lock()
 	defer mu.Unlock()

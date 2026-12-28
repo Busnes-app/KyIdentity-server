@@ -263,6 +263,7 @@ func TestUpdatesWaitOnlyForTheFirstAnswerToARemoval(t *testing.T) {
 			if !slices.Equal(app.order, []string{"user.deleted"}) {
 				t.Fatalf("first round: %v, want the deletion alone", app.order)
 			}
+			busyOver(t, s)
 			dispatch(t, e)
 			if app.holds("other") != other.ID {
 				t.Error("somebody whose name was free still waits")

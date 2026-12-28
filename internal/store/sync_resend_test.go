@@ -688,7 +688,7 @@ func TestAnOvertakenUpdateStaysTheSame(t *testing.T) {
 	s, app, u := resendFixture(t, "kypost")
 	rename(t, s, u, "New Name")
 	first := claimOne(t, s)
-	answerOne(t, s, first, 503)
+	answerOne(t, s, first, 429)
 	evidenceNumber(t, s, app, u)
 	if again := claimOne(t, s); again.ID != first.ID || again.DeliveryRevision != first.DeliveryRevision {
 		t.Fatalf("sent again as %+v, first %+v", again, first)
@@ -826,7 +826,7 @@ func TestResendRefreshesRolesWhereVersionsDoNotCount(t *testing.T) {
 			t.Fatal(ev.PayloadJSON, ok, err)
 		}
 		next := time.Now().UTC().Add(-time.Second)
-		if err := s.FinishSyncDeliveryAnswer(ev, "pending", "HTTP 503", 1, &next, DeliveryAnswer{HTTPStatus: 503}); err != nil {
+		if err := s.FinishSyncDeliveryAnswer(ev, "pending", "HTTP 429", 1, &next, DeliveryAnswer{HTTPStatus: 429}); err != nil {
 			t.Fatal(err)
 		}
 		mustExec(t, s, `DELETE FROM app_role_user_assignments`) // as an expiry does before its pass has run
@@ -907,9 +907,7 @@ func TestOutageAlertCountsHeldUpdates(t *testing.T) {
 		rename(t, s, u, "New Name")
 		unanswered(t, s)
 		attemptsOver(t, s)
-		if err := s.EvaluateAlerts(time.Now().UTC()); err != nil {
-			t.Fatal(err)
-		}
+		evaluateLater(t, s)
 		alerts, _, err := s.DefaultOrg().ListAlerts("all", 10, 0)
 		if err != nil || len(alerts) != 1 {
 			t.Fatalf("%+v %v", alerts, err)
@@ -1284,7 +1282,7 @@ func TestOnePassRefreshesRolesPerConnector(t *testing.T) {
 		return got
 	}
 	for _, ev := range claim() {
-		answerOne(t, s, ev, 503)
+		answerOne(t, s, ev, 429)
 	}
 	mustExec(t, s, `DELETE FROM app_role_user_assignments`)
 	for _, ev := range claim() {
