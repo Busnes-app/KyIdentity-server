@@ -120,11 +120,11 @@ func (s *Store) reconcileSyncEvents(withRefused bool) error {
 }
 
 // removalSQL is AccountSyncEvent.Removal for an account_sync_events row: a deletion, or
-// an update whose payload says "active": false (or 0).
+// an update whose payload says "active": false (or 0). It is never NULL, so it can be negated.
 func (s *Store) removalSQL() string {
 	if s.postgres {
 		return `(event_type IN ('user.deleted','user.erased','group.deleted') OR (event_type='user.updated'
- AND CASE WHEN payload_json IS JSON THEN payload_json::jsonb->'active' END IN ('false'::jsonb,'0'::jsonb)))`
+ AND COALESCE(CASE WHEN payload_json IS JSON THEN payload_json::jsonb->'active' END IN ('false'::jsonb,'0'::jsonb),FALSE)))`
 	}
 	return `(event_type IN ('user.deleted','user.erased','group.deleted') OR (event_type='user.updated'
  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.active') END IS 0))`

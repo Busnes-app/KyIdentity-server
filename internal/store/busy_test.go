@@ -177,6 +177,25 @@ func TestBusyAppGetsOneAtATime(t *testing.T) {
 	}
 }
 
+// An update whose payload doesn't say whether the person is active is an update like any other: it
+// waits, and it still gets its turn.
+func TestBusyAppTakesAnUpdateWithoutActive(t *testing.T) {
+	for _, payload := range []string{`{}`, `{"active":null}`, `not json`} {
+		s := busyFixture(t, "app")
+		queueEvent(t, s, "ev", "app", "u", "user.updated", payload)
+		answer(t, s, claimOne(t, s), http.StatusServiceUnavailable, 0)
+		if attempts, busy, _ := eventRow(t, s, "ev"); attempts != 0 || !busy {
+			t.Fatal(payload, attempts, busy)
+		}
+		allDue(t, s)
+		claimNone(t, s)
+		mustExec(t, s, `UPDATE paired_systems SET busy_until=?`, time.Now().UTC().Add(-time.Second))
+		if ev := claimOne(t, s); ev.ID != "ev" {
+			t.Fatal(payload, ev.ID)
+		}
+	}
+}
+
 func TestBusyAppStillGetsRemovalsAndResets(t *testing.T) {
 	s := busyFixture(t, "app")
 	mustExec(t, s, `UPDATE paired_systems SET busy_until=?`, time.Now().UTC().Add(time.Minute))
