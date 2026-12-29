@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -30,7 +32,6 @@ PUT:/api/admin/app-registry/{id}/requestable
 DELETE:/api/admin/app-registry/{id}/roles/{roleId}
 POST:/api/admin/proxy-apps
 PUT:/api/admin/proxy-apps/{id}
-POST:/api/admin/proxy-apps/{id}/secret
 POST:/api/admin/workstation-apps
 PUT:/api/admin/workstation-apps/{id}
 POST:/api/admin/applications
@@ -60,7 +61,8 @@ GET:/api/admin/backup/status
 `)
 
 // hostedKept is what deployment tools and staff call on a hosted server, and how staff end an
-// inbound SCIM connector or token that exists: /scim/v2/ keeps accepting those. Removing or refusing
+// inbound SCIM connector or token, or a proxy app's edge secret, that exists: the server keeps
+// accepting those. Removing or refusing
 // one of these breaks a rollout, so it needs the owner of those tools first.
 var hostedKept = strings.Fields(`
 GET:/api/admin/app-registry
@@ -108,6 +110,7 @@ PUT:/api/admin/users/{id}/mailbox-address
 POST:/api/admin/users/{id}/activation-link
 DELETE:/api/admin/scim-connectors/{id}/tokens/{tokenId}
 DELETE:/api/admin/scim-connectors/{id}
+POST:/api/admin/proxy-apps/{id}/secret
 `)
 
 func TestHostedAdminRoutes(t *testing.T) {
@@ -202,6 +205,8 @@ func seedAddresses(t *testing.T, srv *Server, db *store.Store, org store.OrgID) 
 	exec(`INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,attempts,status,revision,last_http_status,last_error_body,refused_at,created_at,updated_at)
  VALUES('`+org.String()+`','ev','`+user.ID+`','sys','user.deleted','{}',9,'pending',1,409,'`+canaryHost+` refused',$1,$2,$3)`, now, now, now)
 	exec(`INSERT INTO sync_reconcile_jobs(id,system_id,kind,status,created_at,error) VALUES('job','sys','preview','failed',$1,'`+strings.ReplaceAll(lost, "'", "")+`')`, now)
+	exec(`INSERT INTO sync_reconcile_jobs(id,system_id,kind,status,created_at,result_json) VALUES('named','sys','preview','done',$1,
+ '{"supported":true,"orphaned":[{"id":"gone","username":"`+canaryHost+`","reason":"active without access"},{"id":"`+user.ID+`","username":"`+user.Username+`","reason":"active without access"}]}')`, now)
 	exec(`INSERT INTO logout_deliveries(org_id,id,client_id,user_id,sid,status,attempts,last_error,next_attempt_at,created_at,updated_at)
  VALUES('`+org.String()+`','out','app','`+user.ID+`','sid','failed',5,'`+lost+`',$1,$2,$3)`, now, now, now)
 	exec(`INSERT INTO logout_deliveries(org_id,id,client_id,user_id,sid,status,attempts,last_error,next_attempt_at,created_at,updated_at)
@@ -301,6 +306,28 @@ func TestHostedAnswersNameNoAddress(t *testing.T) {
 		if _, ok := s["callbackUrl"]; ok || s["id"] == "sys" && (s["refused"] != 1.0 || s["waiting"] != 0.0) {
 			t.Errorf("hosted system = %v", s)
 		}
+	}
+
+	// A comparison keeps the name of an account of this server and drops one only the app gave.
+	var compared struct {
+		Jobs []struct {
+			ID     string            `json:"id"`
+			Result store.DriftReport `json:"result"`
+		} `json:"jobs"`
+	}
+	rr = staffRequest(t, srv, "GET", "/api/admin/systems/sys/reconcile", admin, "", "", false)
+	if err := json.Unmarshal(rr.Body.Bytes(), &compared); err != nil {
+		t.Fatal(err)
+	}
+	named := false
+	for _, j := range compared.Jobs {
+		if j.ID == "named" {
+			o := j.Result.Orphaned
+			named = len(o) == 2 && o[0].ID == "gone" && o[0].Username == "" && o[1].Username != ""
+		}
+	}
+	if !named {
+		t.Errorf("hosted comparisons = %s", rr.Body)
 	}
 
 	// The answers to a deployment's own writes leave the address out too.
@@ -476,6 +503,29 @@ func TestHostedKeptCallsWork(t *testing.T) {
 		if _, _, err := db.AuthenticateSCIMToken(secret); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("an ended token: %v", err)
 		}
+	}
+	// So can a proxy app's edge secret: the old one stops, the answer brings the new one.
+	const old = "fixture-edge-secret"
+	card := &store.Application{ID: "proxied", Name: "Proxied", URL: "https://proxied.example.test/", IconName: "favicon", Enabled: true}
+	if err := db.CreateProxyApp(card, &store.ProxyApp{ID: card.ID, Name: card.Name, Host: "proxied.example.test", SessionSeconds: 3600, SecretHash: crypto.HashSHA256(old)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var rotated struct {
+		EdgeSecret string `json:"edgeSecret"`
+	}
+	do("POST", "/api/admin/proxy-apps/"+card.ID+"/secret", none, "", &rotated)
+	edge := func(secret string) int {
+		req := httptest.NewRequest("GET", "/api/forward/check", nil)
+		req.Header.Set("X-Forwarded-Host", "proxied.example.test")
+		req.Header.Set(edgeSecretHeader, secret)
+		_, ok := srv.forward.edge(httptest.NewRecorder(), req)
+		if ok {
+			return http.StatusOK
+		}
+		return http.StatusUnauthorized
+	}
+	if edge(old) != http.StatusUnauthorized || edge(rotated.EdgeSecret) != http.StatusOK {
+		t.Error("the rotated edge secret is not the only one accepted")
 	}
 }
 

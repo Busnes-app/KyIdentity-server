@@ -597,7 +597,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"GET", "/api/admin/proxy-apps", permRead, platformRoute, false, http.HandlerFunc(adminH.ListProxyApps)},
 		{"POST", "/api/admin/proxy-apps", permAdmin, selfHostedRoute, true, http.HandlerFunc(adminH.CreateProxyApp)},
 		{"PUT", "/api/admin/proxy-apps/{id}", permAdmin, selfHostedRoute, true, http.HandlerFunc(adminH.UpdateProxyApp)},
-		{"POST", "/api/admin/proxy-apps/{id}/secret", permAdmin, selfHostedRoute, true, http.HandlerFunc(adminH.RotateProxySecret)},
+		{"POST", "/api/admin/proxy-apps/{id}/secret", permAdmin, platformRoute, true, http.HandlerFunc(adminH.RotateProxySecret)},
 		{"GET", "/api/admin/applications", permRead, platformRoute, false, http.HandlerFunc(adminH.ListApplications)},
 		{"POST", "/api/admin/applications", permAdmin, selfHostedRoute, false, http.HandlerFunc(adminH.CreateApplication)},
 		{"PUT", "/api/admin/applications/{id}", permAdmin, selfHostedRoute, false, http.HandlerFunc(adminH.UpdateApplication)},
