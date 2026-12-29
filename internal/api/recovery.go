@@ -229,7 +229,7 @@ func (s *Server) deliverRecoverySoon(r *http.Request) {
 
 // recoveryQueue sends what waits in the recovery queue. Each message takes a few short
 // statements outside database admission; the outbox bounds how many run at once. A message left
-// in the queue goes out with the next request that sends one.
+// in the queue goes out with the next request that sends one or the minute's pass in Serve.
 func (s *Server) recoveryQueue() *outgoing {
 	return &outgoing{send: func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

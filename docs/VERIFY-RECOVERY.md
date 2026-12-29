@@ -106,12 +106,12 @@ minute, three per number and account per rolling day, ten per trusted source and
 prefix per rolling day, and a daily limit for all customers together. Voice additionally permits **one call request per number and
 one per account per rolling day**. Another proof's call counts even if it was incomplete or
 refused. The same proof may make another attempt only after an explicit refusal (no call
-placed) or when it is first picked up after UTC midnight, never after an uncertain outcome.
+placed), never after an uncertain outcome.
 
-Reservations happen before queueing and before every additional actual attempt. An initial
-reservation crossing a UTC day must reserve in the new day too. If midnight passes between that
-check and the send, the reservation moves to the new day, or nothing is sent when that day is
-full. A request already on its way at midnight counts for the day it was reserved. Reservations
+Reservations happen before queueing and before every additional actual attempt. When a message
+is first picked up after UTC midnight, or midnight passes between that check and the send, its
+reservation moves to the new day, or nothing is sent when that day is full. A message that was
+tried before keeps the reservation of that attempt where it is. A request already on its way at midnight counts for the day it was reserved. Reservations
 are never refunded.
 
 Each country but the US gets at most `countryPerDay` texts and calls together per UTC day, 100

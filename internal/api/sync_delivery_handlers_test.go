@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/Busnes-app/kyidentity-server/internal/sync"
 )
 
 func TestSyncDeliveryRecoveryRequiresStepUpAndConfirmation(t *testing.T) {
@@ -224,6 +226,58 @@ func TestBulkSyncDeliveryResumeKeepsEveryGate(t *testing.T) {
 
 // insertSyncEvent writes an outbox row directly: recovery needs an attempt on a connector
 // the mutation paths would only queue after configuring scope.
+// The matching account's ID is the app's text, so a hosted answer leaves it out.
+func TestReadBackNamesTheRemoteIDOnlySelfHosted(t *testing.T) {
+	t.Parallel()
+	for _, hosted := range []bool{false, true} {
+		t.Run(fmt.Sprint("hosted ", hosted), func(t *testing.T) {
+			t.Parallel()
+			var srv *Server
+			var db *store.Store
+			var org store.OrgID
+			if hosted {
+				srv, db, _, org = staffCredentialOrgs(t)
+			} else {
+				var cleanup func()
+				srv, db, _, _, _, cleanup = setupTestServer(t)
+				defer cleanup()
+				org = db.DefaultOrg().ID()
+			}
+			admin := newOrgUser(t, db, org, "admin")
+			target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/scim+json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:ListResponse"}, "totalResults": 1, "startIndex": 1, "itemsPerPage": 1,
+					"Resources": []map[string]any{{"id": "chosen-by-the-app", "externalId": admin.ID, "userName": "somebody"}},
+				})
+			}))
+			defer target.Close()
+			srv.syncEngine.SetHTTPClientForTest(target.Client())
+			sys, _, err := srv.syncEngine.CreateSystem(&sync.CreateSystemRequest{Name: "target", SystemType: "scim", CallbackURL: "https://example.com", BearerToken: "target-token"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertSyncEvent(t, srv.cfg.DBPath, store.AccountSyncEvent{ID: "attempt", UserID: admin.ID, SystemID: sys.ID, EventType: "user.updated", Status: "pending", PayloadJSON: `{}`})
+			events, err := db.ClaimDueSyncEvents(50, time.Minute)
+			if err != nil || len(events) != 1 {
+				t.Fatal(events, err)
+			}
+			if ok, err := db.BeginSyncDelivery(events[0], -time.Second); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			cookie := newSession(t, db, admin, time.Now().UTC().Add(time.Hour))
+			rr := staffRequest(t, srv, "POST", "/api/admin/systems/"+sys.ID+"/deliveries/"+events[0].ClaimToken+"/read-back", cookie, "", "", true)
+			want := `{"remoteId":"chosen-by-the-app","state":"present"}`
+			if hosted {
+				want = `{"state":"present"}`
+			}
+			if got := strings.TrimSpace(rr.Body.String()); rr.Code != 200 || got != want {
+				t.Fatalf("%d %s, want %s", rr.Code, got, want)
+			}
+		})
+	}
+}
+
 func insertSyncEvent(t *testing.T, dbPath string, ev store.AccountSyncEvent) {
 	t.Helper()
 	raw, err := store.OpenRawForTest(dbPath + "?_pragma=busy_timeout(5000)")
