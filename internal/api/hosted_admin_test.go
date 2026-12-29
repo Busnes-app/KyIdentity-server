@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -39,8 +41,6 @@ PUT:/api/admin/scim-connectors/{id}/hr
 POST:/api/admin/scim-connectors
 PUT:/api/admin/scim-connectors/{id}
 POST:/api/admin/scim-connectors/{id}/tokens
-DELETE:/api/admin/scim-connectors/{id}/tokens/{tokenId}
-DELETE:/api/admin/scim-connectors/{id}
 POST:/api/admin/access-requests/{id}/approve
 POST:/api/admin/access-requests/{id}/deny
 PUT:/api/admin/branding/name
@@ -59,7 +59,8 @@ PUT:/api/admin/backup/schedule
 GET:/api/admin/backup/status
 `)
 
-// hostedKept is what deployment tools and staff call on a hosted server. Removing or refusing
+// hostedKept is what deployment tools and staff call on a hosted server, and how staff end an
+// inbound SCIM connector or token that exists: /scim/v2/ keeps accepting those. Removing or refusing
 // one of these breaks a rollout, so it needs the owner of those tools first.
 var hostedKept = strings.Fields(`
 GET:/api/admin/app-registry
@@ -105,6 +106,8 @@ PUT:/api/admin/users/{id}
 DELETE:/api/admin/users/{id}
 PUT:/api/admin/users/{id}/mailbox-address
 POST:/api/admin/users/{id}/activation-link
+DELETE:/api/admin/scim-connectors/{id}/tokens/{tokenId}
+DELETE:/api/admin/scim-connectors/{id}
 `)
 
 func TestHostedAdminRoutes(t *testing.T) {
@@ -201,6 +204,8 @@ func seedAddresses(t *testing.T, srv *Server, db *store.Store, org store.OrgID) 
 	exec(`INSERT INTO sync_reconcile_jobs(id,system_id,kind,status,created_at,error) VALUES('job','sys','preview','failed',$1,'`+strings.ReplaceAll(lost, "'", "")+`')`, now)
 	exec(`INSERT INTO logout_deliveries(org_id,id,client_id,user_id,sid,status,attempts,last_error,next_attempt_at,created_at,updated_at)
  VALUES('`+org.String()+`','out','app','`+user.ID+`','sid','failed',5,'`+lost+`',$1,$2,$3)`, now, now, now)
+	exec(`INSERT INTO logout_deliveries(org_id,id,client_id,user_id,sid,status,attempts,last_error,next_attempt_at,created_at,updated_at)
+ VALUES('`+org.String()+`','said','app','`+user.ID+`','sid2','failed',5,'receiver answered 503 `+address+`',$1,$2,$3)`, now, now, now)
 	exec(`INSERT INTO alerts(org_id,id,rule,key,severity,title,summary,status,count,first_seen,last_seen)
  VALUES('`+org.String()+`','al','recovery_use','k','warning','t','s','open',1,$1,$2)`, now, now)
 	exec(`INSERT INTO alert_deliveries(alert_id,user_id,kind,status,last_error,next_attempt_at,created_at,updated_at)
@@ -355,5 +360,138 @@ func TestMatchSystemAddress(t *testing.T) {
 	var n int
 	if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE details_json LIKE '%` + canaryHost + `%'`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("%d audit rows name the address, %v", n, err)
+	}
+}
+
+// TestHostedKeptCallsWork makes a deployment's calls as a signed-in staff administrator, in the
+// order its scripts use them.
+func TestHostedKeptCallsWork(t *testing.T) {
+	t.Parallel()
+	srv, db, customer, staff := staffCredentialOrgs(t)
+	if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	admin := newSession(t, db, newOrgUser(t, db, staff, "admin"), time.Now().UTC().Add(time.Hour))
+	member := newOrgUser(t, db, customer, "user").ID
+	do := func(method, path string, org store.OrgID, body string, into any) {
+		t.Helper()
+		orgID := ""
+		if org != (store.OrgID{}) {
+			orgID = org.String()
+		}
+		rr := staffRequest(t, srv, method, path, admin, orgID, body, method != "GET")
+		if rr.Code != http.StatusOK && rr.Code != http.StatusCreated {
+			t.Fatalf("%s %s = %d %s", method, path, rr.Code, rr.Body)
+		}
+		if into != nil {
+			if err := json.Unmarshal(rr.Body.Bytes(), into); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var none store.OrgID
+	const registry = "/api/admin/app-registry"
+	records := func() (client, connector store.AppRecord) {
+		t.Helper()
+		var got struct {
+			Records []store.AppRecord `json:"records"`
+		}
+		do("GET", registry+"?limit=100", staff, "", &got)
+		for _, a := range got.Records {
+			if a.ClientID == "kept" {
+				client = a
+			}
+			if a.SystemName == "Kept" {
+				connector = a
+			}
+		}
+		return client, connector
+	}
+
+	do("POST", "/api/admin/clients", none, `{"clientId":"kept","clientName":"Kept","redirectUris":["https://kept.example.test/cb"]}`, nil)
+	do("PUT", "/api/admin/clients/kept", none, `{"clientName":"Kept","redirectUris":["https://kept.example.test/cb2"]}`, nil)
+	do("POST", "/api/admin/systems", none, `{"name":"Kept","systemType":"suite_webhook","callbackUrl":"https://kept.example.test/hook","hmacSecret":"0123456789012345678901234567890123456789"}`, nil)
+	client, connector := records()
+	do("POST", registry+"/"+client.ID+"/link", none, fmt.Sprintf(`{"sourceId":%q,"targetRevision":%d,"sourceRevision":%d}`, connector.ID, client.Revision, connector.Revision), nil)
+	client, connector = records()
+	if client.SystemID == "" || client.ID != connector.ID {
+		t.Fatalf("not linked: %+v, %+v", client, connector)
+	}
+	var match map[string]bool
+	do("POST", "/api/admin/systems/"+client.SystemID+"/address-match", none, `{"callbackUrl":"https://kept.example.test/hook"}`, &match)
+	if !match["match"] {
+		t.Error("the connector's own address does not match")
+	}
+
+	client.Authentication.Mode, client.Authentication.PrimaryMaxAge = "max_age", 3600
+	policy, err := json.Marshal(map[string]any{"policy": client.Authentication, "revision": client.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	do("PUT", registry+"/"+client.ID+"/authentication-policy", none, string(policy), nil)
+	if client, _ = records(); client.Authentication.PrimaryMaxAge != 3600 {
+		t.Errorf("authentication policy = %+v", client.Authentication)
+	}
+
+	var made struct {
+		Role store.AppRole `json:"role"`
+	}
+	do("POST", registry+"/"+client.ID+"/roles", none, `{"name":"kept.reader"}`, &made)
+	holder := registry + "/" + client.ID + "/roles/" + made.Role.ID + "/assignments/users/" + member
+	user := registry + "/" + client.ID + "/assignments/users/" + member
+	do("PUT", user, customer, "", nil)
+	do("PUT", holder, customer, "", nil)
+	do("DELETE", holder, customer, "", nil)
+	do("DELETE", user, customer, "", nil)
+
+	do("PUT", "/api/admin/clients/kept/regions", none, `{"regions":{}}`, nil)
+	var alerts json.RawMessage
+	do("GET", "/api/admin/alerts/settings", none, "", &alerts)
+	do("PUT", "/api/admin/alerts/settings", none, string(alerts), nil)
+	do("GET", "/api/admin/org/enrollment-policies", customer, "", nil)
+	enrollment := `{"scope":"org:` + customer.String() + `","required":true,"allowedMethods":["totp"],"graceSeconds":0,"revision":1}`
+	do("POST", "/api/admin/org/enrollment-policies/preview", customer, enrollment, nil)
+	do("PUT", "/api/admin/org/enrollment-policies", customer, enrollment, nil)
+	do("DELETE", "/api/admin/systems/"+client.SystemID, none, "", nil)
+
+	// An inbound SCIM token that exists can be ended, and then no longer signs in.
+	conn, err := db.Org(customer).CreateSCIMConnector("Upstream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, end := range []func(tokenID string){
+		func(id string) { do("DELETE", "/api/admin/scim-connectors/"+conn.ID+"/tokens/"+id, customer, "", nil) },
+		func(string) {
+			do("DELETE", "/api/admin/scim-connectors/"+conn.ID, customer, `{"users":"disable"}`, nil)
+		},
+	} {
+		secret, token, err := db.Org(customer).IssueSCIMToken(conn.ID, "write", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := db.AuthenticateSCIMToken(secret); err != nil {
+			t.Fatalf("a live token: %v", err)
+		}
+		end(token.ID)
+		if _, _, err := db.AuthenticateSCIMToken(secret); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("an ended token: %v", err)
+		}
+	}
+}
+
+func TestHostedLogoutError(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"":                        "",
+		"receiver answered 503":   "receiver answered 503",
+		"receiver answered 400 x": "receiver answered 400",
+		"receiver answered 503 https://" + canaryHost: "receiver answered 503",
+		"receiver answered https://" + canaryHost:     "delivery failed",
+		"receiver answered 1" + canaryHost:            "delivery failed",
+		"delivery failed: dial " + canaryHost:         "delivery failed",
+	} {
+		if got := hostedLogoutError(text); got != want {
+			t.Errorf("%q = %q, want %q", text, got, want)
+		}
 	}
 }

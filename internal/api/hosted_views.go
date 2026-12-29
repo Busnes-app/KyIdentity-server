@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -39,11 +40,17 @@ func (h *AdminHandler) clientView(c store.OAuthClient) any {
 	return hostedClient{OAuthClient: c}
 }
 
-// hostedLogoutError keeps the app's own answer and drops a transport error's text, which names
-// the receiver.
+// hostedLogoutError keeps the status number of the app's answer. It drops the reason phrase,
+// which the app writes, and a transport error's text, which names the receiver.
 func hostedLogoutError(text string) string {
-	if text == "" || strings.HasPrefix(text, "receiver answered ") {
-		return text
+	if text == "" {
+		return ""
+	}
+	if answer, ok := strings.CutPrefix(text, "receiver answered "); ok {
+		code, _, _ := strings.Cut(answer, " ")
+		if n, err := strconv.Atoi(code); err == nil && n >= 100 && n <= 999 {
+			return "receiver answered " + strconv.Itoa(n)
+		}
 	}
 	return "delivery failed"
 }
