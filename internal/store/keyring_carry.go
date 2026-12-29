@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
-	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // KeyringAtRisk is one app key of the old database that the restored one doesn't hold, or holds
-// with other contents: what the app sealed with it opens only with the old key.
+// with other contents: what the app sealed with it opens only with the old key. With
+// AtRiskDeleteAgain it is an account instead, and ClientID is empty.
 type KeyringAtRisk struct{ OrgID, UserID, ClientID, After string }
 
 // What becomes of an app key at risk once the keyrings are carried.
@@ -25,6 +25,9 @@ const (
 	AtRiskCarried    = "carried"
 	AtRiskClientLeft = "client_left_out"
 	AtRiskNoAccount  = "no_account"
+	// AtRiskDeleteAgain: the old database has the account as deleted or erased, the restored one
+	// has it live.
+	AtRiskDeleteAgain = "delete_again"
 )
 
 // KeyringCarryReport counts people, never names them.
@@ -37,6 +40,7 @@ type KeyringCarryReport struct {
 	OtherAccount int // the same ID, but not the same account
 	AppKeysLeft  int // app keys left out with their OAuth client
 	AtRisk       int // app keys at risk without the carry
+	DeleteAgain  int // accounts, with or without a keyring, that are live here and deleted in the old database
 }
 
 // KeyringCarryOptions belongs to CarryKeyrings.
@@ -97,25 +101,16 @@ func OpenCarrySource(databaseURL, app string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := pgdialect.Config(named)
-	if err != nil {
-		return nil, err
-	}
-	s, err := openPostgres(named, "", false, true, false, config.PostgresPoolConfig{})
-	if err != nil {
-		return nil, err
-	}
-	// holdWriters needs the key the old servers use, which follows the address's schema.
-	s.writerKey, _ = pgdialect.LockKeys(cfg.RuntimeParams["search_path"])
-	return s, nil
+	return openPostgres(named, "", false, true, false, config.PostgresPoolConfig{})
 }
 
 // CarryKeyrings makes the keyrings of the restored database s those of old, the database as it
 // was before the restore: per person all three tables or none, in one transaction with the audit
 // row. Only the account that is live in old and is the same one here gets its keyring back.
 // Transfers are not carried. It refuses unless s was fenced and no server started on it since.
-// Nothing can write to old from before it is read until s has committed, so what is carried is
-// the last state old had. ErrCarryUncertain means the commit may or may not have happened.
+// Nothing can change a keyring or an account in old from before it is read until s has committed,
+// so what is carried is the last state old had. ErrCarryUncertain means the commit may or may not
+// have happened, ErrCarryStale that it did and old may have changed just before.
 // If nothing differs it writes nothing, not even the audit row.
 func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOptions) (KeyringCarryReport, error) {
 	var report KeyringCarryReport
@@ -200,8 +195,17 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 	if err != nil && written {
 		err = s.settleCarry(audit.ID, err)
 	}
+	if err == nil && !opt.DryRun {
+		// The same connection still answers, so the lock outlived the commit.
+		if _, lost := held.Exec(`SELECT 1`); lost != nil {
+			err = fmt.Errorf("%w: %w", ErrCarryStale, lost)
+		}
+	}
 	return report, err
 }
+
+// ErrCarryStale is a carry that is done, but the lock on the old database may have ended before it.
+var ErrCarryStale = errors.New("the carry is done, but the connection to the old database was lost at its end, so the last change there may be missing")
 
 // ErrCarryUncertain is a commit whose outcome could not be read back.
 var ErrCarryUncertain = errors.New("it is not known whether the keyrings were carried")
@@ -224,22 +228,28 @@ func (s *Store) settleCarry(auditID string, failed error) error {
 	return failed
 }
 
-// holdWriters keeps every server from writing to s until the answer is rolled back: it takes the
-// writer lock on its own connection, apart from the snapshot, which would else be older than the
-// lock.
+// holdWriters keeps everybody from changing what readKeyringSnapshot reads until the answer is
+// rolled back. It has its own connection, apart from the snapshot, which would else be older than
+// the lock. It locks the tables and not the servers' advisory key: that one follows the
+// search_path in each server's address, which may differ from this one's for the same tables.
 func (s *Store) holdWriters() (*sql.Tx, error) {
 	tx, err := s.rdb.Begin()
 	if err != nil {
 		return nil, err
 	}
 	if err = carrySession(tx); err == nil {
-		_, err = tx.Exec(`SELECT pg_advisory_xact_lock(?)`, s.writerKey)
+		_, err = tx.Exec(`LOCK TABLE orgs,users,erased_subjects,deleted_accounts,earlier_deletions,keyrings,keyring_wrappers,keyring_app_keys IN SHARE MODE`)
 	}
 	if err != nil {
 		_ = tx.Rollback()
 		var pg *pgconn.PgError
-		if errors.As(err, &pg) && pg.Code == "55P03" { // lock_timeout
-			return nil, refuseCarry("something is still writing to the old database. Stop every KyIdentity server that uses it")
+		if errors.As(err, &pg) {
+			switch pg.Code {
+			case "55P03", "40P01": // lock_timeout, deadlock
+				return nil, refuseCarry("something is still writing to the old database. Stop every KyIdentity server that uses it")
+			case "42501":
+				return nil, refuseCarry("the role may not lock the tables of the old database (%s). Use the role that owns the tables", pg.Message)
+			}
 		}
 		return nil, err
 	}
@@ -517,6 +527,13 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report
 		}
 	}
 	report.AtRisk = len(atRisk)
+	for p, here := range to.accounts {
+		was, ok := from.accounts[p]
+		if !here.gone && !here.orgGone && (!ok || was.gone || was.orgGone) {
+			report.DeleteAgain++
+			atRisk = append(atRisk, KeyringAtRisk{OrgID: p.org, UserID: p.user, After: AtRiskDeleteAgain})
+		}
+	}
 	slices.SortFunc(atRisk, func(a, b KeyringAtRisk) int {
 		return cmp.Or(cmp.Compare(a.OrgID, b.OrgID), cmp.Compare(a.UserID, b.UserID), cmp.Compare(a.ClientID, b.ClientID))
 	})
@@ -526,13 +543,19 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report
 	return report, atRisk, changed, nil
 }
 
-// writeKeyrings replaces the rows of people. Deleting the keyring takes its wrappers, app keys and
-// transfers along.
+// writeKeyrings replaces the rows of people and drops their transfers. The keyring's own row is
+// updated, never deleted: that would take the ledger of the hourly transfer limit along.
 func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) error {
 	var rings, wrappers, apps [][]any
 	for _, p := range people {
-		if _, err := tx.Exec(`DELETE FROM keyrings WHERE org_id=? AND user_id=?`, p.org, p.user); err != nil {
-			return err
+		for _, q := range []string{
+			`DELETE FROM keyring_transfers WHERE org_id=? AND user_id=?`,
+			`DELETE FROM keyring_app_keys WHERE org_id=? AND user_id=?`,
+			`DELETE FROM keyring_wrappers WHERE org_id=? AND user_id=?`,
+		} {
+			if _, err := tx.Exec(q, p.org, p.user); err != nil {
+				return err
+			}
 		}
 		r := from.rings[p]
 		rings = append(rings, []any{p.org, p.user, r.version})
@@ -546,14 +569,15 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 	for _, t := range []struct {
 		insert string
 		rows   [][]any
+		end    string
 	}{
-		{`INSERT INTO keyrings(org_id,user_id,version) VALUES `, rings},
-		{`INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id) VALUES `, wrappers},
-		{`INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES `, apps},
+		{`INSERT INTO keyrings(org_id,user_id,version) VALUES `, rings, ` ON CONFLICT (org_id,user_id) DO UPDATE SET version=excluded.version`},
+		{`INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id) VALUES `, wrappers, ``},
+		{`INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES `, apps, ``},
 	} {
 		for chunk := range slices.Chunk(t.rows, 500) {
 			one := "(?" + strings.Repeat(",?", len(chunk[0])-1) + ")"
-			if _, err := tx.Exec(t.insert+one+strings.Repeat(","+one, len(chunk)-1), slices.Concat(chunk...)...); err != nil {
+			if _, err := tx.Exec(t.insert+one+strings.Repeat(","+one, len(chunk)-1)+t.end, slices.Concat(chunk...)...); err != nil {
 				return err
 			}
 		}
@@ -569,7 +593,7 @@ func carryAudit(audit *AuditEvent, r KeyringCarryReport) error {
 		}
 	}
 	for name, n := range map[string]int{"carried": r.Carried, "unchanged": r.Unchanged, "deleted": r.Deleted, "noAccount": r.NoAccount,
-		"otherAccount": r.OtherAccount, "appKeysLeftOut": r.AppKeysLeft, "appKeysAtRisk": r.AtRisk} {
+		"otherAccount": r.OtherAccount, "appKeysLeftOut": r.AppKeysLeft, "appKeysAtRisk": r.AtRisk, "deleteAgain": r.DeleteAgain} {
 		details[name] = n
 	}
 	body, err := json.Marshal(details)

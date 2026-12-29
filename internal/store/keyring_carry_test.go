@@ -174,7 +174,7 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 	live := f.old
 	f.old = source
 
-	want := KeyringCarryReport{InOld: 5, Carried: 2, Unchanged: 1, Deleted: 1, NoAccount: 1, AtRisk: 4}
+	want := KeyringCarryReport{InOld: 5, Carried: 2, Unchanged: 1, Deleted: 1, NoAccount: 1, AtRisk: 4, DeleteAgain: 2}
 	before := f.state(t)
 	var list []KeyringAtRisk
 	opt := KeyringCarryOptions{DryRun: true, AtRisk: func(l []KeyringAtRisk) error { list = l; return nil }}
@@ -189,7 +189,7 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 		after[k.UserID+k.ClientID] = k.After
 	}
 	id := func(who string) string { return f.people[who].ID }
-	if len(list) != 4 || after[id("newkey")+"notes"] != AtRiskCarried || after[id("newkey")+"drive"] != AtRiskCarried ||
+	if len(list) != 6 || after[id("binned")] != AtRiskDeleteAgain || after[id("erased")] != AtRiskDeleteAgain || after[id("newkey")+"notes"] != AtRiskCarried || after[id("newkey")+"drive"] != AtRiskCarried ||
 		after[id("changed")+"notes"] != AtRiskCarried || after[id("later")+"notes"] != AtRiskNoAccount {
 		t.Fatalf("at risk: %+v", list)
 	}
@@ -337,7 +337,7 @@ func TestCarryKeyringsRefusesHiddenRows(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	for _, q := range []string{`GRANT USAGE ON SCHEMA public TO ` + role, `GRANT SELECT ON ALL TABLES IN SCHEMA public TO ` + role} {
+	for _, q := range []string{`GRANT USAGE ON SCHEMA public TO ` + role, `GRANT SELECT,UPDATE ON ALL TABLES IN SCHEMA public TO ` + role} {
 		carryExec(t, f.old, q)
 	}
 	u, err := url.Parse(f.oldURL)
@@ -364,8 +364,13 @@ func TestCarryKeyringsRefusesHiddenRows(t *testing.T) {
 	if _, err := f.carry(KeyringCarryOptions{DryRun: true}); err != nil {
 		t.Fatal(err)
 	}
-	carryExec(t, owner, `ALTER TABLE keyring_app_keys ENABLE ROW LEVEL SECURITY`)
 	before := f.state(t)
+	carryExec(t, owner, `REVOKE UPDATE ON orgs FROM `+role)
+	if _, err := f.carry(KeyringCarryOptions{}); !errors.Is(err, ErrKeyringCarry) || !strings.Contains(err.Error(), "may not lock the tables of the old database") {
+		t.Fatal(err)
+	}
+	carryExec(t, owner, `GRANT UPDATE ON orgs TO `+role)
+	carryExec(t, owner, `ALTER TABLE keyring_app_keys ENABLE ROW LEVEL SECURITY`)
 	if _, err := f.carry(KeyringCarryOptions{}); !errors.Is(err, ErrKeyringCarry) || !strings.Contains(err.Error(), "may not read every row of the old database") {
 		t.Fatal(err)
 	}
@@ -383,13 +388,20 @@ func TestCarryKeyringsIsForPostgresOnly(t *testing.T) {
 	}
 }
 
-// From before the old database is read until the restored one has committed, no server can write
-// to the old one; a server that is writing when the command comes is a refusal.
+// From before the old database is read until the restored one has committed, no server can change
+// a keyring in the old one, also when its address names the schema in another way; a server that is writing when the command comes is a refusal.
 func TestCarryKeyringsHoldsTheOldDatabase(t *testing.T) {
 	t.Parallel()
 	f := newCarryFixture(t)
 	before := f.state(t)
-	source, err := OpenCarrySource(f.oldURL, "carry-test")
+	u, err := url.Parse(f.oldURL)
+	if err != nil {
+		t.Fatal("not a URL")
+	}
+	q := u.Query()
+	q.Set("search_path", "public")
+	u.RawQuery = q.Encode()
+	source, err := OpenCarrySource(u.String(), "carry-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,6 +413,9 @@ func TestCarryKeyringsHoldsTheOldDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := busy.Exec(`UPDATE keyrings SET version=version`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.carry(KeyringCarryOptions{}); !errors.Is(err, ErrKeyringCarry) || !strings.Contains(err.Error(), "still writing to the old database") {
 		t.Fatal(err)
 	}
@@ -408,12 +423,20 @@ func TestCarryKeyringsHoldsTheOldDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	free := func() (ok bool) {
+	free := func() bool {
 		t.Helper()
-		if err := server.atomicDB().QueryRow(`SELECT pg_try_advisory_xact_lock(?)`, server.writerKey).Scan(&ok); err != nil {
-			t.Fatal(err)
+		for _, table := range []string{"users", "keyrings", "keyring_wrappers", "keyring_app_keys"} {
+			tx, err := server.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = tx.Exec(`LOCK TABLE ` + table + ` IN ROW EXCLUSIVE MODE NOWAIT`) // what any write takes
+			_ = tx.Rollback()
+			if err != nil {
+				return false
+			}
 		}
-		return ok
+		return true
 	}
 	stop := errors.New("a server came")
 	asked := 0
@@ -452,7 +475,7 @@ func TestCarryKeyringsNeedsTheLockUntilTheEnd(t *testing.T) {
 	before := f.state(t)
 	_, err := f.carry(KeyringCarryOptions{AtRisk: func([]KeyringAtRisk) error {
 		_, err := f.old.atomicDB().Exec(`SELECT pg_terminate_backend(l.pid) FROM pg_locks l JOIN pg_database d ON d.oid=l.database
- WHERE l.locktype='advisory' AND l.mode='ExclusiveLock' AND d.datname=current_database()`)
+ WHERE l.relation='keyrings'::regclass AND l.mode='ShareLock' AND d.datname=current_database()`)
 		return err
 	}})
 	if err == nil || !strings.Contains(err.Error(), "the connection to the old database was lost") {
@@ -494,5 +517,47 @@ func TestCarryKeyringsSettlesACommit(t *testing.T) {
 	}
 	if err := f.restored.settleCarry(row.ID, lost); !errors.Is(err, ErrCarryUncertain) || !errors.Is(err, lost) {
 		t.Fatal("a commit nobody can look up:", err)
+	}
+}
+
+// The lock lost between the last look and the commit: the carry stands, but it says so, and
+// another run brings what changed meanwhile.
+func TestCarryKeyringsNoticesALockLostAtTheCommit(t *testing.T) {
+	t.Parallel()
+	f := newCarryFixture(t)
+	u, err := url.Parse(f.oldURL)
+	if err != nil {
+		t.Fatal("not a URL")
+	}
+	// Deferred, so it runs in the COMMIT.
+	carryExec(t, f.restored, `CREATE FUNCTION carry_cut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ PERFORM pg_terminate_backend(l.pid, 5000) FROM pg_locks l JOIN pg_database d ON d.oid=l.database
+ WHERE l.locktype='relation' AND l.mode='ShareLock' AND d.datname='`+strings.TrimPrefix(u.Path, "/")+`'; RETURN NULL; END $$`)
+	carryExec(t, f.restored, `CREATE CONSTRAINT TRIGGER carry_cut AFTER INSERT ON keyring_wrappers DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION carry_cut()`)
+	if _, err := f.carry(KeyringCarryOptions{}); !errors.Is(err, ErrCarryStale) {
+		t.Fatal(err)
+	}
+	if f.audits(t) != 1 {
+		t.Fatal("it was not carried")
+	}
+	carryExec(t, f.restored, `DROP TRIGGER carry_cut ON keyring_wrappers`)
+	withdrawn := f.people["changed"]
+	carryExec(t, f.old, `DELETE FROM keyring_wrappers WHERE user_id=? AND kind='device'`, withdrawn.ID)
+	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got.Carried != 1 || carryRows(t, f.restored, withdrawn) != carryRows(t, f.old, withdrawn) {
+		t.Fatalf("the next run: %+v, %v", got, err)
+	}
+}
+
+// The hourly limit on transfers to a new browser goes on after the carry.
+func TestCarryKeyringsKeepsTheTransferLimit(t *testing.T) {
+	t.Parallel()
+	f := newCarryFixture(t)
+	who := f.people["changed"]
+	carryExec(t, f.restored, `INSERT INTO keyring_transfer_ledger(org_id,user_id,id,created_at) VALUES (?,?,'used',?)`, DefaultOrgID, who.ID, time.Now().Unix())
+	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got.Carried != 2 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if carryRows(t, f.restored, who) != carryRows(t, f.old, who) || countRows(t, f.restored, `SELECT COUNT(*) FROM keyring_transfer_ledger WHERE id='used'`) != 1 {
+		t.Fatal("the keyring wasn't replaced, or its ledger is gone")
 	}
 }

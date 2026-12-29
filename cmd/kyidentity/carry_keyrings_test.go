@@ -61,6 +61,7 @@ func TestCarryKeyringsCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	exec(restoredURL, `INSERT INTO users SELECT (jsonb_populate_record(u,'{"id":"deleted-since","username":"since","email":"since@x.test"}')).* FROM users u WHERE id=?`, userID)
 	exec(oldURL, `INSERT INTO keyrings(org_id,user_id,version) VALUES (?,?,?)`, store.DefaultOrgID, userID, version)
 	sealed := strings.Repeat("s", 80)
 	exec(oldURL, `INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id) VALUES (?,?,'w','recovery',?,'','')`, store.DefaultOrgID, userID, sealed)
@@ -141,7 +142,8 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("the list: %v, %v", info, err)
 	}
-	want := "org_id\tuser_id\tclient_id\tafter\n" + store.DefaultOrgID + "\t" + userID + "\tnotes\t" + store.AtRiskCarried + "\n"
+	want := "org_id\tuser_id\tclient_id\tafter\n" + store.DefaultOrgID + "\t" + userID + "\tnotes\t" + store.AtRiskCarried + "\n" +
+		store.DefaultOrgID + "\tdeleted-since\t\t" + store.AtRiskDeleteAgain + "\n"
 	if got, err := os.ReadFile(list); err != nil || string(got) != want {
 		t.Fatalf("the list: %q, %v", got, err)
 	}
@@ -154,20 +156,22 @@ func TestCarryKeyringsCommand(t *testing.T) {
 
 	// The list stays when nobody can say whether the commit happened.
 	t.Cleanup(func() { carryKeyrings = (*store.Store).CarryKeyrings })
-	carryKeyrings = func(_, _ *store.Store, _ *store.AuditEvent, opt store.KeyringCarryOptions) (store.KeyringCarryReport, error) {
-		return store.KeyringCarryReport{}, errors.Join(opt.AtRisk(nil), store.ErrCarryUncertain)
-	}
-	kept := filepath.Join(t.TempDir(), "kept.tsv")
-	if out, err := carry(t, append(confirm, "--at-risk", kept)...); !refusedWith(err, "run the same command again") || out != "" {
-		t.Fatalf("an uncertain commit: %q, %v", out, err)
-	}
-	if _, err := os.Stat(kept); err != nil {
-		t.Fatal("the list is gone:", err)
+	for _, end := range []error{store.ErrCarryUncertain, store.ErrCarryStale} {
+		carryKeyrings = func(_, _ *store.Store, _ *store.AuditEvent, opt store.KeyringCarryOptions) (store.KeyringCarryReport, error) {
+			return store.KeyringCarryReport{}, errors.Join(opt.AtRisk(nil), end)
+		}
+		kept := filepath.Join(t.TempDir(), "kept.tsv")
+		if out, err := carry(t, append(confirm, "--at-risk", kept)...); !refusedWith(err, "run the same command again") || out != "" {
+			t.Fatalf("%v: %q, %v", end, out, err)
+		}
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatal("the list is gone:", err)
+		}
 	}
 	carryKeyrings = (*store.Store).CarryKeyrings
 
 	out, err = carry(t, confirm...)
-	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "Done.") || carried() != 1 {
+	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "here again: 1\nLet nobody") || !strings.Contains(out, "Done.") || carried() != 1 {
 		t.Fatalf("carry: %q, %v", out, err)
 	}
 	for _, secret := range []string{userID, "carried@", version, sealed, store.DefaultOrgID} {

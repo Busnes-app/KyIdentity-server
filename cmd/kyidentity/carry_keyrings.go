@@ -29,7 +29,8 @@ const carryUsage = "Usage: kyidentity carry-keyrings [--at-risk FILE] [--without
 	"  --confirm HOST       the host name of this server's KYIDENTITY_ISSUER_URL\n" +
 	"  --reason TEXT        why, for the audit log: no names, 3 to 100 letters, digits and . _ : / # -\n" +
 	"  --at-risk FILE       write the app keys the restored database lacks to a new file: organisation,\n" +
-	"                       user and client IDs, and what becomes of each\n" +
+	"                       user and client IDs, and what becomes of each; and the accounts that\n" +
+	"                       are here again and have to be deleted again\n" +
 	"  --without-client ID  leave out the app keys of a client the restored database doesn't have\n"
 
 func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
@@ -115,7 +116,7 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 			_ = f.Close()
 			// The function's own result: the list goes with a refusal, but stays if the keyrings
 			// may have been carried.
-			if err != nil && !errors.Is(err, errCarryTrial) && !errors.Is(err, store.ErrCarryUncertain) {
+			if err != nil && !errors.Is(err, errCarryTrial) && !errors.Is(err, store.ErrCarryUncertain) && !errors.Is(err, store.ErrCarryStale) {
 				_ = os.Remove(*atRisk)
 			}
 		}()
@@ -131,6 +132,8 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	report, err := carryKeyrings(s, old, event, opt)
 	if errors.Is(err, store.ErrCarryUncertain) {
 		return fmt.Errorf("%w. Start no server yet and run the same command again, with another --at-risk file: it changes nothing if they were", err)
+	} else if errors.Is(err, store.ErrCarryStale) {
+		return fmt.Errorf("%w. Start no server yet. Look for a server that still uses the old database, then run the same command again, with another --at-risk file", err)
 	} else if err != nil {
 		return err
 	}
@@ -140,10 +143,13 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	}
 	fmt.Fprintf(out, "People with a keyring in the old database: %d\n%s: %d\nAlready the same: %d\n"+
 		"Left out, deleted since or waiting to be: %d\nLeft out, no account in the restored database: %d\nLeft out, another account with the same ID: %d\n"+
-		"App keys left out with their client: %d\nApp keys the restored database lacked: %d\n",
-		report.InOld, verb, report.Carried, report.Unchanged, report.Deleted, report.NoAccount, report.OtherAccount, report.AppKeysLeft, report.AtRisk)
+		"App keys left out with their client: %d\nApp keys the restored database lacked: %d\nAccounts deleted since that are here again: %d\n",
+		report.InOld, verb, report.Carried, report.Unchanged, report.Deleted, report.NoAccount, report.OtherAccount, report.AppKeysLeft, report.AtRisk, report.DeleteAgain)
 	if dryRun {
 		return fmt.Errorf("%w. To do it, add --confirm %s --reason TEXT", errCarryTrial, host.Hostname())
+	}
+	if report.DeleteAgain > 0 {
+		fmt.Fprintln(out, "Let nobody but administrators in until the accounts that are here again are deleted again. --at-risk lists them, also in another run before the first start.")
 	}
 	fmt.Fprintln(out, "Done. Start the servers and continue in docs/RESTORE.md.")
 	return nil
