@@ -32,6 +32,17 @@ async function send(path: string, body?: object): Promise<unknown> {
 /** Whether the time to finish the setup is over; undefined when this tab never learned it. */
 export const setupOver = () => ends ? Date.now() >= ends : undefined;
 
+/** Calls done once that time is over, for a page that stays open; returns how to stop. Looks at the
+ *  clock again and again, since one long timer runs late after the computer has slept. */
+export function onSetupOver(done: () => void) {
+  const timer = setInterval(() => {
+    if (!setupOver()) return;
+    clearInterval(timer);
+    done();
+  }, 5_000);
+  return () => clearInterval(timer);
+}
+
 /** Where to sign up again, if this server names a page. */
 export async function signupURL(): Promise<string | undefined> {
   try {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { countryList } from './components/GuidedOnboarding';
-import { checkGuidedSetup, guided, sealCheckedRecovery, setupOver, signupURL } from './guidedAPI';
+import { checkGuidedSetup, guided, onSetupOver, sealCheckedRecovery, setupOver, signupURL } from './guidedAPI';
 import { formatRecoveryKey, importKeyringSecret, newKeyringSecret, parseRecoveryKey, unwrapRoot } from './keyringCrypto';
 
 const strip = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
@@ -72,8 +72,16 @@ describe('guided setup status', () => {
       expect(setupOver()).toBe(false);
       vi.advanceTimersByTime(59 * 60_000);
       expect(setupOver()).toBe(false);
+      // A page left open changes by itself, once; one that is gone hears nothing.
+      const done = vi.fn(), gone = vi.fn();
+      onSetupOver(done);
+      onSetupOver(gone)();
+      vi.advanceTimersByTime(59_000);
+      expect(done).not.toHaveBeenCalled();
       vi.advanceTimersByTime(60_000);
       expect(setupOver()).toBe(true);
+      expect(done).toHaveBeenCalledTimes(1);
+      expect(gone).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import QRCode from 'qrcode';
 import { AlertCircle, Check, Copy } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
-import { checkGuidedSetup, guided, sealCheckedRecovery, setupOver, signupURL } from '../guidedAPI';
+import { checkGuidedSetup, guided, onSetupOver, sealCheckedRecovery, setupOver, signupURL } from '../guidedAPI';
 import type { ConfirmFactor, Setup } from '../guidedAPI';
 import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
 import { createKeyringDevice } from '../keyringDevice';
@@ -70,10 +70,10 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
 }
 
 function Expired() {
-  const [over] = useState(setupOver);
+  const [over, setOver] = useState(setupOver);
   const [signup, setSignup] = useState<string>();
   useEffect(() => {
-    if (over === false) return;
+    if (over === false) return onSetupOver(() => setOver(true));
     let live = true;
     void signupURL().then((url) => { if (live) setSignup(url); });
     return () => { live = false; };
