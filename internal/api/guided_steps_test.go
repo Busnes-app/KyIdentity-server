@@ -743,11 +743,15 @@ func (b *guidedBrowser) timePasses(d time.Duration) {
 	if err := db.QueryRow(`SELECT expires_at FROM webauthn_challenges WHERE challenge=?`, crypto.HashSHA256(b.setup)).Scan(&ends); err != nil {
 		b.t.Fatal(err)
 	}
+	if _, err := db.Exec(`DROP TRIGGER IF EXISTS orgs_guided_write_once ON orgs`); err != nil { // SQLite takes no table
+		if _, err := db.Exec(`DROP TRIGGER IF EXISTS orgs_guided_write_once`); err != nil {
+			b.t.Fatal(err)
+		}
+	}
 	for _, q := range []struct {
 		sql  string
 		args []any
 	}{
-		{`DROP TRIGGER IF EXISTS orgs_guided_write_once`, nil},
 		{`UPDATE orgs SET onboarding_deadline=onboarding_deadline-? WHERE id=?`, []any{seconds, b.org["id"]}},
 		{`UPDATE users SET guided_credential_at=guided_credential_at-? WHERE id=?`, []any{seconds, user}},
 		{`UPDATE recovery_proofs SET expires_at=expires_at-?,created_at=created_at-? WHERE user_id=?`, []any{seconds, seconds, user}},
