@@ -7,6 +7,8 @@ import type { FinishAssertion, FinishRegistration } from './webauthn';
 // Guided steps carry their own CSRF token, bound to the setup cookie; every answer brings
 // the next one, since each step rotates the cookie.
 let csrf = '';
+// When the setup has to be finished, on this browser's own clock; 0 while unknown.
+let ends = 0;
 
 async function send(path: string, body?: object): Promise<unknown> {
   const res = await fetch('/api/onboarding/' + path, {
@@ -19,7 +21,36 @@ async function send(path: string, body?: object): Promise<unknown> {
   try { data = JSON.parse(await res.text()); } catch { /* not JSON */ }
   if (isRecord(data) && typeof data.csrfToken === 'string') csrf = data.csrfToken;
   if (!res.ok) throw new ApiError(res.status, data);
+  if (isRecord(data) && isRecord(data.steps) && typeof data.steps.deadline === 'number') {
+    const now = Date.now();
+    // The answer's Date header is the server's clock, so a wrong clock here doesn't matter.
+    ends = data.steps.deadline * 1000 + now - (Date.parse(res.headers.get('Date') ?? '') || now);
+  }
   return data;
+}
+
+/** Whether the time to finish the setup is over; undefined when this tab never learned it. */
+export const setupOver = () => ends ? Date.now() >= ends : undefined;
+
+/** Calls done once that time is over, for a page that stays open; returns how to stop. Looks at the
+ *  clock again and again, since one long timer runs late after the computer has slept. */
+export function onSetupOver(done: () => void) {
+  const timer = setInterval(() => {
+    if (!setupOver()) return;
+    clearInterval(timer);
+    done();
+  }, 5_000);
+  return () => clearInterval(timer);
+}
+
+/** Where to sign up again, if this server names a page. */
+export async function signupURL(): Promise<string | undefined> {
+  try {
+    const v = await send('brand');
+    return isRecord(v) && typeof v.signup === 'string' && v.signup.startsWith('https://') ? v.signup : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export type Setup = {

@@ -41,7 +41,11 @@ const (
 func (s *Server) addGuidedRoutes(mux *http.ServeMux, wh *WebAuthnHandler) {
 	g := guidedHandler{s: s, wh: wh}
 	mux.HandleFunc("GET /api/onboarding/brand", func(w http.ResponseWriter, _ *http.Request) {
-		writePlatformJSON(w, http.StatusOK, map[string]bool{"hosted": s.hosted})
+		out := map[string]any{"hosted": s.hosted}
+		if s.cfg.SignupURL != "" {
+			out["signup"] = s.cfg.SignupURL
+		}
+		writePlatformJSON(w, http.StatusOK, out)
 	})
 	mux.Handle("GET /api/onboarding/status", s.middleware.RateLimit("guided_status", 30, 0.5)(http.HandlerFunc(g.status)))
 	step := s.middleware.RateLimit("guided_step", 30, 0.5)
@@ -186,7 +190,7 @@ func onlyFactor(kind string, fn guidedStep) guidedStep {
 
 // extending slides the setup credential's expiry before a step that creates a challenge
 // (a passkey ceremony, the pairing code, the approval push) and refreshes the cookie.
-// A confirming credential keeps its own ten minutes.
+// A confirming credential isn't extended.
 func (g guidedHandler) extending(fn guidedStep) guidedStep {
 	return func(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
 		if st.Confirm != "" {

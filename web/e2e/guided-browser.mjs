@@ -258,9 +258,21 @@ for (const hosted of [false, true]) {
   check(`${brand}: the number to choose is shown large`, digitsPx >= 48 && await p.evaluate(`document.querySelector('.match b').textContent`) === '11', String(digitsPx));
   await p.capture(`${brand}-4-number-match`);
   await p.evaluate(`window.__finish = 'expired'`);
-  await p.waitFor(p.text('Setup link expired'), 'the expiry view', 15_000);
+  await p.waitFor(p.text('Sign in to continue'), 'the expiry view', 15_000);
   check(`${brand}: invalid_setup from a step shows the expiry view, not the code`, await p.evaluate(`!document.body.innerText.includes('invalid_setup') && !document.querySelector('[role=alert].alert-box, .alert-box.error')`));
   await p.capture(`${brand}-4-expired`);
+  // The same answer once the setup's time is over: start again, with the way to the signup page.
+  await p.evaluate(`location.reload()`);
+  await p.waitFor(p.text('Add a second factor'), 'the factor step after a reload');
+  await p.evaluate(`(() => {
+    const now = Date.now, real = window.fetch;
+    Date.now = () => now() + 3 * 3600_000;
+    window.fetch = (u, o) => String(u).endsWith('/kyauth/pair') ? Promise.resolve(new Response('{"error":"invalid_setup"}', { status: 401 })) : real(u, o);
+  })()`);
+  await p.click(hosted ? 'Use Krotri Auth' : 'Use KyAuth');
+  await p.waitFor(`!!document.querySelector('a[href="https://signup.example.test/trial"]')`, 'the link to the signup page', 15_000);
+  check(`${brand}: past the deadline the page says to start again`, await p.evaluate(`document.body.innerText.includes('Please start again') && !document.querySelector('a[href="/"].ky-auth-submit')`));
+  await p.capture(`${brand}-4-over`);
   await p.evaluate(`location.reload()`);
   await p.waitFor(p.text('Add a second factor'), 'the factor step after a reload');
   await p.click('Use a passkey');

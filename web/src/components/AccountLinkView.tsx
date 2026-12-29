@@ -28,11 +28,12 @@ const resetNotice = 'Resetting your password restores access to sign-in, not to 
 /**
  * The page an activation or reset link opens, the guided signup's password step (the
  * onboarding grant) and a hosted recovery's new password (its ticket). Opening it spends nothing; only submitting the form redeems the token,
- * so a mail scanner that follows the link changes nothing. onActivated goes straight on to the
+ * so a mail scanner that follows the link changes nothing. onInvalid replaces the message about a
+ * link that is spent or too old. onActivated goes straight on to the
  * first sign-in with the password just chosen.
  */
-export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboarding_grant' | 'recovery_ticket'; token?: string; notice?: string; onDone?: () => void; onActivated?: (credentials: Credentials) => void }> = ({
-  kind, token = new URLSearchParams(window.location.search).get('token') ?? '', notice = kind === 'reset' ? resetNotice : undefined, onDone, onActivated,
+export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboarding_grant' | 'recovery_ticket'; token?: string; notice?: string; onDone?: () => void; onInvalid?: () => void; onActivated?: (credentials: Credentials) => void }> = ({
+  kind, token = new URLSearchParams(window.location.search).get('token') ?? '', notice = kind === 'reset' ? resetNotice : undefined, onDone, onInvalid, onActivated,
 }) => {
   const resets = kind === 'reset' || kind === 'recovery_ticket';
   const [password, setPassword] = useState('');
@@ -67,7 +68,9 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboard
       else if (onActivated && username) onActivated({ username, password });
       else setDone(true);
     } catch (err) {
-      if (kind === 'recovery_ticket' && err instanceof ApiError && err.code === 'invalid_link') dropTicket();
+      const invalid = err instanceof ApiError && err.code === 'invalid_link';
+      if (invalid && onInvalid) return onInvalid();
+      if (kind === 'recovery_ticket' && invalid) dropTicket();
       setError(errorMessage(err, 'This link could not be used'));
     } finally {
       setBusy(false);

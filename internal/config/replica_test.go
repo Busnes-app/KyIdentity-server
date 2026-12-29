@@ -180,6 +180,7 @@ func TestMultiTenantReplicasShareProxyTrust(t *testing.T) {
 		"TrustedProxyCIDRs":        "TRUSTED_PROXY_CIDRS",
 		"ForwardedHeader":          "KYIDENTITY_FORWARDED_HEADER",
 		"PlatformEventsURL":        "KYIDENTITY_PLATFORM_EVENTS_URL",
+		"SignupURL":                "KYIDENTITY_SIGNUP_URL",
 		"TerminationGrantsEnabled": "KYIDENTITY_TERMINATION_GRANTS_ENABLED",
 		"OrgOfficeNetworks":        "KYIDENTITY_ORG_OFFICE_NETWORKS",
 		"OfficeEdgeCIDRs":          "KYIDENTITY_OFFICE_EDGE_CIDRS",

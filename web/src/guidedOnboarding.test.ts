@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { countryList } from './components/GuidedOnboarding';
-import { checkGuidedSetup, guided, sealCheckedRecovery } from './guidedAPI';
+import { checkGuidedSetup, guided, onSetupOver, sealCheckedRecovery, setupOver, signupURL } from './guidedAPI';
 import { formatRecoveryKey, importKeyringSecret, newKeyringSecret, parseRecoveryKey, unwrapRoot } from './keyringCrypto';
 
 const strip = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
@@ -61,6 +61,41 @@ describe('guided setup status', () => {
 
     expect(await checkGuidedSetup()).toBe('unavailable');
     expect(await checkGuidedSetup()).toBe('expired');
+  });
+
+  it("knows whether the setup's time is over, by the server's clock", async () => {
+    const at = Date.parse('2026-12-29T12:00:00Z');
+    vi.useFakeTimers({ now: at + 3 * 3600_000 }); // this browser is three hours ahead
+    try {
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...status, steps: { ...status.steps, deadline: at / 1000 + 3600 } }, { headers: { Date: new Date(at).toUTCString() } })));
+      await checkGuidedSetup();
+      expect(setupOver()).toBe(false);
+      vi.advanceTimersByTime(59 * 60_000);
+      expect(setupOver()).toBe(false);
+      // A page left open changes by itself, once; one that is gone hears nothing.
+      const done = vi.fn(), gone = vi.fn();
+      onSetupOver(done);
+      onSetupOver(gone)();
+      vi.advanceTimersByTime(59_000);
+      expect(done).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(60_000);
+      expect(setupOver()).toBe(true);
+      expect(done).toHaveBeenCalledTimes(1);
+      expect(gone).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('links only to an https signup page', async () => {
+    const answer = (body: object, status = 200) => Response.json(body, { status });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(answer({ hosted: true, signup: 'https://signup.example.test/trial' }))
+      .mockResolvedValueOnce(answer({ hosted: true }))
+      .mockResolvedValueOnce(answer({ hosted: true, signup: 'javascript:alert(1)' }))
+      .mockResolvedValueOnce(answer({}, 503)));
+    expect(await signupURL()).toBe('https://signup.example.test/trial');
+    for (let i = 0; i < 3; i++) expect(await signupURL()).toBeUndefined();
   });
 });
 
