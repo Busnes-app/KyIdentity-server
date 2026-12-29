@@ -85,14 +85,14 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 		exec(`UPDATE users SET guided_credential_at=? WHERE id=?`, time.Now().Add(-created).Unix(), user)
 		exec(`UPDATE webauthn_challenges SET expires_at=? WHERE user_id=? AND purpose=?`, time.Now().UTC().Add(left), user, guidedSessionPurpose)
 	}
-	if !expiresIn(setup, 9*time.Minute, GuidedSessionTTL) {
+	if !expiresIn(setup, 19*time.Minute, GuidedSessionTTL) {
 		t.Fatal("the first credential does not get the sliding window")
 	}
 
-	// (The deadline is at most 30 minutes out, so the test ages guided_credential_at instead.)
+	// (The clock isn't injected, so the test ages guided_credential_at instead.)
 	// Sliding: use 20 minutes in extends the credential to a full window from now.
 	age(20*time.Minute, time.Minute)
-	if err := s.ExtendGuidedSession(ctx, setup); err != nil || !expiresIn(setup, 9*time.Minute, GuidedSessionTTL) {
+	if err := s.ExtendGuidedSession(ctx, setup); err != nil || !expiresIn(setup, 19*time.Minute, GuidedSessionTTL) {
 		t.Fatalf("slide: %v", err)
 	}
 	// The cap: at 55 minutes the window stops at 60 minutes from creation, and stays there.
@@ -127,7 +127,7 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 	}
 	agrees(true)
 	fresh, err := s.ResumeGuided(ctx, user)
-	if err != nil || !live(fresh) || live(setup) || !expiresIn(fresh, 9*time.Minute, GuidedSessionTTL) {
+	if err != nil || !live(fresh) || live(setup) || !expiresIn(fresh, 19*time.Minute, GuidedSessionTTL) {
 		t.Fatalf("resume: %v", err)
 	}
 	if _, err := newSessionFor(s, user); err == nil {
@@ -176,7 +176,7 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 	}
 	age(30*time.Minute, 5*time.Minute)
 	resumed, err := s.ConfirmGuidedFactor(ctx, confirm, prove("fixture-factor"))
-	if err != nil || !live(resumed) || live(fresh) || !expiresIn(resumed, 9*time.Minute, GuidedSessionTTL) {
+	if err != nil || !live(resumed) || live(fresh) || !expiresIn(resumed, 19*time.Minute, GuidedSessionTTL) {
 		t.Fatalf("confirm: %v", err)
 	}
 	if _, err := s.ConfirmGuidedFactor(ctx, confirm, prove("fixture-factor")); !errors.Is(err, ErrNotFound) {

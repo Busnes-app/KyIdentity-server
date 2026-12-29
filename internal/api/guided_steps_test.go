@@ -144,7 +144,7 @@ func createGuided(t *testing.T, ps *platformSuite, name string) (address, grant 
 		t.Fatal(err)
 	}
 	body := orgBody(name, address, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"onboarding_grant_hash":%q,"onboarding_deadline":%d`,
-		address, crypto.HashSHA256(grant), time.Now().Add(25*time.Minute).Unix()))
+		address, crypto.HashSHA256(grant), time.Now().Add(119*time.Minute).Unix()))
 	status, org, out := ps.call(ps.billing, http.MethodPost, "/platform/v1/orgs/onboarding", "create-"+name, body)
 	if status != http.StatusCreated {
 		t.Fatalf("create guided: %d %s", status, out)
@@ -725,6 +725,77 @@ func TestGuidedBrandFollowsBuild(t *testing.T) {
 	ps.srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/onboarding/brand", nil))
 	if want := fmt.Sprintf(`{"hosted":%t}`, config.HostedBuild); strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("brand: %d %s, want %s", w.Code, w.Body, want)
+	}
+	// The start-again page links to the signup page, once the server names one.
+	ps.srv.cfg.SignupURL = "https://signup.example.test/trial"
+	w = httptest.NewRecorder()
+	ps.srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/onboarding/brand", nil))
+	if !strings.Contains(w.Body.String(), `"signup":"https://signup.example.test/trial"`) {
+		t.Fatalf("brand with a signup page: %s", w.Body)
+	}
+}
+
+// timePasses ages everything a holder's setup depends on, as if they had waited d.
+func (b *guidedBrowser) timePasses(d time.Duration) {
+	b.t.Helper()
+	db, user, seconds := rawDB(b.t, b.ps), b.holder().ID, int64(d/time.Second)
+	var ends time.Time
+	if err := db.QueryRow(`SELECT expires_at FROM webauthn_challenges WHERE challenge=?`, crypto.HashSHA256(b.setup)).Scan(&ends); err != nil {
+		b.t.Fatal(err)
+	}
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`DROP TRIGGER IF EXISTS orgs_guided_write_once`, nil},
+		{`UPDATE orgs SET onboarding_deadline=onboarding_deadline-? WHERE id=?`, []any{seconds, b.org["id"]}},
+		{`UPDATE users SET guided_credential_at=guided_credential_at-? WHERE id=?`, []any{seconds, user}},
+		{`UPDATE recovery_proofs SET expires_at=expires_at-?,created_at=created_at-? WHERE user_id=?`, []any{seconds, seconds, user}},
+		{`UPDATE webauthn_challenges SET expires_at=? WHERE challenge=?`, []any{ends.Add(-d), crypto.HashSHA256(b.setup)}},
+	} {
+		if _, err := db.Exec(q.sql, q.args...); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+}
+
+// The page calls nothing while the holder waits for a mailed code: the setup outlasts it.
+func TestGuidedSetupOutlastsTheMailedCode(t *testing.T) {
+	ps, sink := newGuidedSuite(t)
+	b := startGuided(t, ps, "slowmail")
+	b.must("recovery/start", map[string]string{"kind": "email", "contact": "slow@outside.example.org"})
+	code := sixDigits.FindString(waitMessage(t, ps, sink, "slow@outside.example.org"))
+	b.timePasses(11 * time.Minute)
+	b.must("recovery/verify", map[string]string{"code": code})
+	if store.GuidedSessionTTL <= recoveryEmailCodeTTL {
+		t.Fatalf("a setup of %v ends before a mailed code of %v", store.GuidedSessionTTL, recoveryEmailCodeTTL)
+	}
+}
+
+// An hour after the signup the holder signs in again and finishes. Past the deadline the same
+// right password gets the wrong password's answer, and nothing else continues the setup.
+func TestGuidedFinishesAfterAnHourButNotPastTheDeadline(t *testing.T) {
+	ps, sink := newGuidedSuite(t)
+	b, late := startGuided(t, ps, "anhour"), startGuided(t, ps, "toolate")
+	b.verifyContact(sink, "email", "hour@outside.example.org", "hour@outside.example.org")
+	b.timePasses(time.Hour)
+	if w := b.status(); w.Code != http.StatusUnauthorized {
+		t.Fatalf("an hour without a step: %d %s", w.Code, w.Body)
+	}
+	back := b.signIn("first chosen phrase for anhour")
+	a := newTestAuthenticator(t, "Z3VpZGVkLWFuLWhvdXI")
+	back.enrolPasskey(a)
+	if done := back.must("keyring", keyringBody(back.holder().ID, back.org["id"].(string))); done["completed"] != true {
+		t.Fatalf("not completed after an hour: %v", done)
+	}
+
+	late.timePasses(119 * time.Minute)
+	if w := late.status(); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid_setup") {
+		t.Fatalf("status past the deadline: %d %s", w.Code, w.Body)
+	}
+	right, wrong := login(t, ps.srv, late.address, "first chosen phrase for toolate"), login(t, ps.srv, late.address, "a wrong phrase entirely")
+	if right.Code != http.StatusUnauthorized || right.Code != wrong.Code || right.Body.String() != wrong.Body.String() || len(right.Result().Cookies()) != 0 {
+		t.Fatalf("past the deadline the right password reads as %d %s, a wrong one as %d %s", right.Code, right.Body, wrong.Code, wrong.Body)
 	}
 }
 

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
-import { copyPairingValue, isInvalidSetup, MatchDigits, PairingView } from './GuidedOnboarding';
+import { copyPairingValue, ExpiredView, isInvalidSetup, MatchDigits, PairingView } from './GuidedOnboarding';
 
 const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
 const source = readFileSync(new URL('./GuidedOnboarding.tsx', import.meta.url), 'utf8');
@@ -79,6 +79,27 @@ describe('GuidedOnboarding pairing view', () => {
     expect(source).toContain('<MatchDigits digits={digits} />');
     const size = css.match(/\.match b\s*\{[^}]*font-size:\s*([\d.]+)rem/)?.[1];
     expect(Number(size)).toBeGreaterThanOrEqual(3);
+  });
+
+  it('tells a setup that can go on from one that is over', () => {
+    const signup = 'https://signup.example.test/trial';
+    const link = `href="${signup}"`, signIn = 'href="/">Sign in</a>';
+    const paused = renderToStaticMarkup(<ExpiredView over={false} signup={signup} />);
+    expect(paused).toContain('Sign in to continue');
+    expect(paused).toContain(signIn);
+    expect(paused).not.toContain(link);
+    const over = renderToStaticMarkup(<ExpiredView over signup={signup} />);
+    expect(over).toContain('Please start again');
+    expect(over).toContain(link);
+    expect(over).not.toContain(signIn);
+    // A tab that never learned the deadline offers both.
+    const unknown = renderToStaticMarkup(<ExpiredView over={undefined} signup={signup} />);
+    expect(unknown).toContain(signIn);
+    expect(unknown).toContain(link);
+    // Without a configured page the text still says what to do.
+    expect(renderToStaticMarkup(<ExpiredView over />)).toContain('Go back to the signup page and sign up again.');
+    // A setup link that is spent or too old lands there too, not on "Ask for a new one".
+    expect(source).toContain('onInvalid={() => { setRegistered(true); expire(); }}');
   });
 
   it('routes every invalid_setup from a step to the expiry view', () => {

@@ -197,6 +197,9 @@ type Config struct {
 	// PlatformEventsURL is KYIDENTITY_PLATFORM_EVENTS_URL, where events to billing are
 	// POSTed (multi-tenant only): https, or http to a loopback or private IP literal.
 	PlatformEventsURL string
+	// SignupURL is KYIDENTITY_SIGNUP_URL, the public https page where a new customer signs up
+	// (multi-tenant only). The setup page links to it once a setup can't be finished.
+	SignupURL string
 	// PlatformPortalClientID is KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID, the customer portal's
 	// OAuth client: a member write needs the account holder's access token issued to it
 	// (multi-tenant only). Empty refuses every member write.
@@ -563,6 +566,15 @@ func Load() (*Config, error) {
 			return nil, errors.New("KYIDENTITY_PLATFORM_EVENTS_URL is for multi-tenant mode only")
 		}
 	}
+	signupURL := os.Getenv("KYIDENTITY_SIGNUP_URL")
+	if signupURL != "" {
+		if u, err := url.Parse(signupURL); err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, errors.New("KYIDENTITY_SIGNUP_URL must be an https URL without user, query or fragment")
+		}
+		if tenancy != "multi" {
+			return nil, errors.New("KYIDENTITY_SIGNUP_URL is for multi-tenant mode only")
+		}
+	}
 	var verify *sms.Config
 	if path := os.Getenv("KYIDENTITY_VERIFY_FILE"); path != "" {
 		if tenancy != "multi" || smsSender != "twilio" {
@@ -695,6 +707,7 @@ func Load() (*Config, error) {
 		LegacyUntil:                legacyUntil,
 		PlatformListen:             platformListen,
 		PlatformEventsURL:          platformEventsURL,
+		SignupURL:                  signupURL,
 		PlatformPortalClientID:     platformPortalClient,
 		TerminationGrantsEnabled:   terminationGrantsEnabled,
 		EraseEarlierDeletions:      eraseEarlierDeletions,

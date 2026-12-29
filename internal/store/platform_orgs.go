@@ -305,8 +305,9 @@ type NewOrg struct {
 	FirstPaymentCompletedAt *int64            `json:"first_payment_completed_at,omitempty"`
 }
 
-// guidedSetupTime is how far ahead billing sets a guided holder's deadline.
-const guidedSetupTime = 30 * time.Minute
+// guidedSetupTime is the furthest ahead billing may set a guided holder's deadline. Until
+// then an abandoned signup keeps its address.
+const guidedSetupTime = 2 * time.Hour
 
 // billingClockSkew is how far billing's clock may run ahead of this server's.
 const billingClockSkew = time.Minute

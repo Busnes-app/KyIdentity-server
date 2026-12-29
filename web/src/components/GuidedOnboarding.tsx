@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import QRCode from 'qrcode';
 import { AlertCircle, Check, Copy } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
-import { checkGuidedSetup, guided, sealCheckedRecovery } from '../guidedAPI';
+import { checkGuidedSetup, guided, sealCheckedRecovery, setupOver, signupURL } from '../guidedAPI';
 import type { ConfirmFactor, Setup } from '../guidedAPI';
 import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
 import { createKeyringDevice } from '../keyringDevice';
@@ -39,7 +39,7 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
     <AuthHeadingContext.Provider value={HEADING}>
       <ExpiredContext.Provider value={expire}>
       {grant && !registered
-        ? <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />
+        ? <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} onInvalid={() => { setRegistered(true); expire(); }} />
         : <AuthFrame>
           {view === 'checking' && <p role="status">Checking your setup…</p>}
           {view === 'unavailable' && (
@@ -49,13 +49,7 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
               <button type="button" className="secondary-btn" onClick={() => setView('checking')}>Try again</button>
             </div>
           )}
-          {view === 'expired' && (
-            <div className="ky-auth-step">
-              <h2>Setup link expired</h2>
-              <p className="ky-auth-note">Sign in with your new address and password to continue where you left off, or return to signup to start again.</p>
-              <a className="ky-auth-submit" href="/">Sign in</a>
-            </div>
-          )}
+          {view === 'expired' && <Expired />}
           {view === 'done' && (
             <div className="ky-auth-step" role="status">
               <h2>You’re all set</h2>
@@ -72,6 +66,42 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
         </AuthFrame>}
       </ExpiredContext.Provider>
     </AuthHeadingContext.Provider>
+  );
+}
+
+function Expired() {
+  const [over] = useState(setupOver);
+  const [signup, setSignup] = useState<string>();
+  useEffect(() => {
+    if (over === false) return;
+    let live = true;
+    void signupURL().then((url) => { if (live) setSignup(url); });
+    return () => { live = false; };
+  }, [over]);
+  return <ExpiredView over={over} signup={signup} />;
+}
+
+/** The setup can't go on in this tab: sign in to continue, or once its time is over, start again. */
+export function ExpiredView({ over, signup }: { over: boolean | undefined; signup?: string }) {
+  const again = signup && <a className={over ? 'ky-auth-submit' : 'ky-auth-link'} href={signup}>Sign up again</a>;
+  if (over) {
+    return (
+      <div className="ky-auth-step">
+        <h2>Please start again</h2>
+        <p className="ky-auth-note">The time to finish this setup is over, so signing in won’t work. {signup ? 'Sign up again.' : 'Go back to the signup page and sign up again.'} If the address you chose is still taken, try it again later or choose another one.</p>
+        {again}
+      </div>
+    );
+  }
+  return (
+    <div className="ky-auth-step">
+      <h2>Sign in to continue</h2>
+      <p className="ky-auth-note">{over === false
+        ? 'This page waited too long for the next step. Sign in with your new address and password to go on where you left off.'
+        : `This setup page can’t be used any more. If your password is set already, sign in with your new address and that password to go on where you left off. If that doesn’t work, the time to finish is over: ${signup ? 'sign up again.' : 'go back to the signup page and sign up again.'}`}</p>
+      <a className="ky-auth-submit" href="/">Sign in</a>
+      {over === undefined && again}
+    </div>
   );
 }
 

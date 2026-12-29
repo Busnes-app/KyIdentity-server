@@ -180,6 +180,7 @@ func TestGuidedBrowserFixture(t *testing.T) {
 	origin := fmt.Sprintf("http://localhost:%d", ln.Addr().(*net.TCPAddr).Port)
 	ps, sink := newGuidedSuite(t, func(c *config.Config) { c.IssuerURL, c.Origin, c.RPID = origin, origin, "localhost" })
 	ps.srv.hosted = os.Getenv("KY_TEST_GUIDED_HOSTED") != ""
+	ps.srv.cfg.SignupURL = "https://signup.example.test/trial"
 	if os.Getenv("KY_TEST_GUIDED_VERIFY") != "" {
 		countries, _ := sms.NewCountries([]string{"US", "DE", "AT", "NL", "IE", "FR"})
 		service := "VA00000000000000000000000000000000"

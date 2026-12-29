@@ -68,7 +68,7 @@ var replicaShared = map[string]string{
 	"LegacyUntil":                "KYIDENTITY_LEGACY_PASSWORD_UNTIL",
 }
 
-// Proxy trust, PlatformEventsURL, TerminationGrantsEnabled, OrgOfficeNetworks, OfficeEdgeCIDRs, HostedSMTP, DKIMSuffix, MailCells, SMSSender, RecoveryTextsPerDay, Verify, Email and PurgeKeys (its public halves) are compared only in multi-tenant mode.
+// Proxy trust, PlatformEventsURL, SignupURL, TerminationGrantsEnabled, OrgOfficeNetworks, OfficeEdgeCIDRs, HostedSMTP, DKIMSuffix, MailCells, SMSSender, RecoveryTextsPerDay, Verify, Email and PurgeKeys (its public halves) are compared only in multi-tenant mode.
 // RSAKeyPath, MLDSAKeyPath and VAPIDKeyPath are paths, so per host; the keys they name are
 // compared as RSAPublicKeyField, MLDSAPublicKeyField and VAPIDPublicKeyField. RecoveryKeyID
 // stays per host so the documented rolling recovery-key replacement keeps working. RPID and
@@ -76,7 +76,7 @@ var replicaShared = map[string]string{
 var replicaPerHost = []string{
 	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "PostgresPools", "MaxInflightRequests", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
-	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL",
+	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL", "SignupURL",
 	"PlatformPortalClientID", "EraseEarlierDeletions", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "DomainResolver", "DKIMSuffix", "MailCells", "SMSSender", "RecoveryTextsPerDay", "ActivationSink", "Verify", "Email", "PurgeKeys",
 }
 
@@ -151,6 +151,7 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 			[2]string{"TRUSTED_PROXY_CIDRS", strings.Join(slices.Sorted(slices.Values(c.TrustedProxyCIDRs)), ",")},
 			[2]string{"KYIDENTITY_FORWARDED_HEADER", c.ForwardedHeader},
 			[2]string{"KYIDENTITY_PLATFORM_EVENTS_URL", c.PlatformEventsURL},
+			[2]string{"KYIDENTITY_SIGNUP_URL", c.SignupURL},
 			[2]string{"KYIDENTITY_TERMINATION_GRANTS_ENABLED", b(c.TerminationGrantsEnabled)},
 			[2]string{"KYIDENTITY_ORG_OFFICE_NETWORKS", b(c.OrgOfficeNetworks)},
 			[2]string{"KYIDENTITY_OFFICE_EDGE_CIDRS", c.OfficeEdgeCIDRs},

@@ -18,7 +18,9 @@ const (
 	// setup step reads it.
 	guidedConfirmPurpose = "guided_onboarding_confirm"
 	guidedCompleted      = "org.onboarding_completed"
-	GuidedSessionTTL     = 10 * time.Minute
+	// GuidedSessionTTL outlasts a mailed recovery code (15 minutes): the page calls
+	// nothing while the holder waits for one.
+	GuidedSessionTTL = 20 * time.Minute
 	// GuidedSessionCap is the longest one setup credential chain lives, from its creation.
 	GuidedSessionCap = 60 * time.Minute
 )

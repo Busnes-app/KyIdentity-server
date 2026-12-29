@@ -58,6 +58,23 @@ func TestMultiTenantGatePlatformListen(t *testing.T) {
 	}
 }
 
+func TestMultiTenantSignupURL(t *testing.T) {
+	for value, ok := range map[string]bool{
+		"https://signup.e2e.test/trial": true, "http://signup.e2e.test/trial": false, "javascript:alert(1)": false,
+		"https://a:b@signup.e2e.test/trial": false, "https://signup.e2e.test/trial?x=1": false, "https:///trial": false,
+	} {
+		t.Run(value, func(t *testing.T) {
+			env := multiEnv(t)
+			env["KYIDENTITY_SIGNUP_URL"] = value
+			withEnv(t, env)
+			cfg, err := Load()
+			if ok && (err != nil || cfg.SignupURL != value) || !ok && (err == nil || !strings.Contains(err.Error(), "KYIDENTITY_SIGNUP_URL")) {
+				t.Fatalf("cfg = %v, err = %v", cfg, err)
+			}
+		})
+	}
+}
+
 // In the test build multi-tenant mode reaches the events URL's own checks.
 func TestMultiTenantGatePlatformEventsURL(t *testing.T) {
 	for value, want := range map[string]string{
