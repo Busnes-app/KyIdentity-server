@@ -1,4 +1,4 @@
-import { parseSessionLimits, parseSessionInventory, parseAppRecordPage, parseAppAccessPage, parsePairingToken, parseDevice, parseEnrollmentPolicies, parseProvisioningPage, parseReconcileJobs, parseOffboarding, parseAccountLink, parseMailSettings, parseUser, parseSCIMConnectors, parseSCIMToken, parseAppRolesPage, parseFailingDeliveries, parseRefusedRemovals, parseProxyApps, parseEdgeSecret } from './parsers';
+import { parseSessionLimits, parseSessionInventory, parseAppRecordPage, parseAppAccessPage, parsePairingToken, parseDevice, parseEnrollmentPolicies, parseProvisioningPage, parseReconcileJobs, parseOffboarding, parseAccountLink, parseMailSettings, parseUser, parseSCIMConnectors, parseSCIMToken, parseAppRolesPage, parseFailingDeliveries, parseRefusedRemovals, parseProxyApps, parseEdgeSecret, parseSyncReadBack } from './parsers';
 import { describe, expect, it } from 'vitest';
 import {
   parseAccessExplanation,
@@ -802,4 +802,10 @@ it('parses proxy apps and refuses a malformed edge secret', () => {
   expect(() => parseProxyApps({})).toThrow();
   expect(parseEdgeSecret({ edgeSecret: 'a'.repeat(64) })).toBe('a'.repeat(64));
   expect(() => parseEdgeSecret({ edgeSecret: '<script>' })).toThrow();
+});
+
+it('names the remote ID of a read-back only when the server does', () => {
+  expect(parseSyncReadBack({ state: 'present', remoteId: 'r-1' })).toMatch(/^Matching remote user r-1 was observed\./);
+  expect(parseSyncReadBack({ state: 'present' })).toMatch(/^A matching remote user was observed\./);
+  expect(() => parseSyncReadBack({ state: 'present', remoteId: 7 })).toThrow();
 });

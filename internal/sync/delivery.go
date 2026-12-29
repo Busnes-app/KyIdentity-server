@@ -51,6 +51,9 @@ func (t *deliveryTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return resp, err
 }
 
+// SetHTTPClientForTest makes deliveries and read-backs use this client.
+func (e *Engine) SetHTTPClientForTest(c *http.Client) { e.httpClient = c }
+
 // ReadBackSyncResource reports observation only. It cannot prove a remote write has
 // finished and deliberately does not release a delivery fence or create marker. The
 // collection follows the attempt's event type, so a group attempt never reads Users.

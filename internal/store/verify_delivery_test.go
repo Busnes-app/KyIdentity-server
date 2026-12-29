@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -197,29 +198,234 @@ func TestVoiceHasOwnNumberAndAccountCeilings(t *testing.T) {
 	}
 }
 
-func TestVoiceQueuedBeforeUTCMidnightIsNotBlockedByItsOwnReservation(t *testing.T) {
+// atMidnight runs fn with a store on a simulated clock and the UTC midnight ahead of it.
+func atMidnight(t *testing.T, fn func(t *testing.T, s *Store, midnight time.Time)) {
+	t.Helper()
+	// Made once for all tests, so with the real time.
+	_, cleanup := setupTestStore(t)
+	cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s, cleanup := setupTestStore(t)
+		defer cleanup()
+		time.Sleep(time.Hour)
+		fn(t, s, time.Now().UTC().Truncate(24*time.Hour).Add(24*time.Hour))
+	})
+}
+
+func sleepUntil(at time.Time) { time.Sleep(time.Until(at)) }
+
+// queueFor queues one more text or call for this account and number.
+func queueFor(s *Store, u *User, id, dest string, voice bool) error {
+	m := RecoveryMessage{ID: id, Channel: "sms", User: u.ID, Dest: dest, Sealed: "sealed", Expires: time.Now().Add(5 * time.Minute), Voice: voice}
+	p := RecoveryProof{ID: "proof-" + id, Org: u.Org().String(), User: u.ID, Purpose: "verify", Kind: "sms", Sealed: "sealed", Proof: "mac-" + id, Expires: m.Expires}
+	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		return s.putRecoveryProofTx(tx, now, p, RecoverySend{Channel: "sms", Dest: dest, Source: "source"}, m)
+	})
+}
+
+func reservedAt(t *testing.T, s *Store, id string) time.Time {
+	t.Helper()
+	return time.Unix(int64(count(t, s, fmt.Sprintf(`SELECT at FROM recovery_sends WHERE id='%s'`, id))), 0).UTC()
+}
+
+// A text or call queued just before midnight UTC goes at once after it, on the one reservation
+// it has: a second one would count against the first.
+func TestVerifyQueuedBeforeMidnightIsSentAtOnce(t *testing.T) {
+	for _, voice := range []bool{false, true} {
+		for earlier := range 3 {
+			t.Run(fmt.Sprintf("voice %v, send %d", voice, earlier+1), func(t *testing.T) {
+				atMidnight(t, func(t *testing.T, s *Store, midnight time.Time) {
+					u := createTestUser(t, s)
+					sleepUntil(midnight.Add(-time.Hour))
+					for i := range earlier {
+						if err := queueFor(s, u, fmt.Sprint("earlier-", i), "number", false); err != nil {
+							t.Fatal(err)
+						}
+						time.Sleep(10 * time.Minute)
+					}
+					sleepUntil(midnight.Add(-time.Second))
+					if err := queueFor(s, u, "late", "number", voice); err != nil {
+						t.Fatal(err)
+					}
+					sleepUntil(midnight.Add(time.Second))
+					attempt, err := s.BeginVerifyAttempt("late")
+					if err != nil || attempt != "late" {
+						t.Fatalf("attempt %q: %v", attempt, err)
+					}
+					if n := count(t, s, `SELECT COUNT(*) FROM recovery_sends`); n != earlier+1 {
+						t.Fatalf("%d reservations, want %d", n, earlier+1)
+					}
+					if at := reservedAt(t, s, "late"); at.Before(midnight) {
+						t.Fatalf("the reservation counts for %v", at)
+					}
+					// Still one send for the limits.
+					sleepUntil(midnight.Add(2 * time.Minute))
+					err = queueFor(s, u, "next", "number", voice)
+					if refused := earlier == 2 || voice; refused != errors.Is(err, ErrRecoveryBudget) || !refused && err != nil {
+						t.Fatalf("the next one: %v", err)
+					}
+				})
+			})
+		}
+	}
+}
+
+// What was handed to the provider, or may have been, stays where it was counted.
+func TestVerifyAttemptedBeforeMidnightIsNotMoved(t *testing.T) {
+	for _, voice := range []bool{false, true} {
+		for _, refused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("voice %v, refused %v", voice, refused), func(t *testing.T) {
+				atMidnight(t, func(t *testing.T, s *Store, midnight time.Time) {
+					sleepUntil(midnight.Add(-2 * time.Minute))
+					m := queuedVerify(t, s, "tried", voice)
+					reserved := time.Now()
+					if _, err := s.BeginVerifyAttempt(m.ID); err != nil {
+						t.Fatal(err)
+					}
+					if refused {
+						if err := s.FinishVerifyAttempt(m.ID, m.ID, "", true); err != nil {
+							t.Fatal(err)
+						}
+					}
+					sleepUntil(midnight.Add(time.Second))
+					attempt, err := s.BeginVerifyAttempt(m.ID)
+					want := 1
+					if refused {
+						want = 2
+						if err != nil || attempt == m.ID {
+							t.Fatalf("after a refusal: %q, %v", attempt, err)
+						}
+					} else if !errors.Is(err, ErrNotFound) {
+						t.Fatalf("an unknown outcome was sent again: %v", err)
+					}
+					if n := count(t, s, `SELECT COUNT(*) FROM recovery_sends`); n != want {
+						t.Fatalf("%d reservations, want %d", n, want)
+					}
+					if at := reservedAt(t, s, m.ID); at.Unix() != reserved.Unix() {
+						t.Fatalf("the first reservation moved to %v", at)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A new day without room sends nothing and leaves the reservation as it was.
+func TestVerifyQueuedBeforeAFullDayKeepsItsReservation(t *testing.T) {
+	for _, limit := range []string{"day", "country"} {
+		t.Run(limit, func(t *testing.T) {
+			atMidnight(t, func(t *testing.T, s *Store, midnight time.Time) {
+				sleepUntil(midnight.Add(-time.Second))
+				u := createTestUser(t, s)
+				if err := queueFor(s, u, "late", "number", true); err != nil {
+					t.Fatal(err)
+				}
+				reserved := time.Now()
+				mustExec(t, s, `UPDATE recovery_sends SET country='GL'`)
+				sleepUntil(midnight.Add(time.Second))
+				queuedVerify(t, s, "today", false)
+				mustExec(t, s, `UPDATE recovery_sends SET country='GL'`)
+				set := map[string]func(int){"day": s.SetRecoveryTextLimit, "country": s.SetRecoveryCountryLimit}[limit]
+				set(1)
+				if _, err := s.BeginVerifyAttempt("late"); !errors.Is(err, ErrRecoveryBudget) {
+					t.Fatalf("a full day: %v", err)
+				}
+				if at := reservedAt(t, s, "late"); at.Unix() != reserved.Unix() {
+					t.Fatalf("the reservation moved to %v", at)
+				}
+				if n := count(t, s, `SELECT COUNT(*) FROM recovery_sends s JOIN recovery_outbox o ON o.id=s.id WHERE s.id='late' AND s.outcome='' AND NOT o.attempted AND o.attempts=0`); n != 1 {
+					t.Fatal("the message or its reservation changed")
+				}
+				set(3)
+				sleepUntil(midnight.Add(2 * time.Minute))
+				// It still counts for the number and the account, and nowhere twice.
+				if err := queueFor(s, u, "second", "number", true); !errors.Is(err, ErrRecoveryBudget) {
+					t.Fatalf("a second call: %v", err)
+				}
+				if attempt, err := s.BeginVerifyAttempt("late"); err != nil || attempt != "late" {
+					t.Fatalf("with room again: %q, %v", attempt, err)
+				}
+				if n := count(t, s, `SELECT COUNT(*) FROM recovery_sends`); n != 2 {
+					t.Fatalf("%d reservations", n)
+				}
+			})
+		})
+	}
+}
+
+// A server whose clock is behind picks up what another one queued after its midnight: the limits
+// of its own day hold, and the reservation keeps counting for the next one.
+func TestVerifyQueuedByAServerWhoseClockIsAhead(t *testing.T) {
+	for _, limit := range []string{"day", "country"} {
+		t.Run(limit, func(t *testing.T) {
+			atMidnight(t, func(t *testing.T, s *Store, midnight time.Time) {
+				sleepUntil(midnight.Add(-5 * time.Minute))
+				queuedVerify(t, s, "today", false)
+				sleepUntil(midnight.Add(-time.Second))
+				m := queuedVerify(t, s, "ahead", false)
+				mustExec(t, s, `UPDATE recovery_sends SET country='GL'`)
+				tomorrow := midnight.Add(time.Second)
+				mustExec(t, s, `UPDATE recovery_sends SET at=? WHERE id=?`, tomorrow.Unix(), m.ID)
+				set := map[string]func(int){"day": s.SetRecoveryTextLimit, "country": s.SetRecoveryCountryLimit}[limit]
+				set(1)
+				if _, err := s.BeginVerifyAttempt(m.ID); !errors.Is(err, ErrRecoveryBudget) {
+					t.Fatalf("a full day: %v", err)
+				}
+				set(2)
+				if attempt, err := s.BeginVerifyAttempt(m.ID); err != nil || attempt != m.ID {
+					t.Fatalf("with room: %q, %v", attempt, err)
+				}
+				if err := s.MoveVerifyAttempt(m.ID, m.ID); err != nil {
+					t.Fatal(err)
+				}
+				if at := reservedAt(t, s, m.ID); at.Unix() != tomorrow.Unix() || count(t, s, `SELECT COUNT(*) FROM recovery_sends`) != 2 {
+					t.Fatalf("the reservation counts for %v", at)
+				}
+			})
+		})
+	}
+}
+
+func TestVerifyMidnightMoveIsOneSendAcrossReplicas(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
-	m := queuedVerify(t, s, "midnight", true)
-	midnight := time.Now().UTC().Truncate(24 * time.Hour).Unix()
-	mustExec(t, s, `UPDATE recovery_sends SET at=?`, midnight-2)
-	attempt, err := s.BeginVerifyAttempt(m.ID)
-	if err != nil {
-		t.Fatalf("rollover blocked its own call: %v", err)
+	m := queuedVerify(t, s, "raced", true)
+	mustExec(t, s, `UPDATE recovery_sends SET at=?`, time.Now().Add(-24*time.Hour).Unix())
+	before := time.Now().Truncate(time.Second)
+	wins := 0
+	for _, err := range race(replicasOf(t, s, 3), 8, func(_ int, h *Store) error { _, err := h.BeginVerifyAttempt(m.ID); return err }) {
+		if err == nil {
+			wins++
+		} else if !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
 	}
-	if attempt == m.ID || count(t, s, `SELECT COUNT(*) FROM recovery_sends WHERE voice`) != 2 {
-		t.Fatal("rollover did not reserve the new UTC day")
+	if wins != 1 {
+		t.Fatalf("%d sends admitted", wins)
 	}
-	// Leave only the new call on the number, outside the minute cooldown and per-number cap.
-	mustExec(t, s, `DELETE FROM recovery_sends WHERE id=?`, m.ID)
-	mustExec(t, s, `UPDATE recovery_sends SET at=at-120 WHERE id=?`, attempt)
-	other := queuedVerify(t, s, "second-call", true)
-	mustExec(t, s, `UPDATE recovery_outbox SET dest=? WHERE id=?`, m.Dest, other.ID)
-	mustExec(t, s, `UPDATE recovery_sends SET dest=?,at=? WHERE id=?`, m.Dest, midnight-2, other.ID)
-	if _, err := s.BeginVerifyAttempt(other.ID); !errors.Is(err, ErrRecoveryBudget) {
-		t.Fatalf("another proof's call to the same number bypassed the voice cap: %v", err)
+	if n := count(t, s, `SELECT COUNT(*) FROM recovery_sends`); n != 1 {
+		t.Fatalf("%d reservations", n)
 	}
+	if at := reservedAt(t, s, m.ID); at.Before(before) {
+		t.Fatalf("the reservation still counts for %v", at)
+	}
+}
+
+func TestVoiceQueuedBeforeUTCMidnightIsNotBlockedByItsOwnReservation(t *testing.T) {
+	atMidnight(t, func(t *testing.T, s *Store, midnight time.Time) {
+		sleepUntil(midnight.Add(-2 * time.Second))
+		m := queuedVerify(t, s, "midnight", true)
+		sleepUntil(midnight.Add(time.Second))
+		if attempt, err := s.BeginVerifyAttempt(m.ID); err != nil || attempt != m.ID {
+			t.Fatalf("rollover blocked its own call: %q, %v", attempt, err)
+		}
+		// Outside the minute, and with room for more texts to the number.
+		sleepUntil(midnight.Add(3 * time.Minute))
+		if err := queueFor(s, createTestUser(t, s), "second-call", m.Dest, true); !errors.Is(err, ErrRecoveryBudget) {
+			t.Fatalf("another proof's call to the same number bypassed the voice cap: %v", err)
+		}
+	})
 }
 
 // An undelivered notice past its deadline alerts for seven days, then the purge removes it

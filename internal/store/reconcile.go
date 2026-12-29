@@ -357,36 +357,42 @@ func boundRemoteText(s string) string {
 // DropRemoteNames leaves out of the reports each orphaned name that no local account has: the
 // app wrote it. The entry keeps its ID, which is this server's own.
 func (s *Store) DropRemoteNames(jobs []ReconcileJob) error {
+	reports := make([]DriftReport, len(jobs))
 	local := map[string]bool{}
-	for i := range jobs {
-		if len(jobs[i].Result) == 0 {
+	for i, job := range jobs {
+		if len(job.Result) == 0 {
 			continue
 		}
-		var report DriftReport
-		if err := json.Unmarshal(jobs[i].Result, &report); err != nil {
+		if err := json.Unmarshal(job.Result, &reports[i]); err != nil {
 			return err
 		}
+		for _, e := range reports[i].Orphaned {
+			local[e.ID] = false
+		}
+	}
+	if len(local) == 0 {
+		return nil
+	}
+	in, arg := inListSQL("id", slices.Collect(maps.Keys(local)))
+	known, err := scanStrings(s.rdb.Query(`SELECT id FROM users WHERE `+in, arg))
+	if err != nil {
+		return err
+	}
+	for _, id := range known {
+		local[id] = true
+	}
+	for i, report := range reports {
 		if len(report.Orphaned) == 0 {
 			continue
 		}
 		for j := range report.Orphaned {
-			e := &report.Orphaned[j]
-			known, read := local[e.ID]
-			if !read {
-				if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE id=?)`, e.ID).Scan(&known); err != nil {
-					return err
-				}
-				local[e.ID] = known
-			}
-			if !known {
+			if e := &report.Orphaned[j]; !local[e.ID] {
 				e.Username = ""
 			}
 		}
-		result, err := json.Marshal(report)
-		if err != nil {
+		if jobs[i].Result, err = json.Marshal(report); err != nil {
 			return err
 		}
-		jobs[i].Result = result
 	}
 	return nil
 }

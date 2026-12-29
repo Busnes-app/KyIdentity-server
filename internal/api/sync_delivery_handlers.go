@@ -82,6 +82,9 @@ func (h *AdminHandler) ReadBackSyncDelivery(w http.ResponseWriter, r *http.Reque
 			http.Error(w, `{"error":"read_back_failed"}`, 502)
 			return
 		}
+		if h.multiTenant { // as hosted_views.go: the app chose this ID
+			delete(result, "remoteId")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 		return

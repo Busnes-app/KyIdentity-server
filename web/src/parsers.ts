@@ -873,7 +873,8 @@ export function parseSyncReadBack(value: unknown): string {
     case 'unsupported': return 'This signed webhook has no SCIM read-back endpoint. Check the receiving service directly.';
     case 'absent': return 'No matching remote user was observed.';
     case 'present':
-      return `Matching remote user ${str(row, 'remoteId')} was observed. Inspect its attributes in the receiving service.`;
+      // A hosted server answers without the app's own ID.
+      return `${row.remoteId === undefined ? 'A matching remote user' : `Matching remote user ${str(row, 'remoteId')}`} was observed. Inspect its attributes in the receiving service.`;
     default: return fail('read-back state');
   }
 }
