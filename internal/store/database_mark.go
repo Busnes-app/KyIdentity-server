@@ -228,14 +228,22 @@ func OpenMaintenanceStore(databaseURL, path, app string) (*Store, error) {
 	if databaseURL == "" {
 		return OpenInstallerStore(path, false)
 	}
+	named, err := withApplicationName(databaseURL, app)
+	if err != nil {
+		return nil, err
+	}
+	return openPostgres(named, "", false, false, false, config.PostgresPoolConfig{})
+}
+
+func withApplicationName(databaseURL, app string) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
-		return nil, errors.New("KYIDENTITY_DATABASE_URL is not a URL") // the error would quote it
+		return "", errors.New("the database address is not a URL") // the error would quote it
 	}
 	q := u.Query()
 	q.Set("application_name", app)
 	u.RawQuery = q.Encode()
-	return openPostgres(u.String(), "", false, false, false, config.PostgresPoolConfig{})
+	return u.String(), nil
 }
 
 // OtherSessions counts the sessions of the same database role on this PostgreSQL database that

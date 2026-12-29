@@ -1,0 +1,471 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// KeyringAtRisk is one app key of the old database that the restored one doesn't hold, or holds
+// with other contents: what the app sealed with it opens only with the old key.
+type KeyringAtRisk struct{ OrgID, UserID, ClientID, After string }
+
+// What becomes of an app key at risk once the keyrings are carried.
+const (
+	AtRiskCarried    = "carried"
+	AtRiskClientLeft = "client_left_out"
+	AtRiskNoAccount  = "no_account"
+)
+
+// KeyringCarryReport counts people, never names them.
+type KeyringCarryReport struct {
+	InOld        int // people with a keyring in the old database
+	Carried      int // replaced or added in the restored one
+	Unchanged    int // the same in both already
+	Deleted      int // deleted, erased or in the bin in the old database, or their organisation is gone
+	NoAccount    int // made after the restore point: not in the restored database
+	OtherAccount int // the same ID, but not the same account
+	AppKeysLeft  int // app keys left out with their OAuth client
+	AtRisk       int // app keys at risk without the carry
+}
+
+// KeyringCarryOptions belongs to CarryKeyrings.
+type KeyringCarryOptions struct {
+	DryRun bool
+	// WithoutClients are OAuth clients the restored database doesn't have, whose app keys are
+	// left out on purpose.
+	WithoutClients []string
+	// AtRisk, if set, gets the list before anything is committed; its error undoes everything.
+	AtRisk func([]KeyringAtRisk) error
+}
+
+// ErrKeyringCarry is a refusal: the two databases don't fit together.
+var ErrKeyringCarry = errors.New("the keyrings can't be carried over")
+
+func refuseCarry(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrKeyringCarry}, args...)...)
+}
+
+type keyringPerson struct{ org, user string }
+
+type keyringRows struct {
+	version  string
+	wrappers []keyringWrapperRow
+	apps     []keyringAppRow
+}
+
+type keyringWrapperRow struct{ id, kind, sealed, deviceHash, credentialID string }
+
+type keyringAppRow struct {
+	clientID string
+	version  int64
+	sealed   string
+}
+
+func (r *keyringRows) equal(o *keyringRows) bool {
+	return r.version == o.version && slices.Equal(r.wrappers, o.wrappers) && slices.Equal(r.apps, o.apps)
+}
+
+type keyringAccount struct {
+	createdAt time.Time
+	gone      bool // deleted, waiting to be, or erased
+	orgGone   bool
+}
+
+type keyringSnapshot struct {
+	accounts map[keyringPerson]keyringAccount
+	rings    map[keyringPerson]*keyringRows
+}
+
+// OpenCarrySource opens the old database for CarryKeyrings with read-only sessions that carry
+// the application name app. Nothing is ever migrated or written there.
+func OpenCarrySource(databaseURL, app string) (*Store, error) {
+	named, err := withApplicationName(databaseURL, app)
+	if err != nil {
+		return nil, err
+	}
+	return openPostgres(named, "", false, true, false, config.PostgresPoolConfig{})
+}
+
+// CarryKeyrings makes the keyrings of the restored database s those of old, the database as it
+// was before the restore: per person all three tables or none, in one transaction with the audit
+// row. Only the account that is live in old and is the same one here gets its keyring back.
+// Transfers are not carried. It refuses unless s was fenced and no server started on it since.
+// If nothing differs it writes nothing, not even the audit row.
+func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOptions) (KeyringCarryReport, error) {
+	var report KeyringCarryReport
+	if !s.postgres || !old.postgres {
+		return report, refuseCarry("this is for PostgreSQL only")
+	}
+	for _, side := range []struct {
+		name string
+		s    *Store
+	}{{"restored", s}, {"old", old}} {
+		older, err := side.s.SchemaIsOlder()
+		if err != nil {
+			return report, refuseCarry("the %s one: %w", side.name, err)
+		}
+		if older {
+			return report, refuseCarry("the %s database has the schema of an older release. Use the release that last ran on the old database", side.name)
+		}
+	}
+	now, _, _, err := s.databaseNow()
+	if err != nil {
+		return report, err
+	}
+	from, lastUse, err := old.readCarrySource()
+	if err != nil {
+		return report, carryReadError("old", err)
+	}
+	err = s.auditedTx(audit, func(tx *sql.Tx) error {
+		if err := carrySession(tx); err != nil {
+			return err
+		}
+		if err := carryTarget(tx, now, lastUse); err != nil {
+			return err
+		}
+		to, err := readKeyringSnapshot(tx)
+		if err != nil {
+			return carryReadError("restored", err)
+		}
+		missing, err := missingClients(tx, from, opt.WithoutClients)
+		if err != nil {
+			return err
+		}
+		var atRisk []KeyringAtRisk
+		var changed []keyringPerson
+		if report, atRisk, changed, err = compareKeyrings(from, to, missing); err != nil {
+			return err
+		}
+		if opt.AtRisk != nil {
+			if err := opt.AtRisk(atRisk); err != nil {
+				return err
+			}
+		}
+		if opt.DryRun || len(changed) == 0 {
+			return errDryRun
+		}
+		if err := writeKeyrings(tx, from, changed); err != nil {
+			return err
+		}
+		return carryAudit(audit, report)
+	})
+	if errors.Is(err, errDryRun) {
+		err = nil
+	}
+	return report, err
+}
+
+// carrySession is for this transaction only: reading and comparing may take longer than the
+// pool's idle limit, and a row-level security policy is an error instead of hidden rows.
+func carrySession(tx *sql.Tx) error {
+	for _, q := range []string{`SET LOCAL row_security = off`, `SET LOCAL idle_in_transaction_session_timeout = 0`, `SET LOCAL statement_timeout = 0`} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func carryReadError(side string, err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "42501" {
+		return refuseCarry("the role may not read every row of the %s database (%s). Use the role that owns the tables", side, pg.Message)
+	}
+	return fmt.Errorf("reading the %s database: %w", side, err)
+}
+
+// readCarrySource reads the old database in one snapshot, and when a server last used it.
+func (s *Store) readCarrySource() (*keyringSnapshot, time.Time, error) {
+	tx, err := s.rdb.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer tx.Rollback()
+	if err := carrySession(tx); err != nil {
+		return nil, time.Time{}, err
+	}
+	_, mark, err := readMark(tx, DatabaseMarkSetting)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	last, err := lastAudit(tx)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if at := time.UnixMicro(mark.At); at.After(last) {
+		last = at
+	}
+	snap, err := readKeyringSnapshot(tx)
+	return snap, last, err
+}
+
+// lastAudit is the time of the newest audit row that isn't an operator's or a start's own.
+func lastAudit(tx *sql.Tx) (time.Time, error) {
+	var at sql.NullTime
+	err := tx.QueryRow(`SELECT MAX(created_at) FROM audit_events WHERE action NOT LIKE 'system.%' AND action<>'admin.replica_config_accepted'`).Scan(&at)
+	return at.Time, err
+}
+
+// carryTarget refuses a database that wasn't fenced, that a server has used since, or that is
+// newer than the old one.
+func carryTarget(tx *sql.Tx, now databaseMark, lastUse time.Time) error {
+	raw, mark, err := readMark(tx, DatabaseMarkSetting)
+	if err != nil {
+		return err
+	}
+	pending := raw != "" && mark == (databaseMark{})
+	if err := notFenced(tx, now); err == nil || pending {
+		return refuseCarry("the restored database isn't fenced. Run `kyidentity fence-restored-database` on it first")
+	} else if !errors.Is(err, ErrAlreadyFenced) {
+		return err
+	}
+	var started bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_settings WHERE key=?)`, config.ReplicaConfigSetting).Scan(&started); err != nil {
+		return err
+	}
+	if started {
+		return refuseCarry("a server has started on the restored database since the fence, so people may have made new keys there")
+	}
+	last, err := lastAudit(tx)
+	if err != nil {
+		return err
+	}
+	if last.After(lastUse) {
+		return refuseCarry("the restored database was used later (%s) than the old one (%s). Are the two the wrong way round?",
+			last.UTC().Format(time.RFC3339), lastUse.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+func readKeyringSnapshot(tx *sql.Tx) (*keyringSnapshot, error) {
+	snap := &keyringSnapshot{accounts: map[keyringPerson]keyringAccount{}, rings: map[keyringPerson]*keyringRows{}}
+	each := func(query string, dest []any, fn func() error) error {
+		rows, err := tx.Query(query)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if err := rows.Scan(dest...); err != nil {
+				return err
+			}
+			if err := fn(); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
+	}
+	var p keyringPerson
+	var a keyringAccount
+	if err := each(`SELECT u.org_id,u.id,u.created_at,o.status='deleted',u.erase_after IS NOT NULL OR u.deleted_at IS NOT NULL
+ OR EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=u.id) OR EXISTS(SELECT 1 FROM deleted_accounts d WHERE d.user_id=u.id)
+ OR EXISTS(SELECT 1 FROM earlier_deletions b WHERE b.subject=u.id)
+ FROM users u JOIN orgs o ON o.id=u.org_id`, []any{&p.org, &p.user, &a.createdAt, &a.orgGone, &a.gone}, func() error {
+		snap.accounts[p] = a
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	var version string
+	if err := each(`SELECT org_id,user_id,version FROM keyrings`, []any{&p.org, &p.user, &version}, func() error {
+		snap.rings[p] = &keyringRows{version: version}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	ring := func() (*keyringRows, error) {
+		if r := snap.rings[p]; r != nil {
+			return r, nil
+		}
+		return nil, errors.New("a keyring row has no keyring")
+	}
+	var w keyringWrapperRow
+	if err := each(`SELECT org_id,user_id,id,kind,sealed,device_hash,credential_id FROM keyring_wrappers ORDER BY org_id,user_id,id`,
+		[]any{&p.org, &p.user, &w.id, &w.kind, &w.sealed, &w.deviceHash, &w.credentialID}, func() error {
+			r, err := ring()
+			if err == nil {
+				r.wrappers = append(r.wrappers, w)
+			}
+			return err
+		}); err != nil {
+		return nil, err
+	}
+	var k keyringAppRow
+	return snap, each(`SELECT org_id,user_id,client_id,key_version,sealed FROM keyring_app_keys ORDER BY org_id,user_id,client_id`,
+		[]any{&p.org, &p.user, &k.clientID, &k.version, &k.sealed}, func() error {
+			r, err := ring()
+			if err == nil {
+				r.apps = append(r.apps, k)
+			}
+			return err
+		})
+}
+
+// missingClients are the OAuth clients of old app keys that the restored database doesn't have.
+// Each has to be in leave, and leave may name no client that is there.
+func missingClients(tx *sql.Tx, from *keyringSnapshot, leave []string) (map[string]bool, error) {
+	have := map[string]bool{}
+	rows, err := tx.Query(`SELECT id FROM oauth_clients`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		have[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	missing := map[string]bool{}
+	for _, r := range from.rings {
+		for _, k := range r.apps {
+			if !have[k.clientID] {
+				missing[k.clientID] = true
+			}
+		}
+	}
+	var unnamed []string
+	for id := range missing {
+		if !slices.Contains(leave, id) {
+			unnamed = append(unnamed, id)
+		}
+	}
+	if len(unnamed) > 0 {
+		slices.Sort(unnamed)
+		return nil, refuseCarry("the restored database has no OAuth client %s, so its app keys have no place. To go on without them, add --without-client for each", strings.Join(unnamed, ", "))
+	}
+	for _, id := range leave {
+		if !missing[id] {
+			return nil, refuseCarry("--without-client %s: no app key needs that. It is only for a client the restored database doesn't have", id)
+		}
+	}
+	return missing, nil
+}
+
+// compareKeyrings decides person by person; changed are those whose rows from replace the ones
+// in to. It takes the app keys of missing clients out of from.
+func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report KeyringCarryReport, atRisk []KeyringAtRisk, changed []keyringPerson, err error) {
+	report.InOld = len(from.rings)
+	for p, theirs := range from.rings {
+		was := from.accounts[p]
+		here, exists := to.accounts[p]
+		switch {
+		case was.gone, was.orgGone, here.orgGone:
+			report.Deleted++
+			continue
+		case exists && !was.createdAt.Equal(here.createdAt):
+			report.OtherAccount++
+			continue
+		}
+		mine := to.rings[p]
+		if mine == nil {
+			mine = &keyringRows{}
+		}
+		kept := make([]keyringAppRow, 0, len(theirs.apps))
+		for _, k := range theirs.apps {
+			after := AtRiskCarried
+			switch {
+			case !exists:
+				after = AtRiskNoAccount
+			case missing[k.clientID]:
+				after = AtRiskClientLeft
+				report.AppKeysLeft++
+			default:
+				kept = append(kept, k)
+			}
+			if k.sealed != "" && !slices.ContainsFunc(mine.apps, func(m keyringAppRow) bool { return m.clientID == k.clientID && m.sealed == k.sealed }) {
+				atRisk = append(atRisk, KeyringAtRisk{p.org, p.user, k.clientID, after})
+			}
+		}
+		if !exists {
+			report.NoAccount++
+			continue
+		}
+		theirs.apps = kept
+		if theirs.equal(mine) {
+			report.Unchanged++
+			continue
+		}
+		report.Carried++
+		changed = append(changed, p)
+	}
+	for p := range to.rings {
+		if a, ok := from.accounts[p]; ok && !a.gone && !a.orgGone && from.rings[p] == nil && a.createdAt.Equal(to.accounts[p].createdAt) {
+			// A keyring ends only with its account.
+			return report, nil, nil, refuseCarry("somebody has a keyring in the restored database and none in the old one. Is the old database really the later one?")
+		}
+	}
+	report.AtRisk = len(atRisk)
+	slices.SortFunc(atRisk, func(a, b KeyringAtRisk) int {
+		return cmp.Or(cmp.Compare(a.OrgID, b.OrgID), cmp.Compare(a.UserID, b.UserID), cmp.Compare(a.ClientID, b.ClientID))
+	})
+	slices.SortFunc(changed, func(a, b keyringPerson) int {
+		return cmp.Or(cmp.Compare(a.org, b.org), cmp.Compare(a.user, b.user))
+	})
+	return report, atRisk, changed, nil
+}
+
+// writeKeyrings replaces the rows of people. Deleting the keyring takes its wrappers, app keys and
+// transfers along.
+func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) error {
+	var rings, wrappers, apps [][]any
+	for _, p := range people {
+		if _, err := tx.Exec(`DELETE FROM keyrings WHERE org_id=? AND user_id=?`, p.org, p.user); err != nil {
+			return err
+		}
+		r := from.rings[p]
+		rings = append(rings, []any{p.org, p.user, r.version})
+		for _, w := range r.wrappers {
+			wrappers = append(wrappers, []any{p.org, p.user, w.id, w.kind, w.sealed, w.deviceHash, w.credentialID})
+		}
+		for _, k := range r.apps {
+			apps = append(apps, []any{p.org, p.user, k.clientID, k.version, k.sealed})
+		}
+	}
+	for _, t := range []struct {
+		insert string
+		rows   [][]any
+	}{
+		{`INSERT INTO keyrings(org_id,user_id,version) VALUES `, rings},
+		{`INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id) VALUES `, wrappers},
+		{`INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES `, apps},
+	} {
+		for chunk := range slices.Chunk(t.rows, 500) {
+			one := "(?" + strings.Repeat(",?", len(chunk[0])-1) + ")"
+			if _, err := tx.Exec(t.insert+one+strings.Repeat(","+one, len(chunk)-1), slices.Concat(chunk...)...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func carryAudit(audit *AuditEvent, r KeyringCarryReport) error {
+	details := map[string]any{}
+	if audit.DetailsJSON != "" {
+		if err := json.Unmarshal([]byte(audit.DetailsJSON), &details); err != nil {
+			return err
+		}
+	}
+	for name, n := range map[string]int{"carried": r.Carried, "unchanged": r.Unchanged, "deleted": r.Deleted, "noAccount": r.NoAccount,
+		"otherAccount": r.OtherAccount, "appKeysLeftOut": r.AppKeysLeft, "appKeysAtRisk": r.AtRisk} {
+		details[name] = n
+	}
+	body, err := json.Marshal(details)
+	audit.DetailsJSON = string(body)
+	return err
+}

@@ -157,7 +157,7 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	if dryRun {
 		return fmt.Errorf("nothing was changed in the database: this was a trial run. To do it, add --confirm %s --reason TEXT", host.Hostname())
 	}
-	fmt.Fprintln(out, "Done. Start the servers and continue in docs/RESTORE.md.")
+	fmt.Fprintln(out, "Done. If you still have the database from before the restore, run `kyidentity carry-keyrings` now, before any server starts. Then start the servers and continue in docs/RESTORE.md.")
 	return nil
 }
 
@@ -201,6 +201,20 @@ func alreadyFenced(err error) error {
 // PostgreSQL, another recorded configuration. It writes nothing. An older schema may be from
 // before the tenancy mode was recorded, when there was only one.
 func sameInstall(cfg *config.Config, s *store.Store, older bool) error {
+	if err := sameTenancy(cfg, s, older); err != nil || !s.Postgres() {
+		return err
+	}
+	diff, _, err := recordedDiff(cfg, s)
+	if err != nil {
+		return err
+	}
+	if len(diff) > 0 {
+		return fmt.Errorf("this configuration differs from the one recorded in the database: %s. Is it the right database? If the setting was changed after the backup, run `kyidentity accept-replica-config` first", strings.Join(diff, ", "))
+	}
+	return nil
+}
+
+func sameTenancy(cfg *config.Config, s *store.Store, older bool) error {
 	mode, err := s.GetSetting(store.TenancySetting)
 	if older && errors.Is(err, store.ErrNotFound) {
 		mode, err = "single", nil
@@ -211,30 +225,30 @@ func sameInstall(cfg *config.Config, s *store.Store, older bool) error {
 	if mode != cfg.Tenancy {
 		return fmt.Errorf("KYIDENTITY_TENANCY is %s but this database is %s-tenant", cfg.Tenancy, mode)
 	}
-	if !s.Postgres() {
-		return nil
-	}
+	return nil
+}
+
+// recordedDiff names the settings that differ from the configuration recorded in the database,
+// if one is recorded.
+func recordedDiff(cfg *config.Config, s *store.Store) (diff []string, recorded bool, err error) {
 	raw, err := s.GetSetting(config.ReplicaConfigSetting)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	keys, err := loadReplicaKeys(cfg)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	current, err := config.ReplicaFingerprint(cfg, keys)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
-	var recorded map[string]string
-	if err := json.Unmarshal([]byte(raw), &recorded); err != nil {
-		return errors.New("the recorded replica configuration is unreadable; run accept-replica-config first")
+	var stored map[string]string
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+		return nil, false, errors.New("the recorded replica configuration is unreadable; run accept-replica-config first")
 	}
-	if diff := config.DiffFingerprint(recorded, current); len(diff) > 0 {
-		return fmt.Errorf("this configuration differs from the one recorded in the database: %s. Is it the right database? If the setting was changed after the backup, run `kyidentity accept-replica-config` first", strings.Join(diff, ", "))
-	}
-	return nil
+	return config.DiffFingerprint(stored, current), true, nil
 }
