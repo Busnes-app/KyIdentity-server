@@ -5,7 +5,7 @@ import { User, canAdminister } from './types';
 import { apiJson, isSignedOut, logout } from './api';
 import { parseMe } from './parsers';
 import { nextSession } from './session';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, adminSections, isHosted, pageAccess } from './components/Sidebar';
 import { LoginView } from './components/LoginView';
 import { UserDashboard } from './components/UserDashboard';
 import { SecondFactorSetup } from './components/SecondFactorSetup';
@@ -18,6 +18,8 @@ import { AdminEnrollmentPolicies } from './components/AdminEnrollmentPolicies';
 import { AdminGroups } from './components/AdminGroups';
 import { AdminUsers } from './components/AdminUsers';
 import { AdminSystems } from './components/AdminSystems';
+import { SyncStatus } from './components/SyncStatus';
+import { PageRefusal } from './components/PageRefusal';
 import { AdminClients } from './components/AdminClients';
 import { AdminAudit } from './components/AdminAudit';
 import { AdminBackup } from './components/AdminBackup';
@@ -183,6 +185,10 @@ export const App: React.FC = () => {
   if (window.location.pathname === '/keyring-handoff') return <KeyringHandoff user={currentUser} />;
   if (window.location.pathname === SEEN_RESET_PATH) return <SeenHeadsReset user={currentUser} />;
 
+  const hosted = isHosted(currentUser);
+  // Until the session check has read this person's rights, no page is refused or shown.
+  const page = activeTab.startsWith('admin-') && currentUser.access ? pageAccess(currentUser, activeTab) : null;
+
   return (
     <div className="ky-app">
       <Sidebar
@@ -199,7 +205,7 @@ export const App: React.FC = () => {
           <UserDashboard
             user={currentUser}
             onNavigateToDevices={() => setActiveTab('settings/account')}
-            onNavigateToConnections={currentUser.access?.admin || currentUser.access?.appOwner.length ? () => setActiveTab('admin-app-registry') : undefined}
+            onNavigateToConnections={!hosted && (currentUser.access?.admin || currentUser.access?.appOwner.length) ? () => setActiveTab('admin-app-registry') : undefined}
             onNavigateToAlerts={() => setActiveTab('admin-alerts')}
           />
         )}
@@ -208,24 +214,27 @@ export const App: React.FC = () => {
           <Settings section={activeTab.slice(9) as SettingsSection} user={currentUser} onUserUpdate={checkSession} waitingBrowsers={waitingBrowsers} />
         )}
 
-        {canAdminister(currentUser.access) && (
-          <div hidden={!activeTab.startsWith('admin-')}><OrgPicker canEdit={currentUser.access?.admin} onReady={org => { setGroupUser(null); setStaffOrgState(org); }} /></div>
+        {page && page !== 'ok' && <PageRefusal reason={page} />}
+        {(hosted ? adminSections(currentUser).length > 0 : canAdminister(currentUser.access)) && (
+          <div hidden={page !== 'ok'}><OrgPicker canEdit={currentUser.access?.admin} hosted={hosted ? { tab: activeTab, pages: adminSections(currentUser).flatMap(([, items]) => items.map(([tab, label]) => ({ tab, label }))), open: setActiveTab } : undefined}
+            onReady={org => { setGroupUser(null); setStaffOrgState(org); }} /></div>
         )}
-        {canAdminister(currentUser.access) && staffOrg !== null && (
+        {page === 'ok' && staffOrg !== null && (
           <React.Fragment key={staffOrg}>
             {activeTab === 'admin-enrollment' && <AdminEnrollmentPolicies />}
             {activeTab === 'admin-users' && <AdminUsers access={currentUser.access} onManageGroups={user => { setGroupUser(user); setActiveTab('admin-groups'); }} />}
             {activeTab === 'admin-groups' && <AdminGroups key={groupUser?.id ?? 'all'} user={groupUser} onClearUser={() => setGroupUser(null)} />}
             {activeTab === 'admin-app-registry' && <AdminAppRegistry onManageLaunchers={() => setActiveTab('admin-launchers')} />}
             {activeTab === 'admin-launchers' && <UserDashboard key="manage-launchers" manage user={currentUser} onNavigateToDevices={() => setActiveTab('settings/account')} />}
-            {activeTab === 'admin-systems' && <AdminSystems canSign={currentUser.access?.admin} />}
+            {activeTab === 'admin-systems' && (hosted ? <SyncStatus /> : <AdminSystems canSign={currentUser.access?.admin} />)}
+            {activeTab === 'admin-operations' && <AdminSystems operations canSign={currentUser.access?.admin} />}
             {activeTab === 'admin-clients' && <AdminClients />}
             {activeTab === 'admin-audit' && <AdminAudit />}
-            {activeTab === 'admin-backup' && (currentUser.keyringEligible === undefined ? <AdminBackup /> : <p className="text-muted">This server is backed up by its operator.</p>)}
+            {activeTab === 'admin-backup' && <AdminBackup />}
             {activeTab === 'admin-mail' && <AdminMail />}
             {activeTab === 'admin-branding' && <AdminBranding />}
             {activeTab === 'admin-suite' && <AdminSuiteSettings />}
-            {activeTab === 'admin-domains' && currentUser.keyringEligible !== undefined && currentUser.access?.admin && <AdminDomains />}
+            {activeTab === 'admin-domains' && <AdminDomains />}
             {activeTab === 'admin-scim' && <AdminSCIM />}
             {activeTab === 'admin-requests' && <AdminAccessRequests />}
             {activeTab === 'admin-alerts' && <AdminAlerts access={currentUser.access} onSaved={checkSession} />}

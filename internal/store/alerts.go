@@ -73,6 +73,9 @@ const (
 	alertNoReader = "recipient may no longer read alerts"
 )
 
+// AlertNotTried reports whether a stored delivery error is one of the fixed reasons above.
+func AlertNotTried(text string) bool { return text == alertHeldBack || text == alertNoReader }
+
 // AlertDelivery summarises the mail queued for one alert; LastError is the latest send
 // failure (or, failing that, skip reason) so a broken relay stays visible on the inbox.
 type AlertDelivery struct {

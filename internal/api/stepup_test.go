@@ -431,7 +431,7 @@ func TestStaffStepUpBoundToSelectedOrg(t *testing.T) {
 		t.Fatalf("cross-org step-up finish: %d %s", w.Code, w.Body.String())
 	}
 	// A staff-only org route refuses step-up when a customer org is selected.
-	if w := stepUpOverHTTP("POST /api/admin/scim-connectors", orgA.String(), orgA.String()); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "customer_credentials_protected") {
+	if w := stepUpOverHTTP("PUT /api/admin/app-registry/any/staff-org", orgA.String(), orgA.String()); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "customer_credentials_protected") {
 		t.Fatalf("staffOrgRoute step-up with customer org: %d %s", w.Code, w.Body.String())
 	}
 

@@ -64,7 +64,7 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
     setSigned(null);
     const path = `${base}/${request.kind === 'release' ? 'recovery-release' : 'recovery-evidence'}`;
     try {
-      const grant = await requestGrant(`Sign for the recovery of '${system.name}' at ${system.callbackUrl}? ${summary(request)}.`, `POST ${path}`);
+      const grant = await requestGrant(`Sign for the recovery of '${system.name}'${system.callbackUrl && ` at ${system.callbackUrl}`}? ${summary(request)}.`, `POST ${path}`);
       if (!current()) {
         await cancelStepUp(grant).catch(() => {});
         return;
@@ -118,7 +118,7 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
       {!request ? <form onSubmit={review}>
         <div className="modal-body">
           <p className="modal-desc">A {names.mail} server that was restored from a backup asks {names.account} who has access today. Paste one of its requests. You see what it asks for before anything is signed.</p>
-          <p className="modal-desc">Connection ID of <span className="font-mono">{system.callbackUrl}</span>, for the first step at {names.mail}: <code>{system.id}</code></p>
+          <p className="modal-desc">Connection ID of <span className="font-mono">{system.callbackUrl || system.name}</span>, for the first step at {names.mail}: <code>{system.id}</code></p>
           <div className="form-group">
             <label className="form-label" htmlFor="recovery-request">Request from {names.mail}</label>
             <textarea id="recovery-request" className="form-textarea font-mono" rows={6} required spellCheck={false} autoCapitalize="none" autoComplete="off" autoFocus
@@ -134,7 +134,7 @@ export function RecoveryExport({ system, onClose }: { system: PairedSystem; onCl
         <dl className="connection-details">
           <dt>Connection</dt><dd>{system.name}</dd>
           <dt>Connection ID</dt><dd><code>{system.id}</code></dd>
-          <dt>Server</dt><dd className="font-mono">{system.callbackUrl}</dd>
+          <dt>Server</dt><dd className="font-mono">{system.callbackUrl || system.name}</dd>
           <dt>What is signed</dt><dd>{summary(request)}</dd>
           {request.people !== undefined && <><dt>People</dt><dd>{people(request.people)}{request.parts && request.parts > 1 ? ` in this part, ${people(request.setCount ?? 0)} in all parts` : ''}</dd></>}
           <dt>Recovery run</dt><dd><code>{request.nonce}</code></dd>

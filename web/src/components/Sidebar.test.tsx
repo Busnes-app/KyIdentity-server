@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Sidebar } from './Sidebar';
+import { adminSections, pageAccess, Sidebar } from './Sidebar';
 import { names, profile } from '../brand';
 import type { Access, User } from '../types';
 
@@ -29,18 +29,36 @@ describe('sidebar', () => {
     expect(html).not.toContain('<details');
   });
 
-  it('has no backup page on a hosted server', () => {
-    expect(render(admin, 'admin-mail')).toContain('Disaster recovery');
-    const hosted = render({ ...admin, keyringEligible: false }, 'admin-mail');
-    expect(hosted).not.toContain('Disaster recovery');
-    expect(sections(hosted)).toContain('System');
+  const tabs = (user: User) => adminSections(user).flatMap(([, items]) => items.map(([tab]) => tab));
+  const HOSTED = ['admin-orgs', 'admin-users', 'admin-groups', 'admin-enrollment', 'admin-audit', 'admin-alerts', 'admin-systems', 'admin-operations', 'admin-domains'];
+  const SELF_HOSTED = ['admin-users', 'admin-groups', 'admin-systems', 'admin-scim', 'admin-app-registry', 'admin-clients', 'admin-requests',
+    'admin-enrollment', 'admin-audit', 'admin-alerts', 'admin-backup', 'admin-mail', 'admin-branding', 'admin-suite'];
+  const as = (access: Partial<Access>, hosted: boolean): User =>
+    ({ ...admin, role: access.admin ? 'admin' : 'user', access: { ...none, ...access }, ...(hosted && { keyringEligible: false }) });
+
+  it('gives a hosted server its own list and leaves a self-hosted one whole', () => {
+    expect(tabs(as({ admin: true }, true))).toEqual(HOSTED);
+    expect(tabs(as({ auditor: true }, true))).toEqual(['admin-orgs', 'admin-users', 'admin-groups', 'admin-audit', 'admin-alerts']);
+    expect(tabs(as({ helpdesk: true }, true))).toEqual(['admin-orgs', 'admin-users']);
+    expect(tabs(as({ appOwner: ['a'] }, true))).toEqual([]);
+    expect(tabs(as({}, true))).toEqual([]);
+    expect(tabs(as({ admin: true }, false))).toEqual(SELF_HOSTED);
+    expect(tabs(as({ auditor: true }, false))).toEqual(SELF_HOSTED);
+    expect(tabs(as({ helpdesk: true }, false))).toEqual(['admin-users']);
+    expect(tabs(as({ appOwner: ['a'] }, false))).toEqual(['admin-app-registry', 'admin-requests']);
   });
 
-  it('shows Email domains only to staff administrators of a hosted server', () => {
-    expect(render(admin, 'admin-mail')).not.toContain('Email domains');
-    expect(render({ ...admin, keyringEligible: false }, 'admin-mail')).toContain('Email domains');
-    const auditor: User = { ...admin, role: 'user', keyringEligible: false, access: { ...none, auditor: true } };
-    expect(render(auditor, 'admin-mail')).not.toContain('Email domains');
+  it('opens no page by its address that the menu leaves out on a hosted server', () => {
+    const all = [...new Set([...HOSTED, ...SELF_HOSTED, 'admin-launchers'])];
+    for (const tab of all) {
+      expect(pageAccess(as({ admin: true }, true), tab), tab).toBe(HOSTED.includes(tab) ? 'ok' : 'hidden');
+      expect(pageAccess(as({ helpdesk: true }, true), tab), tab).toBe(!HOSTED.includes(tab) ? 'hidden' : ['admin-orgs', 'admin-users'].includes(tab) ? 'ok' : 'denied');
+      const own = SELF_HOSTED.includes(tab) || tab === 'admin-launchers';
+      expect(pageAccess(as({ helpdesk: true }, false), tab), tab).toBe(own ? 'ok' : 'hidden');
+    }
+    expect(pageAccess(as({ auditor: true }, true), 'admin-systems')).toBe('denied');
+    expect(pageAccess(as({}, true), 'admin-users')).toBe('denied');
+    expect(pageAccess(as({}, false), 'admin-users')).toBe('denied');
   });
 
   it('keeps App connections current while managing launcher cards', () => {

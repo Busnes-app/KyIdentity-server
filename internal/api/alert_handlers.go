@@ -14,9 +14,10 @@ import (
 // auditors; acknowledging and configuring is administrators, and recipients are named
 // by username on the wire but checked by the store for the right to read alerts.
 type AlertHandler struct {
-	store      *store.Store
-	audit      *audit.Logger
-	middleware *MiddlewareManager
+	store       *store.Store
+	audit       *audit.Logger
+	middleware  *MiddlewareManager
+	multiTenant bool
 }
 
 func NewAlertHandler(s *store.Store, a *audit.Logger, m *MiddlewareManager) *AlertHandler {
@@ -44,6 +45,11 @@ func (h *AlertHandler) List(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
 		return
+	}
+	if h.multiTenant {
+		for i := range alerts {
+			alerts[i].Delivery.LastError = hostedAlertError(alerts[i].Delivery.LastError)
+		}
 	}
 	writeGroupJSON(w, map[string]any{"alerts": alerts, "total": total, "limit": limit, "offset": offset})
 }

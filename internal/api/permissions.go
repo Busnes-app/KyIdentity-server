@@ -150,8 +150,9 @@ const (
 	// crossOrgRoute reads across orgs for staff (the org finder) with no OrgStore of its
 	// own; multi-tenant only, every route of the class answers 404 in a single-tenant install.
 	crossOrgRoute
-	// selfHostedRoute manages what a hosted server's operator does on the server itself
-	// (backup): every route of the class answers 404 in a multi-tenant install.
+	// selfHostedRoute changes what a hosted server's deployment sets (backup, app connections,
+	// inbound SCIM, mail, branding): every route of the class answers 404 in a multi-tenant
+	// install. In a single-tenant one it's an ordinary route. TestHostedAdminRoutes lists them.
 	selfHostedRoute
 )
 

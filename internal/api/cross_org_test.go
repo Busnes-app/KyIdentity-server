@@ -395,6 +395,9 @@ func TestPlatformRoutesNeedAnAdministrator(t *testing.T) {
 	}
 	var platform, reachedByDelegate int
 	for _, rt := range srv.adminRoutes {
+		if rt.scope == selfHostedRoute {
+			continue // 404 for everybody: TestHostedAdminRoutes
+		}
 		if rt.scope == platformRoute {
 			platform++
 			for name, cookie := range delegates {
@@ -409,7 +412,7 @@ func TestPlatformRoutesNeedAnAdministrator(t *testing.T) {
 			t.Errorf("%s %s: staff admin refused", rt.method, rt.path)
 		}
 	}
-	if platform < 60 || reachedByDelegate < 10 {
+	if platform < 55 || reachedByDelegate < 10 {
 		t.Fatalf("platform routes %d, org routes a delegate reaches %d", platform, reachedByDelegate)
 	}
 }

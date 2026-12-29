@@ -78,6 +78,17 @@ func (h *AdminHandler) ListReconcileJobs(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"internal_error"}`, 500)
 		return
 	}
+	if h.multiTenant { // as hosted_views.go; beside the names dropped here the result carries fixed texts only
+		if err := h.store.DropRemoteNames(jobs); err != nil {
+			http.Error(w, `{"error":"internal_error"}`, 500)
+			return
+		}
+		for i := range jobs {
+			if jobs[i].Error != "" {
+				jobs[i].Error = "comparison failed"
+			}
+		}
+	}
 	writeGroupJSON(w, map[string]any{"jobs": jobs})
 }
 

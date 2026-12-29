@@ -354,6 +354,43 @@ func boundRemoteText(s string) string {
 	return string(runes[:RemoteTextLimit])
 }
 
+// DropRemoteNames leaves out of the reports each orphaned name that no local account has: the
+// app wrote it. The entry keeps its ID, which is this server's own.
+func (s *Store) DropRemoteNames(jobs []ReconcileJob) error {
+	local := map[string]bool{}
+	for i := range jobs {
+		if len(jobs[i].Result) == 0 {
+			continue
+		}
+		var report DriftReport
+		if err := json.Unmarshal(jobs[i].Result, &report); err != nil {
+			return err
+		}
+		if len(report.Orphaned) == 0 {
+			continue
+		}
+		for j := range report.Orphaned {
+			e := &report.Orphaned[j]
+			known, read := local[e.ID]
+			if !read {
+				if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE id=?)`, e.ID).Scan(&known); err != nil {
+					return err
+				}
+				local[e.ID] = known
+			}
+			if !known {
+				e.Username = ""
+			}
+		}
+		result, err := json.Marshal(report)
+		if err != nil {
+			return err
+		}
+		jobs[i].Result = result
+	}
+	return nil
+}
+
 func appendDrift(list *[]DriftEntry, count *int, e DriftEntry) {
 	*count++
 	if len(*list) < driftSample {

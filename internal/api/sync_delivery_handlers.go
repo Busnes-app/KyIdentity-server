@@ -23,6 +23,11 @@ func (h *AdminHandler) ListFailingSyncDeliveries(w http.ResponseWriter, r *http.
 		http.Error(w, `{"error":"internal_error"}`, 500)
 		return
 	}
+	if h.multiTenant { // the app chooses this text
+		for i := range events {
+			events[i].ErrorBody = ""
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(events)
 }
@@ -34,6 +39,11 @@ func (h *AdminHandler) ListRefusedRemovals(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, 500)
 		return
+	}
+	if h.multiTenant { // the app chooses this text
+		for i := range tasks {
+			tasks[i].ErrorBody = ""
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(tasks)

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { apiJson, apiRequest, errorMessage } from '../api';
+import { ApiError, apiJson, apiRequest, errorMessage } from '../api';
 import { parseAlertPage, parseAlertSettings, parseSuccess } from '../parsers';
 import type { Access, Alert, AlertSettings } from '../types';
 import { describeInstant } from '../instant';
@@ -46,7 +46,10 @@ export function AdminAlerts({ access, onSaved }: { access?: Access; onSaved?: ()
       const s = await apiJson('/api/admin/alerts/settings', parseAlertSettings);
       setSettings(s); setThreshold(s.loginFailureThreshold); setWindowMinutes(Math.round(s.loginFailureWindowSeconds / 60));
       setSprayAccounts(s.loginSprayAccounts); setSprayMinutes(Math.round(s.loginSprayWindowSeconds / 60)); setRecipients(s.recipients.map(r => r.username).join(', '));
-    } catch (err) { setError(errorMessage(err, 'Could not load alert settings')); }
+    } catch (err) {
+      // A hosted server keeps the settings to its administrators; an auditor reads the alerts alone.
+      if (!(err instanceof ApiError && err.status === 403)) setError(errorMessage(err, 'Could not load alert settings'));
+    }
   };
   useEffect(() => { void loadSettings(); }, []);
 

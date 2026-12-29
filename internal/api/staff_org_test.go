@@ -300,7 +300,7 @@ func TestStaffCannotRedirectCustomerMail(t *testing.T) {
 	const settingsPath = "/api/admin/mail"
 	rr := staffCall(t, srv, http.MethodPut, settingsPath, admin, "",
 		`{"host":"replacement.example.test","port":587,"from":"id@example.test","security":"starttls"}`)
-	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), `"mail_deployment_managed"`) {
+	if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), `"error":"not_found"`) {
 		t.Fatalf("staff relay update returned %d: %s", rr.Code, rr.Body)
 	}
 	stored, err := mail.Load(db, srv.cfg.EncryptionKey)
@@ -348,8 +348,8 @@ func TestStaffCustomerAccountLinksRequireMail(t *testing.T) {
 		t.Fatalf("customer invitation did not create a pending account: %d", invited.Code)
 	}
 	rr := staffCall(t, srv, http.MethodGet, "/api/admin/mail", admin, "", "")
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"host":"127.0.0.1"`) || strings.Contains(rr.Body.String(), "fixture-only") {
-		t.Fatalf("deployment mail view returned %d or did not redact credentials", rr.Code)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"host":""`) || strings.Contains(rr.Body.String(), "127.0.0.1") || strings.Contains(rr.Body.String(), "fixture-only") {
+		t.Fatalf("deployment mail view returned %d or did not leave out the relay and its credentials", rr.Code)
 	}
 
 	for kind, id := range map[string]string{"reset": active.ID, "activation": invite.User.ID} {
@@ -437,13 +437,11 @@ func TestStaffCannotRedirectCustomerResetThroughSCIM(t *testing.T) {
 		{"configure HR", http.MethodPut, path + "/hr", "{"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := staffCall(t, srv, tc.method, tc.path, admin, customer.String(), tc.body)
-			if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), `"error":"customer_credentials_protected"`) {
-				t.Fatalf("customer connector request returned %d, want customer_credentials_protected", rr.Code)
-			}
-			rr = staffCall(t, srv, tc.method, tc.path, admin, staff.String(), tc.body)
-			if rr.Code != http.StatusBadRequest {
-				t.Fatalf("staff connector request returned %d, want validation error", rr.Code)
+			for _, org := range []store.OrgID{customer, staff} {
+				rr := staffCall(t, srv, tc.method, tc.path, admin, org.String(), tc.body)
+				if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), `"error":"not_found"`) {
+					t.Fatalf("connector request returned %d: %s, want 404 not_found", rr.Code, rr.Body)
+				}
 			}
 		})
 	}

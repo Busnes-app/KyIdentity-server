@@ -50,6 +50,9 @@ func (h *AdminHandler) GetActiveDirectory(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
 		return
 	}
+	if h.multiTenant {
+		sys.CallbackURL = "" // as hosted_views.go
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ldapsUrl": sys.CallbackURL, "settings": settings, "passwords": passwords,
 		"entrySigningKey": h.syncEngine.DirectoryKeys().SigningPublicKeyForAgent(settings.AgentPublicKey)})
 }

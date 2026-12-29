@@ -1,4 +1,4 @@
-import { ADMIN } from './components/Sidebar';
+import { ADMIN, HOSTED_ADMIN } from './components/Sidebar';
 
 export const SETTINGS_SECTIONS = [
   ['account', 'Account'],
@@ -13,7 +13,7 @@ const TABS = new Set([
   'dashboard',
   'admin-launchers',
   ...SETTINGS_SECTIONS.map(([id]) => `settings/${id}`),
-  ...ADMIN.flatMap(([, items]) => items.map(([tab]) => tab)),
+  ...[...ADMIN, ...HOSTED_ADMIN].flatMap(([, items]) => items.map(([tab]) => tab)),
 ]);
 
 // Security and devices and Appearance were pages of their own before Settings held them.

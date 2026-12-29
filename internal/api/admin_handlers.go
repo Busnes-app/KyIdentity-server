@@ -573,7 +573,7 @@ func (h *AdminHandler) CreatePairedSystem(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"system":      ps,
+		"system":      h.systemView(*ps, store.SystemBacklog{}),
 		"bearerToken": token,
 	})
 }
@@ -585,12 +585,20 @@ func (h *AdminHandler) ListPairedSystems(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-	if systems == nil {
-		systems = []store.PairedSystem{}
+	backlogs := map[string]store.SystemBacklog{}
+	if h.multiTenant {
+		if backlogs, err = h.store.SystemBacklogs(); err != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
+		}
+	}
+	views := make([]any, 0, len(systems))
+	for _, ps := range systems {
+		views = append(views, h.systemView(ps, backlogs[ps.ID]))
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"systems": systems})
+	_ = json.NewEncoder(w).Encode(map[string]any{"systems": views})
 }
 
 // ResyncSystem triggers manual full directory replication. The body is optional: with the nonce
@@ -667,12 +675,13 @@ func (h *AdminHandler) ListOAuthClients(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-	if clients == nil {
-		clients = []store.OAuthClient{}
+	views := make([]any, 0, len(clients))
+	for _, c := range clients {
+		views = append(views, h.clientView(c))
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"clients": clients})
+	_ = json.NewEncoder(w).Encode(map[string]any{"clients": views})
 }
 
 type CreateClientRequest struct {
@@ -833,7 +842,7 @@ func (h *AdminHandler) CreateOAuthClient(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"success":      true,
-		"client":       client,
+		"client":       h.clientView(*client),
 		"clientSecret": rawSecret, // shown once; only the hash is kept
 	})
 }
@@ -1053,7 +1062,7 @@ func (h *AdminHandler) UpdateOAuthClient(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"success":      true,
-		"client":       client,
+		"client":       h.clientView(*client),
 		"clientSecret": rawSecret, // empty unless a new secret was just issued
 	})
 }

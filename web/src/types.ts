@@ -68,6 +68,9 @@ export interface PairedSystem {
   reconcileHours: number;
   /** Set by a restore: nothing is delivered until a repair reconciliation has run. */
   provisioningHold: boolean;
+  /** Undelivered changes that are still to be sent, and those the app refused. Hosted servers only. */
+  waiting?: number;
+  refused?: number;
 }
 
 /** An Active Directory connector's settings. The bind password and agent token never come back. */
