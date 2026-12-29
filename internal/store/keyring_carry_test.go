@@ -288,6 +288,18 @@ func TestCarryKeyringsRefusals(t *testing.T) {
 	carryExec(t, f.restored, `DELETE FROM keyrings WHERE user_id=?`, f.people["newkey"].ID)
 	carryRing(t, f.old, f.people["newkey"], "c", "notes", "drive")
 
+	// Only people who are carried need a client: "later" and "binned" have the only keys for this one.
+	carryClient(t, f.old, "photos")
+	for _, who := range []string{"later", "binned"} {
+		carryExec(t, f.old, `INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES (?,?,'photos',1,?)`,
+			DefaultOrgID, f.people[who].ID, strings.Repeat("p", 80))
+	}
+	if got, err := f.carry(KeyringCarryOptions{DryRun: true}); err != nil || got.AppKeysLeft != 0 || got.Carried != 2 {
+		t.Fatalf("a client nobody carried needs: %+v, %v", got, err)
+	}
+	before = f.state(t)
+	refused("a client nobody carried needs", "--without-client photos", KeyringCarryOptions{WithoutClients: []string{"photos"}})
+
 	carryExec(t, f.restored, `DELETE FROM oauth_clients WHERE id='drive'`)
 	before = f.state(t)
 	refused("a client is missing", "no OAuth client drive", none)
@@ -344,6 +356,10 @@ func TestCarryKeyringsRefusesHiddenRows(t *testing.T) {
 	if err := source.rdb.QueryRow(`SELECT current_user`).Scan(&user); err != nil || user != role {
 		t.Fatalf("the test reads as %q: %v", user, err)
 	}
+	// The role in the address changes current_user, not whose sessions these are.
+	if n, err := source.OtherSessions("carry-test"); err != nil || n < 1 {
+		t.Fatalf("the other sessions of the login: %d, %v", n, err)
+	}
 	f.old = source
 	if _, err := f.carry(KeyringCarryOptions{DryRun: true}); err != nil {
 		t.Fatal(err)
@@ -364,5 +380,119 @@ func TestCarryKeyringsIsForPostgresOnly(t *testing.T) {
 	s, _ := newStoreWithUser(t, "user")
 	if _, err := s.CarryKeyrings(s, carryAuditRow(), KeyringCarryOptions{}); !errors.Is(err, ErrKeyringCarry) {
 		t.Fatal(err)
+	}
+}
+
+// From before the old database is read until the restored one has committed, no server can write
+// to the old one; a server that is writing when the command comes is a refusal.
+func TestCarryKeyringsHoldsTheOldDatabase(t *testing.T) {
+	t.Parallel()
+	f := newCarryFixture(t)
+	before := f.state(t)
+	source, err := OpenCarrySource(f.oldURL, "carry-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	server := f.old
+	f.old = source
+
+	busy, err := server.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.carry(KeyringCarryOptions{}); !errors.Is(err, ErrKeyringCarry) || !strings.Contains(err.Error(), "still writing to the old database") {
+		t.Fatal(err)
+	}
+	if err := busy.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	free := func() (ok bool) {
+		t.Helper()
+		if err := server.atomicDB().QueryRow(`SELECT pg_try_advisory_xact_lock(?)`, server.writerKey).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	stop := errors.New("a server came")
+	asked := 0
+	for _, answer := range []error{stop, nil} {
+		_, err := f.carry(KeyringCarryOptions{Alone: func() error {
+			asked++
+			if free() {
+				t.Error("a server could write to the old database during the carry")
+			}
+			return answer
+		}, AtRisk: func([]KeyringAtRisk) error {
+			if free() {
+				t.Error("a server could write to the old database before the commit")
+			}
+			return nil
+		}})
+		if !errors.Is(err, answer) {
+			t.Fatal(err)
+		}
+		if (answer != nil) != (f.state(t) == before) {
+			t.Fatalf("after %v the database is wrong", answer)
+		}
+		if !free() {
+			t.Fatal("the old database stays locked")
+		}
+	}
+	if asked != 2 {
+		t.Fatalf("asked %d times", asked)
+	}
+}
+
+// A lost connection to the old database gives up the lock, so nothing is committed.
+func TestCarryKeyringsNeedsTheLockUntilTheEnd(t *testing.T) {
+	t.Parallel()
+	f := newCarryFixture(t)
+	before := f.state(t)
+	_, err := f.carry(KeyringCarryOptions{AtRisk: func([]KeyringAtRisk) error {
+		_, err := f.old.atomicDB().Exec(`SELECT pg_terminate_backend(l.pid) FROM pg_locks l JOIN pg_database d ON d.oid=l.database
+ WHERE l.locktype='advisory' AND l.mode='ExclusiveLock' AND d.datname=current_database()`)
+		return err
+	}})
+	if err == nil || !strings.Contains(err.Error(), "the connection to the old database was lost") {
+		t.Fatal(err)
+	}
+	if f.state(t) != before || f.audits(t) != 0 {
+		t.Fatal("it was carried without the lock")
+	}
+}
+
+// A commit that answers with an error is looked up: carried, not carried, or not known.
+func TestCarryKeyringsSettlesACommit(t *testing.T) {
+	t.Parallel()
+	f := newCarryFixture(t)
+	before := f.state(t)
+	carryExec(t, f.restored, `CREATE FUNCTION carry_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'not at commit'; END $$`)
+	carryExec(t, f.restored, `CREATE CONSTRAINT TRIGGER carry_fail AFTER INSERT ON keyrings DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION carry_fail()`)
+	if _, err := f.carry(KeyringCarryOptions{}); err == nil || errors.Is(err, ErrCarryUncertain) || !strings.Contains(err.Error(), "not at commit") {
+		t.Fatal(err)
+	}
+	if f.state(t) != before || f.audits(t) != 0 {
+		t.Fatal("a failed commit changed the database")
+	}
+	carryExec(t, f.restored, `DROP TRIGGER carry_fail ON keyrings`)
+
+	row := carryAuditRow()
+	if _, err := f.restored.CarryKeyrings(f.old, row, KeyringCarryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	lost := errors.New("lost")
+	if err := f.restored.settleCarry(row.ID, lost); err != nil {
+		t.Fatal("a commit that happened:", err)
+	}
+	if err := f.restored.settleCarry(uuid.NewString(), lost); err != lost {
+		t.Fatal("a commit that didn't happen:", err)
+	}
+	if err := f.restored.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.restored.settleCarry(row.ID, lost); !errors.Is(err, ErrCarryUncertain) || !errors.Is(err, lost) {
+		t.Fatal("a commit nobody can look up:", err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -46,6 +47,9 @@ type KeyringCarryOptions struct {
 	WithoutClients []string
 	// AtRisk, if set, gets the list before anything is committed; its error undoes everything.
 	AtRisk func([]KeyringAtRisk) error
+	// Alone, if set, is asked once no server can write to either database any more; its error
+	// undoes everything.
+	Alone func() error
 }
 
 // ErrKeyringCarry is a refusal: the two databases don't fit together.
@@ -93,13 +97,25 @@ func OpenCarrySource(databaseURL, app string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openPostgres(named, "", false, true, false, config.PostgresPoolConfig{})
+	cfg, err := pgdialect.Config(named)
+	if err != nil {
+		return nil, err
+	}
+	s, err := openPostgres(named, "", false, true, false, config.PostgresPoolConfig{})
+	if err != nil {
+		return nil, err
+	}
+	// holdWriters needs the key the old servers use, which follows the address's schema.
+	s.writerKey, _ = pgdialect.LockKeys(cfg.RuntimeParams["search_path"])
+	return s, nil
 }
 
 // CarryKeyrings makes the keyrings of the restored database s those of old, the database as it
 // was before the restore: per person all three tables or none, in one transaction with the audit
 // row. Only the account that is live in old and is the same one here gets its keyring back.
 // Transfers are not carried. It refuses unless s was fenced and no server started on it since.
+// Nothing can write to old from before it is read until s has committed, so what is carried is
+// the last state old had. ErrCarryUncertain means the commit may or may not have happened.
 // If nothing differs it writes nothing, not even the audit row.
 func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOptions) (KeyringCarryReport, error) {
 	var report KeyringCarryReport
@@ -122,13 +138,24 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 	if err != nil {
 		return report, err
 	}
+	held, err := old.holdWriters()
+	if err != nil {
+		return report, err
+	}
+	defer held.Rollback()
 	from, lastUse, err := old.readCarrySource()
 	if err != nil {
 		return report, carryReadError("old", err)
 	}
+	written := false
 	err = s.auditedTx(audit, func(tx *sql.Tx) error {
 		if err := carrySession(tx); err != nil {
 			return err
+		}
+		if opt.Alone != nil {
+			if err := opt.Alone(); err != nil {
+				return err
+			}
 		}
 		if err := carryTarget(tx, now, lastUse); err != nil {
 			return err
@@ -137,7 +164,7 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 		if err != nil {
 			return carryReadError("restored", err)
 		}
-		missing, err := missingClients(tx, from, opt.WithoutClients)
+		missing, err := missingClients(tx, from, to, opt.WithoutClients)
 		if err != nil {
 			return err
 		}
@@ -157,12 +184,66 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 		if err := writeKeyrings(tx, from, changed); err != nil {
 			return err
 		}
-		return carryAudit(audit, report)
+		if err := carryAudit(audit, report); err != nil {
+			return err
+		}
+		// The lock is gone if its connection is.
+		if _, err := held.Exec(`SELECT 1`); err != nil {
+			return fmt.Errorf("the connection to the old database was lost: %w", err)
+		}
+		written = true
+		return nil
 	})
 	if errors.Is(err, errDryRun) {
 		err = nil
 	}
+	if err != nil && written {
+		err = s.settleCarry(audit.ID, err)
+	}
 	return report, err
+}
+
+// ErrCarryUncertain is a commit whose outcome could not be read back.
+var ErrCarryUncertain = errors.New("it is not known whether the keyrings were carried")
+
+// settleCarry finds out what became of a commit that answered with failed: its audit row is there
+// or it isn't. Begin waits for the writer lock, which an unfinished commit still holds.
+func (s *Store) settleCarry(auditID string, failed error) error {
+	var there bool
+	tx, err := s.db.Begin()
+	if err == nil {
+		defer tx.Rollback()
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM audit_events WHERE id=?)`, auditID).Scan(&there)
+	}
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w; and then: %w", ErrCarryUncertain, failed, err)
+	case there:
+		return nil
+	}
+	return failed
+}
+
+// holdWriters keeps every server from writing to s until the answer is rolled back: it takes the
+// writer lock on its own connection, apart from the snapshot, which would else be older than the
+// lock.
+func (s *Store) holdWriters() (*sql.Tx, error) {
+	tx, err := s.rdb.Begin()
+	if err != nil {
+		return nil, err
+	}
+	if err = carrySession(tx); err == nil {
+		_, err = tx.Exec(`SELECT pg_advisory_xact_lock(?)`, s.writerKey)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "55P03" { // lock_timeout
+			return nil, refuseCarry("something is still writing to the old database. Stop every KyIdentity server that uses it")
+		}
+		return nil, err
+	}
+	return tx, nil
 }
 
 // carrySession is for this transaction only: reading and comparing may take longer than the
@@ -311,9 +392,33 @@ func readKeyringSnapshot(tx *sql.Tx) (*keyringSnapshot, error) {
 		})
 }
 
-// missingClients are the OAuth clients of old app keys that the restored database doesn't have.
-// Each has to be in leave, and leave may name no client that is there.
-func missingClients(tx *sql.Tx, from *keyringSnapshot, leave []string) (map[string]bool, error) {
+// carryState is what becomes of the keyring somebody has in the old database.
+type carryState int
+
+const (
+	carryLive carryState = iota // the same live account in both: carried or unchanged
+	carryDeleted
+	carryNoAccount
+	carryOtherAccount
+)
+
+func carryStateOf(from, to *keyringSnapshot, p keyringPerson) carryState {
+	was := from.accounts[p]
+	here, exists := to.accounts[p]
+	switch {
+	case was.gone, was.orgGone, here.orgGone:
+		return carryDeleted
+	case !exists:
+		return carryNoAccount
+	case !was.createdAt.Equal(here.createdAt):
+		return carryOtherAccount
+	}
+	return carryLive
+}
+
+// missingClients are the OAuth clients the restored database doesn't have, of the app keys of
+// people who are carried. Each has to be in leave, and leave may name no other.
+func missingClients(tx *sql.Tx, from, to *keyringSnapshot, leave []string) (map[string]bool, error) {
 	have := map[string]bool{}
 	rows, err := tx.Query(`SELECT id FROM oauth_clients`)
 	if err != nil {
@@ -331,7 +436,10 @@ func missingClients(tx *sql.Tx, from *keyringSnapshot, leave []string) (map[stri
 		return nil, err
 	}
 	missing := map[string]bool{}
-	for _, r := range from.rings {
+	for p, r := range from.rings {
+		if carryStateOf(from, to, p) != carryLive {
+			continue
+		}
 		for _, k := range r.apps {
 			if !have[k.clientID] {
 				missing[k.clientID] = true
@@ -350,7 +458,7 @@ func missingClients(tx *sql.Tx, from *keyringSnapshot, leave []string) (map[stri
 	}
 	for _, id := range leave {
 		if !missing[id] {
-			return nil, refuseCarry("--without-client %s: no app key needs that. It is only for a client the restored database doesn't have", id)
+			return nil, refuseCarry("--without-client %s: no app key needs that. It is only for a client the restored database doesn't have and somebody who is carried has a key for", id)
 		}
 	}
 	return missing, nil
@@ -361,13 +469,12 @@ func missingClients(tx *sql.Tx, from *keyringSnapshot, leave []string) (map[stri
 func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report KeyringCarryReport, atRisk []KeyringAtRisk, changed []keyringPerson, err error) {
 	report.InOld = len(from.rings)
 	for p, theirs := range from.rings {
-		was := from.accounts[p]
-		here, exists := to.accounts[p]
-		switch {
-		case was.gone, was.orgGone, here.orgGone:
+		state := carryStateOf(from, to, p)
+		switch state {
+		case carryDeleted:
 			report.Deleted++
 			continue
-		case exists && !was.createdAt.Equal(here.createdAt):
+		case carryOtherAccount:
 			report.OtherAccount++
 			continue
 		}
@@ -379,7 +486,7 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report
 		for _, k := range theirs.apps {
 			after := AtRiskCarried
 			switch {
-			case !exists:
+			case state == carryNoAccount:
 				after = AtRiskNoAccount
 			case missing[k.clientID]:
 				after = AtRiskClientLeft
@@ -391,7 +498,7 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report
 				atRisk = append(atRisk, KeyringAtRisk{p.org, p.user, k.clientID, after})
 			}
 		}
-		if !exists {
+		if state == carryNoAccount {
 			report.NoAccount++
 			continue
 		}

@@ -377,7 +377,8 @@ into a new one beside it.
 
 Both must be PostgreSQL. Run it after `fence-restored-database` and before any server starts, with
 the servers' full environment and with the release that last ran on the old database. No server may
-use the old database any more. The command only reads it.
+use the old database any more. The command only reads it, and keeps every server from writing to it
+until it is done.
 
 1. Name the old database. The address holds a password, so a file only you can read is better:
 
@@ -412,13 +413,20 @@ carried; start them again. It is one transaction, all or nothing, and a second r
 - *a server has started since:* somebody may have new keys already, and the command won't choose
   between two keyrings. Don't use `fence-restored-database --again` to get past this. Restore
   once more, fence, and carry before the first start.
-- *no OAuth client:* an app was added after the restore point. If you don't want it back, leave its
+- *still writing to the old database,* or *other sessions:* a server still runs. Stop it.
+- *no OAuth client:* somebody who would be carried has a key for an app that was added after the
+  restore point. If you don't want it back, leave its
   keys out with `--without-client ID`. If you do, restore to a later moment: a client made anew
   gets another ID.
 - *the schema of an older release:* the old database was last used by an older release than this
   one. Restore once more and run both commands with that release; update afterwards.
 - *may not read every row:* the database role is subject to row-level security. Use the role that
   owns the tables.
+
+**When it says that it is not known whether the keyrings were carried,** the connection broke at the
+very end and the restored database couldn't be asked. Start no server. Run the same command again,
+with another `--at-risk` file: if they were carried, it finds them "already the same" and changes
+nothing. The first file stays.
 
 **What still doesn't open afterwards:**
 

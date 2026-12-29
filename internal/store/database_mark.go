@@ -246,14 +246,15 @@ func withApplicationName(databaseURL, app string) (string, error) {
 	return u.String(), nil
 }
 
-// OtherSessions counts the sessions of the same database role on this PostgreSQL database that
+// OtherSessions counts the sessions of the same database login on this PostgreSQL database that
 // don't carry the application name app: servers still running, or the pooler's connections of
-// stopped ones. SQLite can't tell and answers 0.
+// stopped ones. pg_stat_activity names the login, which a role set in the address doesn't change,
+// so it is compared with session_user. SQLite can't tell and answers 0.
 func (s *Store) OtherSessions(app string) (n int, err error) {
 	if !s.postgres {
 		return 0, nil
 	}
-	err = s.atomicDB().QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND application_name<>?`, app).Scan(&n)
+	err = s.atomicDB().QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=session_user AND application_name<>?`, app).Scan(&n)
 	return n, err
 }
 

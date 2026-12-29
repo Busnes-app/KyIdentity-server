@@ -89,17 +89,23 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	if err := carrySourceFits(cfg, old); err != nil {
 		return fmt.Errorf("refusing: the old database: %w", err)
 	}
-	for _, side := range []struct {
-		name string
-		s    *store.Store
-	}{{"restored", s}, {"old", old}} {
-		if n, err := otherSessions(side.s, app); err != nil {
-			return err
-		} else if n > 0 {
-			return fmt.Errorf("refusing: %d other sessions use the %s database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n, side.name)
+	alone := func() error {
+		for _, side := range []struct {
+			name string
+			s    *store.Store
+		}{{"restored", s}, {"old", old}} {
+			if n, err := otherSessions(side.s, app); err != nil {
+				return err
+			} else if n > 0 {
+				return fmt.Errorf("refusing: %d other sessions use the %s database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n, side.name)
+			}
 		}
+		return nil
 	}
-	opt := store.KeyringCarryOptions{DryRun: dryRun, WithoutClients: without}
+	if err := alone(); err != nil {
+		return err
+	}
+	opt := store.KeyringCarryOptions{DryRun: dryRun, WithoutClients: without, Alone: alone}
 	if *atRisk != "" {
 		f, openErr := os.OpenFile(*atRisk, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if openErr != nil {
@@ -107,7 +113,9 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 		}
 		defer func() {
 			_ = f.Close()
-			if err != nil && !errors.Is(err, errCarryTrial) { // the function's own result
+			// The function's own result: the list goes with a refusal, but stays if the keyrings
+			// may have been carried.
+			if err != nil && !errors.Is(err, errCarryTrial) && !errors.Is(err, store.ErrCarryUncertain) {
 				_ = os.Remove(*atRisk)
 			}
 		}()
@@ -120,8 +128,10 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	}
 	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "system.keyrings_carried", TargetID: "keyrings", TargetType: "system",
 		Outcome: "success", CreatedAt: time.Now().UTC(), DetailsJSON: jsonText(map[string]any{"reason": *reason, "via": "cli"})}
-	report, err := s.CarryKeyrings(old, event, opt)
-	if err != nil {
+	report, err := carryKeyrings(s, old, event, opt)
+	if errors.Is(err, store.ErrCarryUncertain) {
+		return fmt.Errorf("%w. Start no server yet and run the same command again, with another --at-risk file: it changes nothing if they were", err)
+	} else if err != nil {
 		return err
 	}
 	verb := "Carried over"
@@ -138,6 +148,9 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	fmt.Fprintln(out, "Done. Start the servers and continue in docs/RESTORE.md.")
 	return nil
 }
+
+// carryKeyrings is a variable for the tests.
+var carryKeyrings = (*store.Store).CarryKeyrings
 
 var errCarryTrial = errors.New("nothing was changed in the database: this was a trial run")
 

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,6 +106,16 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	sessions = 1
 	refused("a server still runs", "1 other sessions use the restored database", confirm...)
 	sessions = 0
+	// One that comes after the first look is seen once nothing can write any more.
+	looks := 0
+	otherSessions = func(*store.Store, string) (int, error) {
+		if looks++; looks > 2 {
+			return 1, nil
+		}
+		return 0, nil
+	}
+	refused("a server starts meanwhile", "1 other sessions use the restored database", confirm...)
+	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
 
 	var recorded string
 	if err := raw[oldURL].QueryRow(`SELECT value FROM system_settings WHERE key=?`, config.ReplicaConfigSetting).Scan(&recorded); err != nil {
@@ -140,6 +151,20 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	if got, err := os.ReadFile(list); err != nil || string(got) != want {
 		t.Fatalf("the first list was touched: %q, %v", got, err)
 	}
+
+	// The list stays when nobody can say whether the commit happened.
+	t.Cleanup(func() { carryKeyrings = (*store.Store).CarryKeyrings })
+	carryKeyrings = func(_, _ *store.Store, _ *store.AuditEvent, opt store.KeyringCarryOptions) (store.KeyringCarryReport, error) {
+		return store.KeyringCarryReport{}, errors.Join(opt.AtRisk(nil), store.ErrCarryUncertain)
+	}
+	kept := filepath.Join(t.TempDir(), "kept.tsv")
+	if out, err := carry(t, append(confirm, "--at-risk", kept)...); !refusedWith(err, "run the same command again") || out != "" {
+		t.Fatalf("an uncertain commit: %q, %v", out, err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatal("the list is gone:", err)
+	}
+	carryKeyrings = (*store.Store).CarryKeyrings
 
 	out, err = carry(t, confirm...)
 	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "Done.") || carried() != 1 {
