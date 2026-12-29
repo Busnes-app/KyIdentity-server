@@ -100,9 +100,10 @@ func (s *Store) BeginVerifyAttempt(id string) (string, error) {
 				return err
 			}
 			attempt = send.ID
-		} else if now.Unix()/86400 > reservedAt/86400 {
+		} else if now.Unix()/86400 != reservedAt/86400 {
 			// Never tried: its own reservation moves to the new day. A second one would count
-			// against the first, and the message could expire unsent.
+			// against the first, and the message could expire unsent. A server whose clock is
+			// ahead may have dated it tomorrow; today's limits hold for it too.
 			if full, err := s.moveReservationTx(tx, now, id, ""); err != nil {
 				return err
 			} else if full {
@@ -119,7 +120,8 @@ func (s *Store) BeginVerifyAttempt(id string) (string, error) {
 }
 
 // moveReservationTx makes a reservation that still has this outcome count for the current UTC day.
-// It changes nothing and reports full when that day has no room. The limits per number, account
+// It changes nothing and reports full when that day has no room. A later date stays, so that a
+// server whose clock is behind takes nothing off the next day's count. The limits per number, account
 // and source look back a full day, so the reservation counts there before and after.
 func (s *Store) moveReservationTx(tx *sql.Tx, now time.Time, id, outcome string) (full bool, err error) {
 	var sent int
@@ -136,7 +138,7 @@ func (s *Store) moveReservationTx(tx *sql.Tx, now time.Time, id, outcome string)
 	if full, err := s.recoveryCountryFullTx(tx, now, country, id); err != nil || full {
 		return full, err
 	}
-	res, err := tx.Exec(`UPDATE recovery_sends SET at=? WHERE id=? AND outcome=?`, now.Unix(), id, outcome)
+	res, err := tx.Exec(`UPDATE recovery_sends SET at=CASE WHEN at>? THEN at ELSE ? END WHERE id=? AND outcome=?`, now.Unix(), now.Unix(), id, outcome)
 	if err != nil {
 		return false, err
 	}

@@ -353,6 +353,39 @@ func TestVerifyQueuedBeforeAFullDayKeepsItsReservation(t *testing.T) {
 	}
 }
 
+// A server whose clock is behind picks up what another one queued after its midnight: the limits
+// of its own day hold, and the reservation keeps counting for the next one.
+func TestVerifyQueuedByAServerWhoseClockIsAhead(t *testing.T) {
+	for _, limit := range []string{"day", "country"} {
+		t.Run(limit, func(t *testing.T) {
+			atMidnight(t, func(t *testing.T, s *Store, midnight time.Time) {
+				sleepUntil(midnight.Add(-5 * time.Minute))
+				queuedVerify(t, s, "today", false)
+				sleepUntil(midnight.Add(-time.Second))
+				m := queuedVerify(t, s, "ahead", false)
+				mustExec(t, s, `UPDATE recovery_sends SET country='GL'`)
+				tomorrow := midnight.Add(time.Second)
+				mustExec(t, s, `UPDATE recovery_sends SET at=? WHERE id=?`, tomorrow.Unix(), m.ID)
+				set := map[string]func(int){"day": s.SetRecoveryTextLimit, "country": s.SetRecoveryCountryLimit}[limit]
+				set(1)
+				if _, err := s.BeginVerifyAttempt(m.ID); !errors.Is(err, ErrRecoveryBudget) {
+					t.Fatalf("a full day: %v", err)
+				}
+				set(2)
+				if attempt, err := s.BeginVerifyAttempt(m.ID); err != nil || attempt != m.ID {
+					t.Fatalf("with room: %q, %v", attempt, err)
+				}
+				if err := s.MoveVerifyAttempt(m.ID, m.ID); err != nil {
+					t.Fatal(err)
+				}
+				if at := reservedAt(t, s, m.ID); at.Unix() != tomorrow.Unix() || count(t, s, `SELECT COUNT(*) FROM recovery_sends`) != 2 {
+					t.Fatalf("the reservation counts for %v", at)
+				}
+			})
+		})
+	}
+}
+
 func TestVerifyMidnightMoveIsOneSendAcrossReplicas(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)

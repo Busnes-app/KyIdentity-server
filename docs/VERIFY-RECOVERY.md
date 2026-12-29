@@ -110,7 +110,8 @@ placed), never after an uncertain outcome.
 
 Reservations happen before queueing and before every additional actual attempt. When a message
 is first picked up after UTC midnight, or midnight passes between that check and the send, its
-reservation moves to the new day, or nothing is sent when that day is full. A message that was
+reservation moves to the new day, or nothing is sent when that day is full. If the clock of
+the server that queued it is ahead, the day's limits of the sending server hold too. A message that was
 tried before keeps the reservation of that attempt where it is. A request already on its way at midnight counts for the day it was reserved. Reservations
 are never refunded.
 
