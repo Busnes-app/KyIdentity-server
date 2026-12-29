@@ -751,25 +751,28 @@ func loadOfficeNetworks(tenancy string) (bool, string, error) {
 
 // LoadDatabaseURL reads KYIDENTITY_DATABASE_URL, or the file KYIDENTITY_DATABASE_URL_FILE
 // names; "" means SQLite. The URL carries a password, so no error here repeats it.
-func LoadDatabaseURL() (string, error) {
-	raw, file := strings.TrimSpace(os.Getenv("KYIDENTITY_DATABASE_URL")), strings.TrimSpace(os.Getenv("KYIDENTITY_DATABASE_URL_FILE"))
+func LoadDatabaseURL() (string, error) { return DatabaseURLFrom("KYIDENTITY_DATABASE_URL") }
+
+// DatabaseURLFrom is LoadDatabaseURL for the variable name and its _FILE form.
+func DatabaseURLFrom(name string) (string, error) {
+	raw, file := strings.TrimSpace(os.Getenv(name)), strings.TrimSpace(os.Getenv(name+"_FILE"))
 	if raw != "" && file != "" {
-		return "", errors.New("KYIDENTITY_DATABASE_URL and KYIDENTITY_DATABASE_URL_FILE are both set; keep one")
+		return "", fmt.Errorf("%s and %s_FILE are both set; keep one", name, name)
 	}
 	if file != "" {
 		data, err := os.ReadFile(file)
 		if err != nil {
-			return "", fmt.Errorf("KYIDENTITY_DATABASE_URL_FILE: %w", err)
+			return "", fmt.Errorf("%s_FILE: %w", name, err)
 		}
 		if raw = strings.TrimSpace(string(data)); raw == "" {
-			return "", errors.New("KYIDENTITY_DATABASE_URL_FILE: the file is empty")
+			return "", fmt.Errorf("%s_FILE: the file is empty", name)
 		}
 	}
 	if raw == "" {
 		return "", nil
 	}
 	if u, err := url.Parse(raw); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
-		return "", errors.New("KYIDENTITY_DATABASE_URL must be a postgres:// URL")
+		return "", fmt.Errorf("%s must be a postgres:// URL", name)
 	}
 	return raw, nil
 }

@@ -677,7 +677,9 @@ A database that holds any row is refused. `-replace-database` empties every tabl
 inside the same transaction: if the load fails, the old rows are still there.
 
 After restoring PostgreSQL with its own tools, run `kyidentity fence-restored-database` before any
-server starts: [RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools).
+server starts: [RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools). Keep the
+database from before the restore until people's keyrings are
+[carried over](RESTORE.md#carry-the-keyrings-over).
 
 ### Keys
 
@@ -908,7 +910,9 @@ KyRecovery's deposit record as `-expect-digest` and k custodian shares typed on 
 is [docs/RESTORE.md](RESTORE.md).
 
 After a database was restored with other tools, `kyidentity fence-restored-database` makes it safe to
-start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)).
+start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)), and
+`kyidentity carry-keyrings` then copies people's keyrings from the database before the restore
+([RESTORE.md](RESTORE.md#carry-the-keyrings-over)).
 
 On PostgreSQL replicas, `kyidentity accept-replica-config` records a deliberate change to a
 shared setting once every replica has it; see

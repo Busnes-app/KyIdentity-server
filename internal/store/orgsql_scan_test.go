@@ -159,6 +159,8 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
+	"lastAudit":                               "platform: the newest audit row of the whole install, any org, dates one database against another",
+	"Store.settleCarry":                       "platform: the operator command asks for the one audit row it wrote itself, by its new ID",
 	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",
 	"Store.slowTurnSQL":                       "platform: how much a busy connector is sent at once, whoever the events are about",
 	"Store.waitForBusyTx":                     "platform: the dispatcher asks about the event it claimed, by its ID",

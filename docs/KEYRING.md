@@ -378,3 +378,6 @@ that subject's encrypted keyring through scoped deletion and foreign keys. The
 restore marker drops transfers and login grants and preserves durable envelopes
 from the snapshot. Restoring a snapshot can bring back earlier recovery and
 revocation state. An Emergency Kit must match the restored recovery wrapper.
+After a restore with PostgreSQL's own tools, `kyidentity carry-keyrings` brings the envelopes
+from the database before the restore into the restored one, per person all or none:
+[RESTORE.md](RESTORE.md#carry-the-keyrings-over). It copies ciphertext and opens nothing.

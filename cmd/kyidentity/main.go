@@ -54,7 +54,7 @@ const attestationSweepInterval = 24 * time.Hour
 // purge-key opens nothing either: it makes or reads one key file.
 // The backup commands are missing: a hosted server is backed up outside this program.
 var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "purge-key", "bootstrap-admin",
-	"accept-replica-config", "fence-restored-database", "healthcheck"}
+	"accept-replica-config", "fence-restored-database", "carry-keyrings", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
 	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {
@@ -139,6 +139,11 @@ func main() {
 			return
 		case "fence-restored-database":
 			if err := runFenceRestoredDatabase(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "carry-keyrings":
+			if err := runCarryKeyrings(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 				log.Fatal(err)
 			}
 			return

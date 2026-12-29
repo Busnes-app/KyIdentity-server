@@ -334,7 +334,12 @@ organisations of a multi-tenant install, and numbers the lists for the apps anew
    kyidentity fence-restored-database --confirm id.example.com --reason "restore, ticket 1234"
    ```
 
-4. Start the servers and go on with the sections below, as after a capsule.
+4. If the database from before the restore still exists, carry people's keyrings over now, before any
+   server starts: [Carry the keyrings over](#carry-the-keyrings-over).
+5. Start the servers with the address still closed to everybody but administrators. Accounts that
+   were deleted or erased after the restore point are here again and can sign in, with the keyring
+   they had. Delete them again, and do the rest of [What you reapply by hand](#what-you-reapply-by-hand),
+   before you let people in. Then go on with the sections below, as after a capsule.
 
 It needs the servers' full environment, and refuses when another session of the same database role
 is open, when the configuration isn't the one recorded in the database, and when a newer release
@@ -364,6 +369,86 @@ the database goes.
   the servers kept running, to a moment after the last note one of them wrote: what the last
   minute changed is then gone, and nothing says so. So run the command after every restore
   that wasn't made with `kyidentity restore`.
+
+### Carry the keyrings over
+
+The apps seal what they keep with keys from people's keyrings. A keyring made or changed after the
+restore point isn't in the restored database. That person would get new keys at the next sign-in,
+and what the apps sealed since would stay closed. `kyidentity carry-keyrings` copies the keyrings
+from the database as it was before the restore. So keep that database until this is done, or restore
+into a new one beside it.
+
+Both must be PostgreSQL. Run it after `fence-restored-database` and before any server starts, with
+the servers' full environment and with the release that last ran on the old database. No server may
+use the old database any more. The command only reads it, and locks its account and keyring tables
+until it is done, so no server can change them. Use the role that owns the tables.
+
+1. Name the old database. The address holds a password, so a file only you can read is better:
+
+   ```bash
+   export KYIDENTITY_CARRY_FROM_DATABASE_URL_FILE=/run/secrets/old-database-url
+   ```
+
+2. Look at what it would do. It prints counts only, changes nothing in the database and ends with an
+   error. `--at-risk` also writes a new file, readable by you alone, with the organisation, user and
+   client ID of every app key the restored database lacks or has another version of, and what becomes
+   of it: `carried`, `client_left_out` or `no_account`. A line with `delete_again` and no client is
+   an account, with or without a keyring, that was deleted since and is here again: delete it again
+   before you let people in. Delete the file when you are done with it:
+
+   ```bash
+   kyidentity carry-keyrings --at-risk at-risk.tsv
+   ```
+
+3. Do it:
+
+   ```bash
+   kyidentity carry-keyrings --confirm id.example.com --reason "restore, ticket 1234"
+   ```
+
+**Who is carried:** everybody with a keyring in the old database who has the same account in both:
+same organisation, same ID, same time of creation. They get the whole keyring as it was last: the
+key versions, the trusted browsers, the passkeys for the keyring and the Emergency Kit. What they
+had revoked stays revoked. Somebody deleted or erased since the restore point is left out, and
+nothing of theirs changes in the restored database: the account and the keyring from the restore
+point stay there until you delete the account again. The command counts such accounts. Transfers to a new browser that were under way are not
+carried; start them again. It is one transaction, all or nothing, and a second run changes nothing.
+
+**When it refuses,** nothing has changed:
+
+- *a server has started since:* somebody may have new keys already, and the command won't choose
+  between two keyrings. Don't use `fence-restored-database --again` to get past this. Restore
+  once more, fence, and carry before the first start.
+- *still writing to the old database,* or *other sessions:* a server still runs. Stop it.
+- *no OAuth client:* somebody who would be carried has a key for an app that was added after the
+  restore point. If you don't want it back, leave its
+  keys out with `--without-client ID`. If you do, restore to a later moment: a client made anew
+  gets another ID.
+- *the schema of an older release:* the old database was last used by an older release than this
+  one. Restore once more and run both commands with that release; update afterwards.
+- *may not lock the tables:* use the role that owns them.
+- *may not read every row:* the database role is subject to row-level security. Use the role that
+  owns the tables.
+
+**When it says that it is not known whether the keyrings were carried,** the connection broke at the
+very end and the restored database couldn't be asked. Start no server. Run the same command again,
+with another `--at-risk` file: if they were carried, it finds them "already the same" and changes
+nothing. The first file stays.
+
+**When it says that the last change may be missing,** the carry is done, but the lock on the
+old database was lost just before the end. Start no server. Make sure that none uses the old
+database, and run the command again: it carries what is still different.
+
+**What still doesn't open afterwards:**
+
+- What people sealed whose account or organisation was created after the restore point. Creating
+  it again gives a new ID, and the keyring belongs to the old one.
+- What an app sealed whose client was left out.
+- Anything, if `KYIDENTITY_ISSUER_URL` changed: keyrings are bound to it, so the command refuses.
+
+Everybody has to sign in again, with the password and second factor they had at the restore point.
+A trusted browser still opens the keyring, and so does the newest Emergency Kit. A kit that was
+replaced doesn't.
 
 ## Multi-tenant restore: reconcile organisations before reopening
 

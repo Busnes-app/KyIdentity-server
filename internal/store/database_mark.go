@@ -228,24 +228,33 @@ func OpenMaintenanceStore(databaseURL, path, app string) (*Store, error) {
 	if databaseURL == "" {
 		return OpenInstallerStore(path, false)
 	}
+	named, err := withApplicationName(databaseURL, app)
+	if err != nil {
+		return nil, err
+	}
+	return openPostgres(named, "", false, false, false, config.PostgresPoolConfig{})
+}
+
+func withApplicationName(databaseURL, app string) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
-		return nil, errors.New("KYIDENTITY_DATABASE_URL is not a URL") // the error would quote it
+		return "", errors.New("the database address is not a URL") // the error would quote it
 	}
 	q := u.Query()
 	q.Set("application_name", app)
 	u.RawQuery = q.Encode()
-	return openPostgres(u.String(), "", false, false, false, config.PostgresPoolConfig{})
+	return u.String(), nil
 }
 
-// OtherSessions counts the sessions of the same database role on this PostgreSQL database that
+// OtherSessions counts the sessions of the same database login on this PostgreSQL database that
 // don't carry the application name app: servers still running, or the pooler's connections of
-// stopped ones. SQLite can't tell and answers 0.
+// stopped ones. pg_stat_activity names the login, which a role set in the address doesn't change,
+// so it is compared with session_user. SQLite can't tell and answers 0.
 func (s *Store) OtherSessions(app string) (n int, err error) {
 	if !s.postgres {
 		return 0, nil
 	}
-	err = s.atomicDB().QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND application_name<>?`, app).Scan(&n)
+	err = s.atomicDB().QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=session_user AND application_name<>?`, app).Scan(&n)
 	return n, err
 }
 
