@@ -225,5 +225,5 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 		}
 	}()
-	return s.httpServer.Serve(ln)
+	return s.httpServer.Serve(s.conns.listener(ln))
 }

@@ -235,11 +235,18 @@ cost, even with the right password; only the audit row says which. A locked acco
 already passed its password learns it is locked at the second factor (`429
 account_locked`). Each password hash takes 64 MiB, so
 hashing runs as many at a time as fit the container's memory limit (cgroup v2
-`memory.max`) after 192 MiB for the rest of the server: five in a 512 MiB container,
-eight (the most) from 704 MiB or with no limit. Past that, requests wait up to three
-seconds, then get `503` with `Retry-After`, which never counts as a failure. Under a
-limit the server also sets Go's soft memory limit to 90% of it, unless `GOMEMLIMIT` is
-set. Give KyIdentity at least 768 MiB in production.
+`memory.max`) next to the rest of the server: one in a 512 MiB container, five at 768 MiB,
+eight (the most) from 1 GiB or with no limit. Past that, requests wait up to three
+seconds, then get `503` with `Retry-After`, which never counts as a failure.
+
+**Memory under load.** Under a memory limit the server also sets Go's soft memory limit,
+unless `GOMEMLIMIT` is set: 90% of the container's limit less 192 MiB for what Go does not
+count, but at least half the limit. And it bounds its open connections: 256 on the public
+listener (more when `KYIDENTITY_MAX_INFLIGHT_REQUESTS` is raised), 32 on the platform
+listener. An idle connection makes way for a new one. When every place has a request, the
+health checks are still answered and other new requests get `503` with `Retry-After`. Without
+a memory limit nothing of this applies. Give KyIdentity 1 GiB in production, and at least
+768 MiB.
 
 **Push sign-in limits.** A user has at most one pending login push; a second sign-in
 while it is live sends none (the browser falls back to the other factors) until it is
