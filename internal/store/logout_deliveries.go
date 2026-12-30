@@ -106,9 +106,10 @@ const LogoutAccessRevoked = "access_revoked"
 // restoredLogoutsVersion keeps those off the database.
 const restoredLogout = "restored"
 
-// restoredLogoutsVersion is the first schema version whose servers all know restoredLogout. The
-// commands that write the mark run with every server stopped and bring the schema to this version
-// first, and an older release refuses to start on it: none ever writes beside a mark.
+// restoredLogoutsVersion is the first schema version whose servers all know restoredLogout. An
+// older release refuses to start on it. One that already runs keeps running, so a mark is written
+// only while no other session uses the database: FenceRestoredDatabase and ImportSQLite leave it out
+// otherwise, and a server's start always does on PostgreSQL.
 const restoredLogoutsVersion = 83
 
 // migrateRestoredLogouts changes nothing in the database; its number is the point.

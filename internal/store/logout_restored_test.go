@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,7 +40,7 @@ func TestARestoreMarksItsLogouts(t *testing.T) {
 			return err
 		},
 		"fence-restored-database": func(f *reasonFixture, again bool) error {
-			_, err := f.s.FenceRestoredDatabase(fenceAudit(), again, false)
+			_, err := f.s.FenceRestoredDatabase(fenceAudit(), again, false, true)
 			return err
 		},
 	} {
@@ -209,5 +210,106 @@ func TestTheRestoredMarkStaysWithItsLogin(t *testing.T) {
 	}
 	if len(rows) != 4 || marked != 2 {
 		t.Fatalf("%d logouts, %d marked: %+v", len(rows), marked, rows)
+	}
+}
+
+// A server that runs beside the restore may be of a release that doesn't know the mark. So there is
+// none, and one that the backup already had goes too.
+func TestNoRestoredMarkBesideOtherServers(t *testing.T) {
+	t.Parallel()
+	for name, restore := range map[string]func(f *reasonFixture) error{
+		"start on PostgreSQL": func(f *reasonFixture) error {
+			_, err := f.s.ApplyRestoredStateUnmarked(time.Now().UTC(), nil)
+			return err
+		},
+		"fence-restored-database": func(f *reasonFixture) error {
+			_, err := f.s.FenceRestoredDatabase(fenceAudit(), true, false, false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRightsFixture(t)
+			f.restore()
+			f.deliver() // with the mark
+			f.signIn(f.member.ID)
+			f.ok(restore(f))
+			f.wantRestored(false)
+			rows, err := f.o.ListLogoutDeliveries(f.member.ID, 0)
+			f.ok(err)
+			for _, d := range rows {
+				if d.Status != "queued" || d.Reason != LogoutSignInAgain {
+					t.Errorf("%s: %s, %s", d.ClientID, d.Status, d.Reason)
+				}
+			}
+			if len(rows) != 4 {
+				t.Errorf("%d logouts, want 4", len(rows))
+			}
+		})
+	}
+}
+
+// kyidentity restore into PostgreSQL marks its logouts only while no other session uses the
+// database.
+func TestPostgresRestoreMarksItsLogoutsOnlyAlone(t *testing.T) {
+	requirePostgres(t)
+	dir := t.TempDir()
+	src := liteFixture(t, filepath.Join(dir, "capsule.db"))
+	rawSQLite(t, src, `UPDATE users SET status='active'`, `UPDATE app_registry SET access_mode='all_active_users', enabled=1`, `UPDATE oauth_clients SET enabled=1`)
+	url := testURL(t, filepath.Join(dir, "pg"))
+	if _, err := ImportSQLite(url, src, ImportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pg := testPostgres(t, filepath.Join(dir, "pg"))
+	if n := countRows(t, pg, `SELECT COUNT(*) FROM oidc_client_sessions`); n == 0 {
+		t.Fatal("the fixture has no sign-in at an app")
+	}
+	count := importSessions
+	t.Cleanup(func() { importSessions = count })
+	real := 0
+	for _, alone := range []bool{true, false} {
+		importSessions = func(tx *sql.Tx, app string) (int, error) {
+			n, err := count(tx, app)
+			if real = n; alone { // tests share one database, so there are always others
+				n = 0
+			}
+			return n, err
+		}
+		event := &AuditEvent{ID: "restored", Action: "system.restored", Outcome: "success", CreatedAt: time.Now().UTC()}
+		res, err := ImportSQLite(url, src, ImportOptions{Replace: true, Restored: event})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if real == 0 || (res.OtherSessions == 0) != alone {
+			t.Fatalf("alone %v: %d sessions counted, %d reported", alone, real, res.OtherSessions)
+		}
+		marked := countRows(t, pg, `SELECT COUNT(*) FROM logout_deliveries WHERE `+restoredLogoutSQL)
+		plain := countRows(t, pg, `SELECT COUNT(*) FROM logout_deliveries WHERE session_id=''`)
+		if alone && marked == 0 || !alone && (marked != 0 || plain == 0) {
+			t.Fatalf("alone %v: %d logouts say restored, %d don't", alone, marked, plain)
+		}
+	}
+}
+
+// The count finds a session of a server and leaves out those that carry the import's own name.
+func TestAnyOtherSessions(t *testing.T) {
+	requirePostgres(t)
+	s, cleanup := setupTestStore(t) // the running server
+	t.Cleanup(cleanup)
+	var all, others int
+	if err := s.inTx(func(tx *sql.Tx) (err error) {
+		if _, err = tx.Exec(`SET LOCAL application_name='kyidentity-import-test'`); err != nil {
+			return err
+		}
+		if others, err = anyOtherSessions(tx, "kyidentity-import-test"); err != nil {
+			return err
+		}
+		all, err = anyOtherSessions(tx, "no session has this name")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if all != others+1 {
+		t.Fatalf("%d sessions, %d without the one that has the name", all, others)
 	}
 }

@@ -228,14 +228,15 @@ func OpenMaintenanceStore(databaseURL, path, app string) (*Store, error) {
 	if databaseURL == "" {
 		return OpenInstallerStore(path, false)
 	}
-	named, err := withApplicationName(databaseURL, app)
+	named, err := WithApplicationName(databaseURL, app)
 	if err != nil {
 		return nil, err
 	}
 	return openPostgres(named, "", false, false, false, config.PostgresPoolConfig{})
 }
 
-func withApplicationName(databaseURL, app string) (string, error) {
+// WithApplicationName is databaseURL with sessions that carry the application name app.
+func WithApplicationName(databaseURL, app string) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
 		return "", errors.New("the database address is not a URL") // the error would quote it
@@ -258,10 +259,18 @@ func (s *Store) OtherSessions(app string) (n int, err error) {
 	return n, err
 }
 
+// anyOtherSessions counts every session on tx's database that doesn't carry the application name
+// app, of whatever login: more than OtherSessions, for a caller that then only does less.
+func anyOtherSessions(tx *sql.Tx, app string) (n int, err error) {
+	err = tx.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND usesysid IS NOT NULL AND application_name<>?`, app).Scan(&n)
+	return n, err
+}
+
 // FenceRestoredDatabase does for a database restored outside this program what a start does
 // after `kyidentity restore`: applyRestoredStateTx, once per restore unless again, with its
-// audit row, in one transaction. A dry run rolls it back and still reports.
-func (s *Store) FenceRestoredDatabase(audit *AuditEvent, again, dryRun bool) (RestoreReport, error) {
+// audit row, in one transaction. A dry run rolls it back and still reports. alone says that no
+// server uses the database (OtherSessions, asked once the schema was up to date).
+func (s *Store) FenceRestoredDatabase(audit *AuditEvent, again, dryRun, alone bool) (RestoreReport, error) {
 	var report RestoreReport
 	return report, s.settleRestoreTx(audit, dryRun, func(tx *sql.Tx, now databaseMark) error {
 		if !again {
@@ -271,7 +280,7 @@ func (s *Store) FenceRestoredDatabase(audit *AuditEvent, again, dryRun bool) (Re
 		}
 		// The restore's clock is the database's: every server that starts afterwards reads it.
 		var err error
-		if report, err = s.applyRestoredStateTx(tx, time.UnixMicro(now.At).UTC(), audit); err != nil {
+		if report, err = s.applyRestoredStateTx(tx, time.UnixMicro(now.At).UTC(), audit, alone); err != nil {
 			return err
 		}
 		return setSetting(tx, RestoreFenceSetting, now.String())

@@ -286,6 +286,8 @@ login. It comes only with `sign_in_again`, and only for sign-ins that the backup
 - Every retry carries it. It is gone once anything else ends that login too: a password change, for
   example, or the end of the person's access. The logout then comes again without it, also when the
   first one was acknowledged. Clear the keys then, so remember the `sid` for which a browser kept them.
+- A restore on PostgreSQL leaves it out while other sessions use the database. That server may be of a
+  release that doesn't know the claim and wouldn't take it back.
 - A logout that was already waiting when the backup was made had another cause and doesn't carry it.
 - **A sign-in made after the backup gets no logout,** since the restored server doesn't know it. The app
   keeps that session until its own limit. Later events at KyIdentity can't name its `sid` either; only an account
