@@ -325,6 +325,16 @@ func (o *OrgStore) AddKeyringWrapper(p KeyringSession, version string, w Keyring
 		if count >= maxKeyringWrappers {
 			return ErrKeyringConflict
 		}
+		// The browser chooses the ID, and the person's mail names only its start. One that starts
+		// like another entry's would have them revoke the wrong one.
+		var alike bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM keyring_wrappers WHERE org_id=? AND user_id=? AND substr(id,1,?)=substr(CAST(? AS TEXT),1,?))`,
+			o.org, p.UserID, KeyringNoticeIDLength, w.ID, KeyringNoticeIDLength).Scan(&alike); err != nil {
+			return err
+		}
+		if alike {
+			return ErrKeyringConflict
+		}
 		return o.insertKeyringWrapper(tx, p.UserID, w) // a trigger owes the person a mail (keyringNoticeSQL)
 	})
 }

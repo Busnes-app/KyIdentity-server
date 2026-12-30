@@ -64,6 +64,18 @@ func TestKeyringNoticesFollowTheWrapper(t *testing.T) {
 		}
 	}
 
+	// An ID that starts like another entry's would make the mail name both.
+	for _, w := range []KeyringWrapper{device, passkey} {
+		for _, kind := range []string{"device", "prf"} {
+			alike := keyringTestWrapper(kind)
+			alike.ID = w.ID[:KeyringNoticeIDLength] + alike.ID[KeyringNoticeIDLength:]
+			if err := o.AddKeyringWrapper(p, version, alike, grant(), nil); !errors.Is(err, ErrKeyringConflict) {
+				t.Fatalf("%s that looks like a %s: %v", kind, w.Kind, err)
+			}
+		}
+	}
+	want("lookalikes", 4)
+
 	// The wrapper can't be there without its notice.
 	mustExec(t, s, `DROP TABLE keyring_notices`)
 	if err := o.AddKeyringWrapper(p, version, keyringTestWrapper("device"), grant(), nil); err == nil {

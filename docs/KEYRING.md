@@ -234,6 +234,9 @@ address, a place or a browser. An account without a password is told to remove
 unknown passkeys and sign out its other sessions instead of changing a password.
 It also says that the data may already have been read, even if the entry is gone, and
 whom to contact.
+The browser chooses the ID, so a wrapper whose ID starts like another one of the same
+person is refused as a conflict: the mail would point at both.
+
 Each address is tried on its own, after 1 minute and then at doubling intervals up
 to a day. An address gets at most one of these mails per pass of the alert worker;
 more of them wait their turn, oldest first, so one account's queue can't hold up the
