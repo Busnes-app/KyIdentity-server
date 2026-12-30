@@ -9,7 +9,6 @@ import (
 	"net/http"
 	netmail "net/mail"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -138,6 +137,7 @@ type EmailOperationStats struct {
 	Delivered   int `json:"delivered"`
 	Undelivered int `json:"undelivered"`
 	Failed      int `json:"failed"`
+	Opened      int `json:"opened"`
 }
 
 // Poll uses a locally retained ID and pinned host. Provider-returned URLs are never followed.
@@ -151,8 +151,7 @@ func (t *TwilioEmail) Poll(ctx context.Context, id string) (EmailOperation, erro
 		return EmailOperation{}, errors.New("email: cannot read operation")
 	}
 	if status != http.StatusOK {
-		wait, _ := strconv.Atoi(header.Get("Retry-After"))
-		return EmailOperation{}, &ReadError{Status: status, RetryAfter: time.Duration(min(max(wait, 0), 3600)) * time.Second}
+		return EmailOperation{}, &ReadError{Status: status, RetryAfter: retryAfter(header.Get("Retry-After"))}
 	}
 	var out EmailOperation
 	if json.Unmarshal(raw, &out) != nil || out.ID != id || out.Stats == nil {
@@ -163,7 +162,7 @@ func (t *TwilioEmail) Poll(ctx context.Context, id string) (EmailOperation, erro
 	default:
 		return EmailOperation{}, errors.New("email: unknown operation state")
 	}
-	if out.Stats.Total < 0 || out.Stats.Recipients < 0 || out.Stats.Delivered < 0 || out.Stats.Undelivered < 0 || out.Stats.Failed < 0 {
+	if out.Stats.Total < 0 || out.Stats.Recipients < 0 || out.Stats.Delivered < 0 || out.Stats.Undelivered < 0 || out.Stats.Failed < 0 || out.Stats.Opened < 0 {
 		return EmailOperation{}, errors.New("email: invalid operation counters")
 	}
 	return out, nil

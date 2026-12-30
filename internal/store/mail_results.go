@@ -49,13 +49,15 @@ func (s *Store) RecordMailResult(kind, operation string, second *SecondMail) err
 
 // ClaimMailResult is the next message to ask about and how long ago it was sent; "" when none is
 // due. Claiming sets the next time first, so no other server asks for the same one, and one whose
-// server stops comes up again: 20 and 40 seconds after sending, 1, 2, 5 and 15 minutes, then hourly.
+// server stops comes up again: 20 and 40 seconds after sending, 1, 2, 5 and 15 minutes, then
+// hourly, and last after 24 hours.
 func (s *Store) ClaimMailResult() (operation string, age time.Duration, err error) {
 	var seconds int64
 	err = s.atomicDB().QueryRow(`UPDATE mail_results SET next_check=CASE
  WHEN unixepoch()-sent_at<25 THEN sent_at+40 WHEN unixepoch()-sent_at<45 THEN sent_at+60
  WHEN unixepoch()-sent_at<105 THEN sent_at+120 WHEN unixepoch()-sent_at<285 THEN sent_at+300
- WHEN unixepoch()-sent_at<885 THEN sent_at+900 ELSE unixepoch()+3600 END
+ WHEN unixepoch()-sent_at<885 THEN sent_at+900
+ WHEN unixepoch()-sent_at BETWEEN 82800 AND 86399 THEN sent_at+86400 ELSE unixepoch()+3600 END
  WHERE operation_id=(SELECT operation_id FROM mail_results WHERE result='' AND next_check<=unixepoch() ORDER BY next_check LIMIT 1`+s.skipLockedSQL()+`)
  RETURNING operation_id, unixepoch()-sent_at`).Scan(&operation, &seconds)
 	if errors.Is(err, sql.ErrNoRows) {
