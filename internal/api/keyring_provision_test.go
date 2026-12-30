@@ -35,9 +35,9 @@ func kb64(v byte, n int) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat(string(v), n)))
 }
 
-func newProvisionFixture(t *testing.T, tenancy string) (*provisionFixture, func()) {
+func newProvisionFixture(t *testing.T, tenancy string, opts ...func(*config.Config)) (*provisionFixture, func()) {
 	t.Helper()
-	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = tenancy })
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, append(opts, func(c *config.Config) { c.Tenancy = tenancy })...)
 	f := &stepUpFixture{srv: srv, store: db}
 	user := newUser(t, db, "user")
 	f.user = user

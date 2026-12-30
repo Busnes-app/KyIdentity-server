@@ -36,6 +36,9 @@ type KeyringClaim struct {
 	Version    string
 	KeyVersion int
 	Delivered  bool
+	// Evidence and Proof are checked again where the code is written, and not stored.
+	Evidence KeyringEvidence
+	Proof    KeyringProof
 }
 
 var keyringDeliveryColumns = [][3]string{
@@ -76,21 +79,23 @@ func migrateKeyringDeliveryPostgres(tx *sql.Tx) error {
 	return nil
 }
 
-// KeyringDeliveryEvidence reports whether this session has shown the user holds the
-// keyring: an active device wrapper whose capability hash matches, or a single-use
-// step-up grant for this operation (spent only when the capability fails). A transfer
-// claim is not evidence: it is not bound to the handoff.
-func (o *OrgStore) KeyringDeliveryEvidence(p KeyringSession, deviceHash string, grant *KeyringGrant) (bool, error) {
-	ok := false
-	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
-		return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM keyring_wrappers WHERE org_id=? AND user_id=? AND kind='device' AND ?<>'' AND device_hash=?)`,
-			o.org, p.UserID, deviceHash, deviceHash).Scan(&ok)
+// KeyringDeliveryEvidence reports how this session has shown the user holds the keyring:
+// by a wrapper's capability, or a single-use step-up grant for this operation (spent only
+// when the capability fails). A transfer claim is not evidence: it is not bound to the
+// handoff. CreateAuthorizationCode checks a capability again in its own transaction.
+func (o *OrgStore) KeyringDeliveryEvidence(p KeyringSession, ev KeyringEvidence, grant *KeyringGrant) (KeyringProof, error) {
+	proof := KeyringNoProof
+	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) (err error) {
+		proof, err = keyringProof(tx, o.org, p.UserID, p.SessionID, ev)
+		return err
 	})
-	if err != nil || ok || grant == nil {
-		return ok, err
+	if err != nil || proof != KeyringNoProof || grant == nil {
+		return proof, err
 	}
-	err = o.keyringTx(p, grant, nil, func(*sql.Tx, time.Time) error { return nil })
-	return err == nil, ignoreStepUp(err)
+	if err := o.keyringTx(p, grant, nil, func(*sql.Tx, time.Time) error { return nil }); err != nil {
+		return KeyringNoProof, ignoreStepUp(err)
+	}
+	return KeyringStepUpProof, nil
 }
 
 func ignoreStepUp(err error) error {
@@ -122,10 +127,21 @@ func (o *OrgStore) KeyringHandoffClaim(p KeyringSession, client string, delivere
 }
 
 // ProvisionKeyringAppKey inserts an app's first key. It never overwrites, rotates or
-// un-revokes: an existing row, even a revoked one, is ErrKeyringConflict. A step-up
-// grant is spent in the same transaction, so a conflict leaves it unspent.
-func (o *OrgStore) ProvisionKeyringAppKey(p KeyringSession, ring, client, sealed string, grant *KeyringGrant, audit *AuditEvent) error {
+// un-revokes: an existing row, even a revoked one, is ErrKeyringConflict. Without a grant
+// ev must hold in the insert's own transaction. A step-up grant is spent in it, so a
+// conflict leaves it unspent.
+func (o *OrgStore) ProvisionKeyringAppKey(p KeyringSession, ring, client, sealed string, ev KeyringEvidence, grant *KeyringGrant, audit *AuditEvent) error {
 	return o.keyringTxAs(browserKeyringWriter+keyringAppScope(client), p, grant, audit, func(tx *sql.Tx, _ time.Time) error {
+		if grant == nil {
+			if err := o.s.lockSessionTx(tx, p.SessionID); err != nil {
+				return err
+			}
+			if proof, err := keyringProof(tx, o.org, p.UserID, p.SessionID, ev); err != nil {
+				return err
+			} else if proof == KeyringNoProof {
+				return ErrKeyringStepUp
+			}
+		}
 		if err := o.keyringVersionTx(tx, p.UserID, ring); err != nil {
 			return err
 		}

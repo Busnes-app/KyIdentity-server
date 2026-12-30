@@ -309,9 +309,7 @@ func TestRecoveryReadinessUpgrade(t *testing.T) {
 	u := customerUser(t, s, false)
 	now := time.Now().UTC()
 	mustExec(t, s, `INSERT INTO recovery_codes(id,user_id,code_hash,created_at) VALUES('a',?,'hmac:a',?),('b',?,'hmac:b',?)`, u.ID, now, u.ID, now)
-	if err := s.CreateSession(&Session{ID: "se", UserID: u.ID, SessionTokenHash: "se", ExpiresAt: now.Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
+	mustExec(t, s, `INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES('se',?,'se','','',?,?,?)`, u.ID, now.Add(time.Hour), now, now)
 	mustExec(t, s, `INSERT INTO step_up_tokens(id,user_id,session_id,token_hash,expires_at,created_at,operation,factor_method) VALUES('g',?,'se','g',?,?,'op','webauthn')`, u.ID, now.Add(time.Minute), now)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)

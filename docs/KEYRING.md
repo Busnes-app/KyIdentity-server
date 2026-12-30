@@ -59,9 +59,57 @@ data is the UTF-8 encoding of the compact JSON array below (ECMAScript
 - PRF is optional. The browser creates a separate keyring passkey at the
   KyIdentity origin with user verification and requests the `prf` extension.
   Evaluate it at `SHA-256(UTF-8("ky-keyring/1:webauthn-prf"))`. Register a
-  wrapper only when a 32-byte result is returned. KyIdentity login factors are
-  managed separately. The stored credential ID is public and selects the
-  credential for unlock.
+  wrapper only when a 32-byte result is returned. The stored credential ID is
+  public and selects the credential for unlock. Such a passkey is no login factor;
+  one that is both is a [data passkey](#data-passkeys).
+
+## Data passkeys
+
+`KYIDENTITY_DATA_PASSKEYS_ENABLED` (default `false`) lets one passkey sign its holder in
+and open their keyring. The server part is here; the pages do not use it yet. While it is
+off, the routes and fields below are refused and `X-Ky-Keyring-Passkey` is ignored.
+
+**The wrapper.** A PRF wrapper is *linked* to a sign-in passkey of the account
+(`keyring_wrappers.sign_in_credential`), at most one for each. Whatever deletes the passkey
+deletes its wrapper with it, in the database itself. Revoking only the wrapper leaves the
+passkey, which then only signs in. A linked wrapper is made in one of three ways, always
+with a `capability_hash` and with user verification of the passkey:
+
+- `POST /api/user/passkeys/register/finish` with `keyring`: `{keyring_version, wrapper}`.
+  Passkey, wrapper and the step-up are stored and spent together, or not at all.
+- `POST /api/user/keyring/passkeys/{id}` for a passkey the account has already. It takes a
+  step-up for this path, and an `assertion` of this passkey against a challenge from
+  `.../challenge`. A step-up made with this very passkey needs no second assertion. Anything
+  else is `403 passkey_not_verified`.
+- `passkey` in the keyring step of the guided setup, for the passkey that setup proved.
+
+**The capability.** The browser derives it from the PRF result and sends it in
+`X-Ky-Keyring-Passkey` on `POST /api/user/keyring/handoff/{id}/complete` and
+`.../provision-app`; the server stores its SHA-256. It shows that the page holds what was
+registered with the wrapper: the server cannot check a PRF result. There it does what
+`X-Ky-Keyring-Device` does, and nothing else: no transfer, no replaced app key, no wrapper
+added or removed, no other step-up.
+
+It counts only in a session signed in with the linked passkey and with user verification.
+`sessions.passkey_credential` names that passkey, and holds only while
+`sessions.passkey_token_hash` equals the session's present token hash. Every sign-in sets a
+new token hash, also on a server that does not know these columns, so a later sign-in in
+another way ends the record. A step-up never writes it.
+
+Either capability is checked again in the transaction that writes the app key or the code,
+with the session's row locked. If it no longer holds, no key is written, and the code says
+`delivered: false`.
+
+**Browsers.** `passkey_browsers` remembers, for 400 days after the last use, in which browsers
+an account used a data passkey: a hash over the account and a random cookie
+(`__Host-kyidentity_passkey_browser`), with the first and last time. It holds no address,
+place or browser name, and the hashes of two accounts in one browser cannot be matched.
+
+**Switching.** It is a shared setting ([RUNNING.md](RUNNING.md)): stop every server, change
+it everywhere, run `accept-replica-config`, start. Switch it on only once every server has
+the schema version of this feature, and off before going back to an older one, which records no
+browser. Off keeps what is stored, and a linked wrapper still opens the keyring in a page
+that asks for it, as any PRF wrapper does; the capability then proves nothing.
 
 ## Approve a new device
 
@@ -180,7 +228,7 @@ cookie and KyIdentity CSRF protection. Sensitive mutations (marked *) require a
 fresh grant for the exact method and path in `X-KyIdentity-StepUp`. Successful
 writes and their audit, including grant consumption where applicable, commit
 together. API responses have `Cache-Control: no-store`. JSON mutations reject
-unknown fields, trailing documents and bodies over 4 KiB. Transfer claim and
+unknown fields, trailing documents and bodies over 4 KiB unless stated. Transfer claim and
 `DELETE` take no body; any body is 400.
 
 | Method and path below the prefix | Request and success |
@@ -190,6 +238,8 @@ unknown fields, trailing documents and bodies over 4 KiB. Transfer claim and
 | POST /wrappers | * `keyring_version`, `wrapper` of kind device or prf. Returns 204. |
 | GET /wrappers/{id} | `id`, `kind`, optional `credential_id`, `sealed`. Device fetch requires its capability |
 | DELETE /wrappers/{id} | * Revoke a device or PRF wrapper. Returns 204. |
+| POST /passkeys/{id}/challenge | A challenge for the passkey with this record ID ([Data passkeys](#data-passkeys)) |
+| POST /passkeys/{id} | * `keyring_version`, prf `wrapper` with `capability_hash`, `assertion` unless the step-up was made with this passkey. Body up to 16 KiB. Returns 204. |
 | PUT /recovery | * `keyring_version`, `previous_id`, replacement recovery `wrapper` with a fresh ID. Returns 204. |
 | GET /apps/{client} | Current `key_version` and `sealed` for an app the account can access |
 | PUT /apps/{client} | * `keyring_version`, next `key_version`, `sealed`. Creation starts at 1. An empty string revokes an existing key. Returns 204. |

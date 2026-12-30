@@ -16,13 +16,14 @@ import (
 )
 
 type OAuthHandler struct {
-	store       *store.Store
-	oauthEngine *oauth.Engine
-	audit       *audit.Logger
-	middleware  *MiddlewareManager
-	discovery   oauth.OIDCConfiguration
-	multiTenant bool // hosted: provision-app exists
-	hosted      bool
+	store        *store.Store
+	oauthEngine  *oauth.Engine
+	audit        *audit.Logger
+	middleware   *MiddlewareManager
+	discovery    oauth.OIDCConfiguration
+	multiTenant  bool // hosted: provision-app exists
+	hosted       bool
+	dataPasskeys bool // KYIDENTITY_DATA_PASSKEYS_ENABLED
 }
 
 func NewOAuthHandler(s *store.Store, oauthEngine *oauth.Engine, audit *audit.Logger, mm *MiddlewareManager) *OAuthHandler {
@@ -274,7 +275,7 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	// A keyring_pk flow that skips the handoff page (no keyring for this account) still
 	// gets the claim, never delivered.
 	exportOnly := enrollment.ExportOnly
-	code, err := h.oauthEngine.CreateKeyringAuthorizationCodeFor(
+	code, _, err := h.oauthEngine.CreateKeyringAuthorizationCodeFor(
 		oauth.CodePreload{Client: client, Session: session, Policy: &policy, ExportOnly: &exportOnly},
 		clientID, session.ID, redirectURI, grantedScope, codeChallenge, codeChallengeMethod, nonce, requirements, interactionHash, store.KeyringClaim{Handoff: keyringPK != ""})
 	if err != nil {

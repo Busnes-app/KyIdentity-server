@@ -513,7 +513,7 @@ func (s *Store) tombstoneTx(tx *sql.Tx, org string, subjects []string, now time.
 // the classification.
 var (
 	orgRowTables = []string{"erase_notices", "earlier_deletions", "logouts_given_up", "termination_grants", "group_memberships", "suite_groups", "directory_groups", "scim_connectors",
-		"alerts", "audit_events", "org_apps", "org_storage", "keyring_transfers", "keyring_transfer_ledger", "keyring_app_keys", "keyring_wrappers", "keyrings", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domain_overrides", "org_domains", "org_office_networks", "users"}
+		"alerts", "audit_events", "org_apps", "org_storage", "keyring_transfers", "keyring_transfer_ledger", "keyring_app_keys", "keyring_wrappers", "keyrings", "passkey_browsers", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domain_overrides", "org_domains", "org_office_networks", "users"}
 	orgKeptTables = []string{"sync_delivery_attempts", "account_sync_events", "sync_resource_state", "scim_user_links", "logout_deliveries"}
 )
 

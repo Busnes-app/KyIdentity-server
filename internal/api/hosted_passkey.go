@@ -218,9 +218,11 @@ func (h *WebAuthnHandler) finishHostedPasskeyLogin(w http.ResponseWriter, r *htt
 	if req.Interaction != "" {
 		interactionHash = crypto.HashSHA256(req.Interaction)
 	}
-	auth.respondWithSession(w, r, u, store.AuthenticationEvidence{
-		PrimaryAuthenticatedAt: &now, FactorAuthenticatedAt: &now, FactorMethod: "webauthn",
-	}, interactionHash, cred.ID)
+	evidence := store.AuthenticationEvidence{PrimaryAuthenticatedAt: &now, FactorAuthenticatedAt: &now, FactorMethod: "webauthn"}
+	if h.dataPasskeys {
+		evidence.PasskeyID, evidence.PasskeyUserVerified = cred.ID, true // demanded above
+	}
+	auth.respondWithSession(w, r, u, evidence, interactionHash, cred.ID)
 }
 
 func readHostedCeremony(w http.ResponseWriter, r *http.Request, req any) bool {

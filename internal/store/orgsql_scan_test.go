@@ -219,7 +219,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.HostedPasskeyInUse":  "pre-org sign-in page: whether any account on the server signs in with a passkey alone, names none",
 
 	"pairedAgainSQL":                                "pre-org registration: the spent code names its own user; the text also requires that user's organisation to be active",
-	"Store.CreateWebAuthnCredential":                "pre-org: the caller's own passkey, flagged from the caller's own users row by id",
+	"insertWebAuthnCredentialTx":                    "pre-org: the caller's own passkey, flagged from the caller's own users row by id",
 	"migrateMFAResetRequests":                       "migration: adds the table and columns, admin_since for every org's administrators",
 	"migrateMFAResetRequestsPostgres":               "migration: adds the table and columns, admin_since for every org's administrators",
 	"Store.copyAuditFacts":                          "platform: every start and housekeeping take erased people out of the audit rows of every live org, by the rows' unique ids",
@@ -294,6 +294,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.DeleteAlertsOlderThan":                   "platform: the alert worker over every org; each alert carries its org_id",
 	"Store.DeleteAuditEventsOlderThan":              "platform: audit retention over every org",
 	"Store.DeleteOldAuditFacts":                     "platform: housekeeping over every org",
+	"Store.DeleteOldPasskeyBrowsers":                "platform: housekeeping over every org",
 	"Store.DeleteDeliveredSyncEvents":               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.DeletePairedSystem":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.DeleteSCIMLink":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

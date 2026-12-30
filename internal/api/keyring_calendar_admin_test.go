@@ -219,7 +219,7 @@ func TestHostedCalendarAdminKeyring(t *testing.T) {
 		if _, err := db.Org(org).KeyringHandoffClaim(login, client, true); !errors.Is(err, store.ErrKeyringDenied) {
 			t.Fatalf("store claim %s: %v", client, err)
 		}
-		if err := db.Org(org).ProvisionKeyringAppKey(login, p.ring, client, p.sealed, nil, nil); !errors.Is(err, store.ErrKeyringDenied) {
+		if err := db.Org(org).ProvisionKeyringAppKey(login, p.ring, client, p.sealed, store.KeyringEvidence{}, nil, nil); !errors.Is(err, store.ErrKeyringDenied) {
 			t.Fatalf("store provision %s: %v", client, err)
 		}
 	}

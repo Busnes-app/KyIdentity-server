@@ -165,13 +165,13 @@ func TestHostedKeyringWritesNeedARealFactor(t *testing.T) {
 			return o.PutKeyringAppKey(p, version, "notes", KeyringAppKey{Version: 1}, g, nil)
 		}},
 		{"POST /api/user/keyring/handoff/h/provision-app", func(g KeyringGrant) error {
-			return o.ProvisionKeyringAppKey(p, version, "notes", "sealed", &g, nil)
+			return o.ProvisionKeyringAppKey(p, version, "notes", "sealed", KeyringEvidence{}, &g, nil)
 		}},
 		{"PUT /api/user/keyring/transfers/t/approve", func(g KeyringGrant) error {
 			return o.ApproveKeyringTransfer(p, "t", device.DeviceHash, testTransferPacket, g, nil)
 		}},
 		{"POST /api/user/keyring/handoff/h/complete", func(g KeyringGrant) error {
-			if ok, err := o.KeyringDeliveryEvidence(p, "", &g); err != nil || !ok {
+			if proof, err := o.KeyringDeliveryEvidence(p, KeyringEvidence{}, &g); err != nil || proof != KeyringStepUpProof {
 				return ErrKeyringStepUp
 			}
 			return nil

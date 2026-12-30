@@ -540,7 +540,8 @@ var ErrGuidedFactor = errors.New("not the guided factor")
 
 // GuidedKeyringTx is the one keyring initialization the setup credential may make, after
 // the contact and factor are proved. A retry finds the keyring and fails: no regeneration.
-func GuidedKeyringTx(tx *sql.Tx, now time.Time, org OrgID, user, version string, device, recovery KeyringWrapper) error {
+// passkey, when not nil, is the wrapper that the passkey just proved opens: all or none.
+func GuidedKeyringTx(tx *sql.Tx, now time.Time, org OrgID, user, version string, device, recovery KeyringWrapper, passkey *KeyringWrapper, browserHash string) error {
 	var ready bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE org_id=? AND id=? AND guided_recovery_verified_at>0 AND guided_factor_id IS NOT NULL)`, org.id, user).Scan(&ready); err != nil {
 		return err
@@ -558,6 +559,22 @@ func GuidedKeyringTx(tx *sql.Tx, now time.Time, org OrgID, user, version string,
 	}
 	if err := o.insertKeyringWrapper(tx, user, recovery); err != nil {
 		return err
+	}
+	if passkey != nil {
+		// Only the passkey this setup proved, which GuidedPasskeyProvedTx took with user
+		// verification; the page never says which one.
+		w := *passkey
+		if err := tx.QueryRow(`SELECT guided_factor_id FROM users WHERE org_id=? AND id=? AND guided_factor_bit=4`, org.id, user).Scan(&w.SignInCredential); errors.Is(err, sql.ErrNoRows) {
+			return ErrGuidedFactor
+		} else if err != nil {
+			return err
+		}
+		if err := linkKeyringWrapperTx(tx, org.id, user, w); err != nil {
+			return err
+		}
+		if _, err := recordPasskeyBrowserTx(tx, org.id, user, browserHash, now); err != nil {
+			return err
+		}
 	}
 	return guidedStepAudit(tx, now, org, user, "keyring.initialized", map[string]any{"source": "guided_onboarding"})
 }

@@ -302,8 +302,10 @@ func (s *Server) routes() *http.ServeMux {
 	oauthH := NewOAuthHandler(s.store, s.oauthEngine, s.audit, s.middleware)
 	oauthH.multiTenant = s.cfg.Tenancy == "multi"
 	oauthH.hosted = s.hosted
+	oauthH.dataPasskeys = s.cfg.DataPasskeysEnabled
 	backupH := newBackupHandler(s.cfg, s.store, s.audit, s.middleware, s.work)
 	webauthnH := NewWebAuthnHandler(s.store, s.audit, s.mfaEngine, s.middleware, s.cfg.RPID, s.cfg.Origin)
+	webauthnH.dataPasskeys, webauthnH.multiTenant = s.cfg.DataPasskeysEnabled, s.cfg.Tenancy == "multi"
 
 	// The public suite health check is cached by its handler for five seconds.
 	mux.Handle("GET /healthz", s.healthHandler())
@@ -389,7 +391,7 @@ func (s *Server) routes() *http.ServeMux {
 
 	// Authenticated User Routes
 	authM := s.middleware.RequireAuth
-	s.registerKeyring(mux)
+	s.registerKeyring(mux, webauthnH)
 	s.registerSeenHeads(mux)
 	mux.Handle("POST /api/auth/logout", authM(http.HandlerFunc(authH.Logout)))
 	mux.Handle("GET /api/auth/me", authM(http.HandlerFunc(authH.Me)))

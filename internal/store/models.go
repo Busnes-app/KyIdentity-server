@@ -85,6 +85,11 @@ type AuthenticationEvidence struct {
 	// LegacyUpgrade, when set, is a legacy account's new record; creating the session
 	// stores it in the same transaction (legacy upgrade, second proof passed). Not persisted.
 	LegacyUpgrade *LegacyUpgrade `json:"-"`
+	// PasskeyID is the webauthn_credentials.id this sign-in verified, alone or as second
+	// factor, and PasskeyUserVerified whether the authenticator verified its holder. Set
+	// only with KYIDENTITY_DATA_PASSKEYS_ENABLED; a step-up never sets it.
+	PasskeyID           string `json:"-"`
+	PasskeyUserVerified bool   `json:"-"`
 }
 
 type Session struct {
@@ -121,6 +126,11 @@ type Session struct {
 	// session (office networks spec §2.2, §2.4). Skipped for a restricted or export-only
 	// session. Not persisted.
 	Office *OfficeSignIn `json:"-"`
+	// PasskeyBrowser is the hash of this browser's passkey cookie (passkey_browsers), and
+	// PasskeyBrowserRecorded whether the sign-in recorded it, so that the cookie goes out.
+	// Not persisted with the session.
+	PasskeyBrowser         string `json:"-"`
+	PasskeyBrowserRecorded bool   `json:"-"`
 }
 
 // SessionSignIn clears the account's failed sign-ins from Source, as ClearFailedLogins,

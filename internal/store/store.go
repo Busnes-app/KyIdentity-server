@@ -1329,13 +1329,18 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
  WHERE ` + hostedPasskeyLoginUser + ` AND users.id=? AND c.id=?)`
 		args = append(args, sess.UserID, sess.ProvenHostedPasskey)
 	}
-	query := `INSERT INTO sessions (session_token_hash, ip_address, user_agent, expires_at, created_at, last_active_at, primary_authenticated_at, factor_authenticated_at, factor_method, id, user_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ` + eligible
+	query := `INSERT INTO sessions (session_token_hash, ip_address, user_agent, expires_at, created_at, last_active_at, primary_authenticated_at, factor_authenticated_at, factor_method, passkey_credential, passkey_token_hash, id, user_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS TEXT), CAST(? AS TEXT), ?, ? WHERE ` + eligible
 	if renew {
 		// enrollment_only starts clear, as on a new session: the fresh login decides it below.
-		query = `UPDATE sessions SET session_token_hash=?, ip_address=?, user_agent=?, expires_at=?, created_at=?, last_active_at=?, primary_authenticated_at=?, factor_authenticated_at=?, factor_method=?, enrollment_only=FALSE WHERE id=? AND user_id=? AND ` + eligible
+		query = `UPDATE sessions SET session_token_hash=?, ip_address=?, user_agent=?, expires_at=?, created_at=?, last_active_at=?, primary_authenticated_at=?, factor_authenticated_at=?, factor_method=?, passkey_credential=?, passkey_token_hash=?, enrollment_only=FALSE WHERE id=? AND user_id=? AND ` + eligible
+	}
+	// The passkey of this sign-in, or none: a renewal clears what an earlier one left.
+	var passkey, passkeyToken any
+	if sess.PasskeyID != "" && sess.PasskeyUserVerified {
+		passkey, passkeyToken = sess.PasskeyID, sess.SessionTokenHash
 	}
 	sess.IPAddress, sess.UserAgent = "", ""
-	result, err := tx.Exec(query, append([]any{sess.SessionTokenHash, "", "", sess.ExpiresAt, now, now, sess.PrimaryAuthenticatedAt, sess.FactorAuthenticatedAt, sess.FactorMethod, id, sess.UserID}, args...)...)
+	result, err := tx.Exec(query, append([]any{sess.SessionTokenHash, "", "", sess.ExpiresAt, now, now, sess.PrimaryAuthenticatedAt, sess.FactorAuthenticatedAt, sess.FactorMethod, passkey, passkeyToken, id, sess.UserID}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -1401,6 +1406,9 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 			}
 			sess.ExpiresAt = capAt
 		}
+	}
+	if err := recordPasskeySignInTx(tx, sess, now); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -2907,6 +2915,16 @@ func (s *Store) CreateWebAuthnCredential(c *WebAuthnCredential, audit *AuditEven
 		return err
 	}
 	defer tx.Rollback()
+	if err := insertWebAuthnCredentialTx(tx, c); err != nil {
+		return err
+	}
+	if err := recordAuditTx(tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertWebAuthnCredentialTx(tx *sql.Tx, c *WebAuthnCredential) error {
 	// self_enrolled: not enrolled while the password an administrator set is the one in use.
 	res, err := tx.Exec(
 		`INSERT INTO webauthn_credentials
@@ -2920,10 +2938,7 @@ func (s *Store) CreateWebAuthnCredential(c *WebAuthnCredential, audit *AuditEven
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrNotFound
 	}
-	if err := recordAuditTx(tx, audit); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 func scanWebAuthnCredential(scan func(dest ...any) error) (*WebAuthnCredential, error) {
@@ -3014,6 +3029,13 @@ func (s *Store) DeleteWebAuthnCredential(id, userID string, grant StepUpUse, aud
 		return false, err
 	}
 
+	var openedData bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM keyring_wrappers WHERE user_id=? AND sign_in_credential=?)`, userID, id).Scan(&openedData); err != nil {
+		return false, err
+	}
+	if openedData { // its wrapper goes with it
+		setAuditDetails(audit, map[string]any{"credentialRecordId": id, "openedData": true})
+	}
 	res, err := tx.Exec(`DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?`, id, userID)
 	if err != nil {
 		return false, err
@@ -3499,6 +3521,9 @@ func (s *Store) CreateAuthorizationCode(code *AuthorizationCode) error {
 		if n != 1 {
 			return ErrAuthorizationInteraction
 		}
+	}
+	if err := s.settleKeyringClaimTx(tx, code); err != nil {
+		return err
 	}
 	var handoffGate string
 	if code.ClientID == "kycalendar" && code.Keyring.Handoff {
