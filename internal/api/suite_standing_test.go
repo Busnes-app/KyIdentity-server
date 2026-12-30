@@ -154,22 +154,24 @@ func TestSuiteStanding(t *testing.T) {
 	}
 	is("an erased person", a, "a-gone", nobody)
 
-	exec(`UPDATE orgs SET status='suspended',status_reason='payment' WHERE id='` + a + `'`)
-	closed, _ := suiteBody(t, srv, standingPath(a, me.ID), "")
-	var got store.SuiteStanding
-	if _, body := suiteBody(t, srv, standingPath(a, me.ID), ""); closed != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || got.OrgActive || got.OrgHeld || !got.PersonActive {
-		t.Errorf("a suspended organisation: %d %+v", closed, got)
+	// Nobody opens the app in an organisation that isn't open, whatever the app's switches say.
+	for _, set := range []string{
+		`status='suspended',status_reason='payment'`,
+		`status='suspended',status_reason='abuse'`,
+		`status='deletion_scheduled',status_reason='',delete_after=4000000000`,
+	} {
+		exec(`UPDATE orgs SET ` + set + ` WHERE id='` + a + `'`)
+		is("a closed organisation, "+set, a, me.ID, standingJSON(false, false, true, false, true))
 	}
-	exec(`UPDATE orgs SET status='active',status_reason='' WHERE id='` + a + `'`)
+	exec(`UPDATE orgs SET status='active',status_reason='',delete_after=NULL WHERE id='` + a + `'`)
+	is("open again", a, me.ID, admin)
 	if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, body := suiteBody(t, srv, standingPath(a, me.ID), ""); json.Unmarshal([]byte(body), &got) != nil || got.OrgActive || !got.OrgHeld || !got.PersonActive {
-		t.Errorf("an organisation a restore holds: %s", body)
-	}
+	is("an organisation a restore holds", a, me.ID, standingJSON(false, true, true, false, true))
 }
 
 // An organisation the app isn't told about answers as one that doesn't exist, without a word
