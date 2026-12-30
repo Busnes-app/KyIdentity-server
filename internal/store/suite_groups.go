@@ -270,7 +270,8 @@ func tombstoneSuiteGroupTx(tx *sql.Tx, org, groupID, name string) error {
 
 // SuiteGroupsFor lists every suite group of the org for the calling client: active with its
 // members when on for that client, else archived. Clients outside SuiteGroupApps get none.
-// Members are active everyday accounts with live membership and access to the client.
+// Members are active everyday accounts with live membership and access to the client
+// (suiteGroupMembersTx).
 func (o *OrgStore) SuiteGroupsFor(clientID string) ([]SuiteGroup, error) {
 	def, ok := suiteGroupDefault(clientID)
 	if !ok {
@@ -323,11 +324,16 @@ func (o *OrgStore) SuiteGroupsFor(clientID string) ([]SuiteGroup, error) {
 const suiteGroupActiveSQL = `(s.enabled AND s.deleted_at IS NULL AND g.id IS NOT NULL AND (?<>'kydrive' OR o.kind='default') AND COALESCE(a.enabled,?))`
 
 // suiteGroupMembersTx lists an active group's members for the client: active everyday
-// accounts of the org with live membership and access to the client, sorted.
+// accounts of the org with live membership and access to the client, sorted. While the app is
+// off, for the installation or for the org, their own access counts (own_app_access): the app
+// refuses everybody then, and turning it off and on again must not empty its groups in between.
 func suiteGroupMembersTx(tx *sql.Tx, org, groupID, clientID string) ([]string, error) {
 	members, err := scanStrings(tx.Query(`SELECT m.user_id FROM live_group_memberships m JOIN users u ON u.id=m.user_id
  WHERE m.group_id=? AND u.org_id=? AND u.role='user' AND NOT u.pending
- AND EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry r ON r.id=e.app_id JOIN oauth_clients c ON c.id=r.client_id WHERE e.user_id=u.id AND c.id=? AND c.enabled)`, groupID, org, clientID))
+ AND EXISTS(SELECT 1 FROM app_registry r JOIN oauth_clients c ON c.id=r.client_id JOIN orgs o ON o.id=u.org_id LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=r.id
+  WHERE c.id=? AND c.enabled AND (EXISTS(SELECT 1 FROM effective_app_access e WHERE e.app_id=r.id AND e.user_id=u.id)
+   OR ((o.all_apps OR oa.app_id IS NOT NULL) AND (NOT r.enabled OR NOT (o.all_apps OR oa.enabled))
+    AND EXISTS(SELECT 1 FROM own_app_access w WHERE w.app_id=r.id AND w.user_id=u.id))))`, groupID, org, clientID))
 	if err != nil {
 		return nil, err
 	}
