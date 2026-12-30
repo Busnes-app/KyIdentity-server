@@ -46,7 +46,8 @@ func TestStartAfterARestoreMarksLogoutsOnlyOnSQLite(t *testing.T) {
 }
 
 // A server of an older release may use another login than the command, or start before the schema is
-// updated. The fence still ends everything, and says that the apps aren't told about the restore.
+// updated. The fence still ends everything, and says that the apps aren't told about the restore. A
+// run that updated the schema stops once before that.
 func TestFenceSaysWhenItsLogoutsAreUnmarked(t *testing.T) {
 	for name, older := range map[string]bool{"this release's schema": false, "an older one": true} {
 		t.Run(name, func(t *testing.T) {
@@ -92,6 +93,11 @@ func TestFenceSaysWhenItsLogoutsAreUnmarked(t *testing.T) {
 				}
 			}
 			anySessions = seen
+			if older {
+				if out, err := fence(t, "--confirm", "localhost", "--reason", "restore ticket 1"); !refusedWith(err, "1 other sessions use the database") || strings.Contains(out, "Done.") {
+					t.Fatalf("right after the update: %v:\n%s", err, out)
+				}
+			}
 			out, err := fence(t, "--confirm", "localhost", "--reason", "restore ticket 1")
 			if err != nil || !strings.Contains(out, "Done.") || !strings.Contains(out, plainLogouts(1)) {
 				t.Fatalf("%v:\n%s", err, out)

@@ -157,6 +157,12 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		if err != nil {
 			return unfinished(err, older)
 		}
+		// After the fence nothing brings the word to the apps back, so stop while closing them helps.
+		// They may be this command's own, kept by a pooler, but a server's look the same.
+		if older && sessions > 0 {
+			return fmt.Errorf("the schema is updated, and nothing else is done yet: %d other sessions use the database. They may be a server's or monitoring's, or this command's own that a connection pooler keeps. "+
+				"Keep every server stopped, close these sessions, then run the command again with the same options (docs/RESTORE.md)", sessions)
+		}
 		report, err := s.FenceRestoredDatabase(event, *again, dryRun, sessions == 0)
 		if errors.Is(err, store.ErrAlreadyFenced) {
 			return alreadyFenced(err)
