@@ -480,7 +480,8 @@ An app that seals data with keys from people's keyrings can check, before it sta
 restore, that no key it needs is missing. `kyidentity list-app-keys` writes the list for that. Run it
 after `fence-restored-database` and `carry-keyrings`, with every KyIdentity server stopped and the
 servers' full environment. It works on SQLite and PostgreSQL, only reads the database and doesn't
-care whether the database was fenced:
+care whether the database was fenced. SQLite may make its `-shm` file next to the database while it
+reads; the data stays as it was:
 
 ```bash
 kyidentity list-app-keys --client CLIENT_ID --out app-keys.tsv

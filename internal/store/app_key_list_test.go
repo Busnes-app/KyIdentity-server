@@ -84,11 +84,18 @@ func TestListAppKeysStates(t *testing.T) {
 			AppKeyEntry{org, p + "gone-erased", 0, AppKeyErased},
 			AppKeyEntry{org, p + "never-had-one", 0, AppKeyErased})
 	}
+	// An ID counts only in its own organisation: neither an account nor a tombstone elsewhere hides it.
+	a, b := want[0].OrgID, want[len(want)-1].OrgID
+	exec(`INSERT INTO earlier_deletions(subject,org_id,erase_after) VALUES('b-live',?,1700000000)`, a)
+	exec(`INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES('a-live',?,201,?)`, b, time.Now().UTC())
+	exec(`INSERT INTO earlier_deletions(subject,org_id,erase_after) VALUES('b-never-had-one',?,1700000000)`, a)
+	want = append(want, AppKeyEntry{a, "b-live", 0, AppKeyDeleted}, AppKeyEntry{b, "a-live", 0, AppKeyErased},
+		AppKeyEntry{a, "b-never-had-one", 0, AppKeyDeleted})
 	var got []AppKeyEntry
 	if err := s.ListAppKeys(context.Background(), "vault", func(e AppKeyEntry) error { got = append(got, e); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	byUser := func(a, b AppKeyEntry) int { return strings.Compare(a.UserID, b.UserID) }
+	byUser := func(a, b AppKeyEntry) int { return strings.Compare(a.UserID+a.OrgID, b.UserID+b.OrgID) }
 	slices.SortFunc(got, byUser)
 	slices.SortFunc(want, byUser)
 	if !slices.Equal(got, want) {
