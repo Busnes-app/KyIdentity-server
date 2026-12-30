@@ -452,7 +452,6 @@ The only output is one line:
 | `failed` | 1 | a create or update was given up after five attempts (KyIdentity re-queues it every 30 minutes while it is current), or work is blocked behind a write an operator must resolve under the connector's Deliveries: one with an uncertain outcome, or one past its recovery time with no outcome (KyIdentity stopped mid-delivery). Recover it with **Resume delivery** (or `POST /api/admin/systems/{id}/deliveries/resume`) as in `docs/PROVISIONING.md`. Removals are never given up; one counts here only while held behind such a write |
 | `blocked` | 1 | the worker will not deliver: `blocked` is `disabled`, `held` (restore hold) or `unsupported` (connector type needs review) |
 | `timeout` | 1 | `pending` work remained at the deadline; it stays queued. A removal to a receiver that is down ends here and is delivered, with no further step, once the receiver is back |
-
 | `skipped` | 0 | only with `--removed-only`: the app has not answered the last run's removals yet, so nothing was queued |
 
 `pending` and `failed` count every outbox event for the connector, not only this resync's.
@@ -472,7 +471,7 @@ hour per connector:
   for 45 days after the person was removed, deleted or erased.
 - One run names at most 500 people, those whose confirmation is missing or oldest first. Changes
   that happen meanwhile go out before the repeats.
-- People who are inactive only because their organisation is suspended or the app is switched off
+- People who are out only because the app is switched off, for their organisation or for everybody,
   are left out.
 - It is safe to run on several servers at once. While the last run's removals are on their way the
   next one is `skipped`; with `blocked` it exits 1. Watch the time of the last finished run

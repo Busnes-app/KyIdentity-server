@@ -185,7 +185,7 @@ password and second factor, and says afterwards how many people it named as dele
 
 **After restoring an app's database, always run a full resync for that app.** The hourly
 `resync-system --removed-only` doesn't replace it: that one leaves out removals older than 45 days,
-and people who are out only because their organisation is suspended or the app is switched off (for the whole
+and people who are out only because the app is switched off (for their organisation, for the whole
 installation, or by any app switch on a self-hosted install). In this order:
 
 1. Restore the app's database and start the app closed to the public. KyIdentity must reach it.

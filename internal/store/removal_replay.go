@@ -32,8 +32,8 @@ const (
 const removalReplaySetting = "removals_replayed:"
 
 // unrecordedRemovalSQL is true of a sync_resource_state row st of somebody without access of
-// their own that does not say since when: nothing was sent when they lost it, as with a
-// suspended organisation or a switched-off connector.
+// their own that does not say since when: nothing was sent when they lost it, as with an app
+// switched off for the organisation or a switched-off connector.
 const unrecordedRemovalSQL = `st.kind='user' AND NOT st.active AND st.removed_at IS NULL AND ` + noOwnAccessSQL
 
 const noOwnAccessSQL = `NOT EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)`
