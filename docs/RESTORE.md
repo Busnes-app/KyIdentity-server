@@ -322,7 +322,10 @@ organisations of a multi-tenant install, and numbers the lists for the apps anew
 Either way the apps are told with `ky_restored` that a restore ended these sign-ins
 ([INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). They are told nothing about a sign-in made
 after the restore point: the app keeps that session until its own limit. If that matters, end the
-sessions in the app itself.
+sessions in the app itself. `ky_restored` is left out, and browsers may have to unlock their keys again,
+if another session used PostgreSQL during `kyidentity restore`, or right after
+`fence-restored-database` updated the schema; the command then says so. That can also be a session that a
+connection pooler kept.
 
 1. Stop every KyIdentity server, restore the database, and leave the servers stopped.
 2. Look at what the command would do. It changes nothing in the database and ends with an error.

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -407,8 +408,9 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 		runtime.ReadMemStats(&m)
 		return int(m.HeapAlloc)
 	}
-	waits, signs, status := 0, math.MaxInt, 0
-	for range 3 { // the least, as above
+	var waited, peaks [3]int
+	status := 0
+	for i := range peaks {
 		srv.purge.signing.active <- struct{}{}
 		before, answered := live(), make(chan int, 1)
 		go func() { answered <- sendRaw(addr, l.purge) }()
@@ -417,12 +419,13 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 				t.Fatal("the order does not wait to be signed")
 			}
 		}
-		waited := live() - before
-		if most := waited + peakMemory(func() { <-srv.purge.signing.active; status = <-answered }); most < signs {
-			waits, signs = waited, most
-		}
+		waited[i] = live() - before
+		peaks[i] = waited[i] + peakMemory(func() { <-srv.purge.signing.active; status = <-answered })
 	}
-	runtime.KeepAlive(l) // else the request itself, once sent, hides as much
+	slices.Sort(waited[:])
+	slices.Sort(peaks[:])
+	waits, signs := waited[1], peaks[1] // two of the three have to keep to the limit
+	runtime.KeepAlive(l)                // else the request itself, once sent, hides as much
 	t.Logf("a checked purge order: %d, %d KiB while it waits, %d KiB at most after that", status, waits>>10, signs>>10)
 	if status != http.StatusConflict {
 		t.Errorf("a purge order that waited: status %d", status)

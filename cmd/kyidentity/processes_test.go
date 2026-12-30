@@ -1135,8 +1135,11 @@ func TestServerProcessesThroughOperatorChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.command(split[0].String()+"\n"+split[2].String()+"\n", "restore", "-capsule", capsulePath, "-to", filepath.Join(c.dir, "restored"),
+	said := c.command(split[0].String()+"\n"+split[2].String()+"\n", "restore", "-capsule", capsulePath, "-to", filepath.Join(c.dir, "restored"),
 		"-expect-digest", sha256Hex(capsule.raw), "-replace-database")
+	if !strings.Contains(said, "other sessions used the database") {
+		t.Fatalf("the restore did not notice the servers: %s", said)
+	}
 	for _, p := range both {
 		if res, err := http.Get(p.url + "/readyz"); err != nil || res.StatusCode != 200 {
 			t.Fatalf("%s is not ready after the restore: %v %v", p.name, res, err)

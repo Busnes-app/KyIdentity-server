@@ -125,10 +125,10 @@ func TestDatabaseRewoundAlert(t *testing.T) {
 	if mails() != 1 || openAlerts(t, s)["database_rewound/timeline"].Status != "acknowledged" {
 		t.Fatal("an acknowledged alert was raised again")
 	}
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, true); err != nil || len(openAlerts(t, s)) != 1 {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, true, true); err != nil || len(openAlerts(t, s)) != 1 {
 		t.Fatal("a trial run closed the alert:", err)
 	}
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false); err != nil || len(openAlerts(t, s)) != 0 {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil || len(openAlerts(t, s)) != 0 {
 		t.Fatal("the fence left the alert open:", err)
 	}
 }
@@ -151,26 +151,26 @@ func TestFenceRestoredDatabase(t *testing.T) {
 	audits := func() int {
 		return countRows(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='system.restored'`)
 	}
-	report, err := s.FenceRestoredDatabase(fenceAudit(), false, true)
+	report, err := s.FenceRestoredDatabase(fenceAudit(), false, true, true)
 	if err != nil || report.Credentials == 0 || sessions() != 1 || audits() != 0 {
 		t.Fatalf("trial run: %v %+v, %d sessions, %d audits", err, report, sessions(), audits())
 	}
 	if _, err := s.db.Exec(`CREATE UNIQUE INDEX one_restore ON audit_events(action) WHERE action='system.restored'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false); err != nil || sessions() != 0 || audits() != 1 {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil || sessions() != 0 || audits() != 1 {
 		t.Fatalf("fence: %v, %d sessions, %d audits", err, sessions(), audits())
 	}
 	seedSession(t, s, user.ID, now.Add(time.Hour), now)
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false); !errors.Is(err, ErrAlreadyFenced) || sessions() != 1 {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false, true); !errors.Is(err, ErrAlreadyFenced) || sessions() != 1 {
 		t.Fatalf("second fence: %v, %d sessions", err, sessions())
 	}
 	// Its audit row can't be written: nothing of it stays.
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), true, false); err == nil || errors.Is(err, ErrAlreadyFenced) || sessions() != 1 {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), true, false, true); err == nil || errors.Is(err, ErrAlreadyFenced) || sessions() != 1 {
 		t.Fatalf("fence without its audit row: %v, %d sessions", err, sessions())
 	}
 	mustExec(t, s, `DROP INDEX one_restore`)
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), true, false); err != nil || sessions() != 0 || audits() != 2 {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), true, false, true); err != nil || sessions() != 0 || audits() != 2 {
 		t.Fatalf("fence again: %v, %d sessions, %d audits", err, sessions(), audits())
 	}
 	if !OnPostgresTest() {
@@ -184,7 +184,7 @@ func TestFenceRestoredDatabase(t *testing.T) {
 	if _, err := s.MarkDatabase(); !errors.Is(err, ErrDatabaseRewound) {
 		t.Fatal(err)
 	}
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false); err != nil {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.MarkDatabase(); err != nil {
@@ -269,11 +269,11 @@ func TestAnUnfinishedFenceRefusesEveryStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending(true)
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, true); err != nil {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, true, true); err != nil {
 		t.Fatal(err)
 	}
 	pending(true) // that was a trial run
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false); err != nil {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil {
 		t.Fatal(err)
 	}
 	pending(false)
@@ -320,7 +320,7 @@ func TestFenceWithoutATimeline(t *testing.T) {
 	if _, err := s.MarkDatabase(); !errors.Is(err, ErrFencePending) {
 		t.Fatal(err)
 	}
-	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false); err != nil {
+	if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if watched, err := s.MarkDatabase(); watched || err != nil {

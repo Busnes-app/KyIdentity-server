@@ -126,11 +126,17 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		return fmt.Errorf("nothing was changed in the database: this was a trial run. The database has the schema of an older release, so what would end can't be counted yet. "+
 			"With --confirm %s --reason TEXT the command updates the schema first. Don't start a server for that", host.Hostname())
 	}
+	sessions := 0
 	if older {
 		if s, err = migrateForFence(cfg, s, app, *again || *notRestored); err != nil {
 			return err
 		}
 		fmt.Fprintln(out, "The schema is updated.")
+		// An older server could still start until then. None can from here on. No reason to refuse:
+		// a pooler may only have kept the update's own sessions, without their name.
+		if sessions, err = otherSessions(s, app); err != nil {
+			return unfinished(err, true)
+		}
 	}
 	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
 	details := map[string]any{"reason": *reason, "via": "cli"}
@@ -145,7 +151,7 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		details["restoredAt"], details["source"] = event.CreatedAt, "database"
 		event.Action, event.TargetID, event.TargetType = "system.restored", "restore", "system"
 		event.DetailsJSON = jsonText(details)
-		report, err := s.FenceRestoredDatabase(event, *again, dryRun)
+		report, err := s.FenceRestoredDatabase(event, *again, dryRun, sessions == 0)
 		if errors.Is(err, store.ErrAlreadyFenced) {
 			return alreadyFenced(err)
 		}
@@ -153,12 +159,20 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 			return unfinished(err, older)
 		}
 		fmt.Fprintf(out, "%s. Customer organisations held: %d.\n", describeRestore(report), report.HeldOrgs)
+		if sessions > 0 {
+			fmt.Fprintln(out, plainLogouts(sessions))
+		}
 	}
 	if dryRun {
 		return fmt.Errorf("nothing was changed in the database: this was a trial run. To do it, add --confirm %s --reason TEXT", host.Hostname())
 	}
 	fmt.Fprintln(out, "Done. If you still have the database from before the restore, run `kyidentity carry-keyrings` now, before any server starts. Then start the servers and continue in docs/RESTORE.md.")
 	return nil
+}
+
+// plainLogouts says that a restore's logouts don't carry ky_restored (restoredLogoutsVersion).
+func plainLogouts(sessions int) string {
+	return fmt.Sprintf("%d other sessions used the database, so the apps are not told that a restore ended these sign-ins: browsers may have to unlock their keys again. Stopping every server first avoids that; a connection pooler closes their sessions after its idle time.", sessions)
 }
 
 func jsonText(v any) string { b, _ := json.Marshal(v); return string(b) }
@@ -174,7 +188,14 @@ func migrateForFence(cfg *config.Config, s *store.Store, app string, again bool)
 		return s, err
 	}
 	_ = s.Close()
-	migrated, err := openStore(cfg)
+	named := *cfg
+	if cfg.DatabaseURL != "" { // so that none of its sessions is taken for a server's
+		var err error
+		if named.DatabaseURL, err = store.WithApplicationName(cfg.DatabaseURL, app); err != nil {
+			return s, err
+		}
+	}
+	migrated, err := openStore(&named)
 	if err == nil {
 		_ = migrated.Close()
 		var fresh *store.Store

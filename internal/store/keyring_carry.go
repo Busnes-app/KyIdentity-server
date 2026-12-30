@@ -97,7 +97,7 @@ type keyringSnapshot struct {
 // OpenCarrySource opens the old database for CarryKeyrings with read-only sessions that carry
 // the application name app. Nothing is ever migrated or written there.
 func OpenCarrySource(databaseURL, app string) (*Store, error) {
-	named, err := withApplicationName(databaseURL, app)
+	named, err := WithApplicationName(databaseURL, app)
 	if err != nil {
 		return nil, err
 	}
