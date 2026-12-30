@@ -160,7 +160,7 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
 	"Store.dueReplaysSQL":                     "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
-	"Store.roleLosses":                        "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"roleUpdatesSQL":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.DropStaleRoleReplay":               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.dropRoleReplayTx":                  "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"dueRoleReplaysSQL":                       "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

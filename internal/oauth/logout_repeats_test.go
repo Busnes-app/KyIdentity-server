@@ -126,9 +126,16 @@ func TestLogoutWorkerRepeatsAConfirmedLogout(t *testing.T) {
 		t.Fatalf("one request too many: %+v", <-got)
 	}
 	// The person's access ends between the claim and the request: the app hears only of that.
-	if _, err := raw.Exec(`CREATE TRIGGER revoked_now AFTER UPDATE OF repeat_tried_at ON logout_deliveries WHEN NEW.lease_until IS NOT NULL BEGIN
- UPDATE logout_deliveries SET reason='access_revoked',status='queued',attempts=0,created_at=NEW.repeat_tried_at,updated_at=NEW.repeat_tried_at,next_attempt_at=NEW.repeat_tried_at WHERE id=NEW.id; END`); err != nil {
-		t.Fatal(err)
+	const revoke = `UPDATE logout_deliveries SET reason='access_revoked',status='queued',attempts=0,created_at=NEW.repeat_tried_at,updated_at=NEW.repeat_tried_at,next_attempt_at=NEW.repeat_tried_at WHERE id=NEW.id;`
+	trigger := []string{`CREATE TRIGGER revoked_now AFTER UPDATE OF repeat_tried_at ON logout_deliveries WHEN NEW.lease_until IS NOT NULL BEGIN ` + revoke + ` END`}
+	if store.OnPostgresTest() {
+		trigger = []string{`CREATE FUNCTION revoked_now() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + revoke + ` RETURN NULL; END $$`,
+			`CREATE TRIGGER revoked_now AFTER UPDATE OF repeat_tried_at ON logout_deliveries FOR EACH ROW WHEN (NEW.lease_until IS NOT NULL) EXECUTE FUNCTION revoked_now()`}
+	}
+	for _, q := range trigger {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := raw.Exec(`UPDATE logout_deliveries SET repeats=NULL WHERE client_id='kydrive'`); err != nil {
 		t.Fatal(err)

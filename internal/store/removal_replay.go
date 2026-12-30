@@ -178,18 +178,28 @@ func dueRoleReplaysSQL(systemID string, now time.Time) (string, []any) {
 		[]any{systemID, now.Add(-removalReplayEvery)}
 }
 
+// roleUpdatesSQL finds what the outbox says of the roles of people who had an update between the
+// two times: those updates and the last one before them. FROM, WHERE and ORDER BY, with their
+// arguments. However many updates it keeps, a run reads no others.
+func roleUpdatesSQL(systemID string, now, from, until time.Time) (string, []any) {
+	const update = `u.system_id=st.system_id AND u.user_id=st.resource_id AND u.status='delivered' AND NOT u.replay AND u.event_type IN ('user.created','user.updated')`
+	due, args := dueRoleReplaysSQL(systemID, now)
+	return `FROM account_sync_events u JOIN (SELECT st.system_id,st.resource_id ` + due + `
+ AND EXISTS(SELECT 1 FROM account_sync_events u WHERE ` + update + ` AND u.created_at>? AND u.created_at<=?)) st ON ` + update + ` AND u.created_at<=?
+ AND (u.created_at>? OR NOT EXISTS(SELECT 1 FROM account_sync_events l WHERE l.system_id=u.system_id AND l.user_id=u.user_id AND l.status='delivered' AND NOT l.replay
+  AND l.event_type IN ('user.created','user.updated') AND l.created_at<=? AND l.rowid>u.rowid)) ORDER BY u.user_id,u.rowid`, append(args, from, until, until, from, from)
+}
+
 // roleLosses returns up to limit active people an update of the last two days took a role from.
-// It reads that from the updates kept in the outbox (7 days). Without an earlier one there it can't
-// tell, so such a person counts too, after the others.
+// It reads that from the outbox (kept 7 days). Without an earlier update there it can't tell, so
+// such a person counts too, after the others.
 func (s *Store) roleLosses(systemID string, now time.Time, limit int) ([]string, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	const update = `u.system_id=st.system_id AND u.user_id=st.resource_id AND u.status='delivered' AND NOT u.replay AND u.event_type IN ('user.created','user.updated')`
-	due, args := dueRoleReplaysSQL(systemID, now)
 	from, until := now.Add(-roleReplayUntil), now.Add(-roleReplayFrom)
-	rows, err := s.rdb.Query(`SELECT u.user_id,u.created_at,u.revision,u.payload_json FROM account_sync_events u JOIN (SELECT st.system_id,st.resource_id `+due+`
- AND EXISTS(SELECT 1 FROM account_sync_events u WHERE `+update+` AND u.created_at>? AND u.created_at<=?)) st ON `+update+` ORDER BY u.user_id,u.rowid`, append(args, from, until)...)
+	updates, args := roleUpdatesSQL(systemID, now, from, until)
+	rows, err := s.rdb.Query(`SELECT u.user_id,u.created_at,u.revision,u.payload_json `+updates, args...)
 	if err != nil {
 		return nil, err
 	}

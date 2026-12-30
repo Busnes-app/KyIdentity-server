@@ -128,8 +128,12 @@ func (p *PlatformStore) ClaimLogoutRepeat(clientID string, lease time.Duration) 
 // later than this can't overtake it: the repeat holds the app's one place, so that logout is sent
 // after it.
 func (p *PlatformStore) LogoutRepeatHolds(d *LogoutDelivery) (bool, error) {
+	now, err := p.s.logoutClock() // the lease's own: this server's may be ahead by more than the lease
+	if err != nil {
+		return false, err
+	}
 	return p.s.hasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE id=? AND claim_token=? AND claim_token<>'' AND lease_until>? AND `+logoutRepeatTrueSQL+`)`,
-		d.ID, d.ClaimToken, time.Now().UTC())
+		d.ID, d.ClaimToken, now)
 }
 
 // FinishLogoutRepeat records a repeat's outcome. One that the app didn't confirm is due again after

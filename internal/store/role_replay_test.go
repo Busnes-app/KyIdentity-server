@@ -303,3 +303,58 @@ func TestLostRoleRepeatRaisesNoAlarm(t *testing.T) {
 		})
 	}
 }
+
+// A run reads the updates it judges and the last one before them, however many the outbox keeps.
+func TestLostRoleReadsFewUpdates(t *testing.T) {
+	t.Parallel()
+	f, assign := roleFixture(t)
+	change := func(on bool) {
+		t.Helper()
+		assign(on)
+		if f.memberTold() != 1 {
+			t.Fatal("the app did not hear of the role")
+		}
+	}
+	read := func() int {
+		t.Helper()
+		now := time.Now().UTC()
+		updates, args := roleUpdatesSQL("sys-app", now, now.Add(-roleReplayUntil), now.Add(-roleReplayFrom))
+		people, err := scanStrings(f.s.db.Query(`SELECT u.user_id `+updates, args...))
+		f.ok(err)
+		return len(people)
+	}
+	named := func() bool {
+		t.Helper()
+		people, err := f.s.roleLosses("sys-app", time.Now().UTC(), 500)
+		f.ok(err)
+		return slices.Contains(people, f.member.ID)
+	}
+	for range 5 {
+		change(true)
+		change(false)
+	}
+	change(true)
+	f.earlier(40 * time.Hour) // 50 hours old in the end
+	change(false)
+	f.earlier(10 * time.Hour) // 13 hours old in the end
+	change(true)
+	change(false)
+	f.earlier(3 * time.Hour)
+	if n := read(); n != 2 || !named() {
+		t.Fatalf("read %d updates, named %t", n, named())
+	}
+
+	// A role lost before the two days isn't found in the updates that follow.
+	f, assign = roleFixture(t)
+	change(true)
+	change(false)
+	f.earlier(50 * time.Hour)
+	_, err := f.s.db.Exec(`UPDATE account_sync_events SET created_at=? WHERE rowid=(SELECT MAX(rowid) FROM account_sync_events WHERE system_id='sys-app' AND user_id=?)`, time.Now().UTC().Add(-49*time.Hour), f.member.ID)
+	f.ok(err)
+	assign(true)
+	f.deliverAll()
+	f.earlier(13 * time.Hour)
+	if n := read(); n != 2 || named() {
+		t.Fatalf("read %d updates, named %t", n, named())
+	}
+}

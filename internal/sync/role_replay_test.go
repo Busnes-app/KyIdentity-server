@@ -41,8 +41,13 @@ func TestARoleRepeatIsNotSentOnceThePersonIsOut(t *testing.T) {
 			t.Fatalf("%+v, %v", run, err)
 		}
 		if out {
-			execRaw(t, s, `CREATE TRIGGER disabled_now AFTER INSERT ON sync_delivery_attempts BEGIN
- UPDATE sync_resource_state SET active=FALSE,revision=revision+1 WHERE system_id=NEW.system_id AND resource_id=NEW.user_id; END`)
+			const disable = `UPDATE sync_resource_state SET active=FALSE,revision=revision+1 WHERE system_id=NEW.system_id AND resource_id=NEW.user_id;`
+			if store.OnPostgresTest() {
+				execRaw(t, s, `CREATE FUNCTION disabled_now() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN `+disable+` RETURN NULL; END $$`)
+				execRaw(t, s, `CREATE TRIGGER disabled_now AFTER INSERT ON sync_delivery_attempts FOR EACH ROW EXECUTE FUNCTION disabled_now()`)
+			} else {
+				execRaw(t, s, `CREATE TRIGGER disabled_now AFTER INSERT ON sync_delivery_attempts BEGIN `+disable+` END`)
+			}
 		}
 		before := sent.Load()
 		dispatch(t, e)

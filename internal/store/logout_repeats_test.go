@@ -185,6 +185,22 @@ func TestLogoutRepeatGivesWayToTheEndOfAccess(t *testing.T) {
 	}
 }
 
+// A server whose own clock runs ahead of the database's still sends its repeats.
+func TestLogoutRepeatGoesByTheDatabaseClock(t *testing.T) {
+	requirePostgres(t)
+	f := newReasonFixture(t)
+	f.aged(f.signedOut().ID, 14*time.Hour)
+	p := shiftedClock(t, f.s.path, "-1 hour").Platform()
+	d, _, err := p.ClaimLogoutRepeat("app", time.Minute)
+	f.ok(err)
+	if d == nil {
+		t.Fatal("no repeat was due")
+	}
+	if ok, err := p.LogoutRepeatHolds(d); err != nil || !ok {
+		t.Fatal("may not go out", err)
+	}
+}
+
 // Only a logout that names one login, which is over, is repeated, and only while its reason holds.
 func TestWhichLogoutsAreRepeated(t *testing.T) {
 	t.Parallel()
