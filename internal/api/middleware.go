@@ -86,6 +86,7 @@ type MiddlewareManager struct {
 	// says was issued to a staff account.
 	multiTenant bool
 	staffToken  func(mfaToken string) bool
+	officePeek  chan struct{} // places for bodies read before their limit (officePeeks)
 	// now is injectable so eviction behaviour can be tested without waiting real minutes.
 	now func() time.Time
 }
@@ -119,6 +120,7 @@ func NewMiddlewareManager(s *store.Store, trustedCIDRs []string, forwardedHeader
 		maxLimiters:     defaultMaxLimiters,
 		csrfKey:         csrfKey,
 		now:             time.Now,
+		officePeek:      make(chan struct{}, officePeeks),
 	}
 }
 
