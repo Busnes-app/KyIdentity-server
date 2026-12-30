@@ -126,7 +126,7 @@ type SuiteOrg struct {
 	Quotas      json.RawMessage `json:"quotas"`
 	// Storage is a customer org's pool (Org storage pool); absent for the staff org.
 	Storage *SuiteStorage `json:"storage,omitempty"`
-	// Only KyPost and KyDrive receive these. Billing, never editable Quotas, owns their authority.
+	// Only KyPost, KyDrive and KyNotes receive these. Billing, never editable Quotas, owns their authority.
 	ExternalSend      string `json:"external_send,omitempty"`
 	ExternalSendSince *int64 `json:"external_send_since,omitempty"`
 	// Only KyPost receives these, with the same authority.
@@ -192,7 +192,7 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 		if o.Export && o.Status == "deletion_scheduled" && del.Valid {
 			o.DeleteAfter = &del.Int64
 		}
-		if clientID == "kypost" || clientID == "kydrive" {
+		if clientID == "kypost" || clientID == "kydrive" || clientID == "kynotes" {
 			o.ExternalSend, o.ExternalSendSince = externalSendState(paid, now)
 		}
 		if clientID == "kypost" {

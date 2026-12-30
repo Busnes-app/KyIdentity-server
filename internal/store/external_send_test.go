@@ -20,7 +20,8 @@ func TestExternalSendPayment(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	platformTestTokenRow(t, s)
 	o, _ := platformOrg(t, s, "external")
-	for _, id := range []string{"kypost", "kydrive", "kycalendar"} {
+	others := []string{"kycalendar", "kymessage", "kymessage-chat", "kyvault"}
+	for _, id := range append([]string{"kypost", "kydrive", "kynotes"}, others...) {
 		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -54,13 +55,15 @@ func TestExternalSendPayment(t *testing.T) {
 		if state == "none" && rows[0].ExternalSendSince != nil || state != "none" && (rows[0].ExternalSendSince == nil || *rows[0].ExternalSendSince != at) {
 			t.Fatalf("wrong first payment: %+v", rows[0])
 		}
-		// KyDrive gets the same state, and none of the mail limits.
-		drive := feed("kydrive", now, 0)
-		if len(drive) != 1 || drive[0].ExternalSend != state || (drive[0].ExternalSendSince == nil) != (state == "none") || state != "none" && *drive[0].ExternalSendSince != at {
-			t.Fatalf("at %s KyDrive reads %+v, want %s", now, drive, state)
-		}
-		if d := drive[0]; d.MemberSendPerHour != 0 || d.MemberRecipientsPerDay != 0 || d.ExternalSendPerHour != 0 || d.ExternalRecipientsPerDay != 0 {
-			t.Fatalf("mail limits on KyDrive: %+v", d)
+		// KyDrive and KyNotes get the same state, and none of the mail limits.
+		for _, client := range []string{"kydrive", "kynotes"} {
+			got := feed(client, now, 0)
+			if len(got) != 1 || got[0].ExternalSend != state || (got[0].ExternalSendSince == nil) != (state == "none") || state != "none" && *got[0].ExternalSendSince != at {
+				t.Fatalf("at %s %s reads %+v, want %s", now, client, got, state)
+			}
+			if o := got[0]; o.MemberSendPerHour != 0 || o.MemberRecipientsPerDay != 0 || o.ExternalSendPerHour != 0 || o.ExternalRecipientsPerDay != 0 {
+				t.Fatalf("mail limits on %s: %+v", client, o)
+			}
 		}
 		return rows[0]
 	}
@@ -84,8 +87,10 @@ func TestExternalSendPayment(t *testing.T) {
 	if len(changes) != 1 || changes[0].Revision <= before.Revision || changes[0].ExternalSend != "ramp" {
 		t.Fatalf("first payment not published incrementally: %+v", changes)
 	}
-	if drive := feed("kydrive", paid, before.Revision); len(drive) != 1 || drive[0].ExternalSend != "ramp" {
-		t.Fatalf("first payment not published to KyDrive incrementally: %+v", drive)
+	for _, client := range []string{"kydrive", "kynotes"} {
+		if got := feed(client, paid, before.Revision); len(got) != 1 || got[0].ExternalSend != "ramp" {
+			t.Fatalf("first payment not published to %s incrementally: %+v", client, got)
+		}
 	}
 	for i, value := range []int64{at + 1, at - 8*86400} {
 		if err := patch([]string{"renewal", "earlier"}[i], int64(3+i), &value); err != nil {
@@ -102,27 +107,29 @@ func TestExternalSendPayment(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(paid, "ramp")
-	calendar := feed("kycalendar", paid, 0)
-	if len(calendar) != 1 || calendar[0].ExternalSend != "" || calendar[0].ExternalSendSince != nil || calendar[0].ExternalSendPerHour != 0 || calendar[0].ExternalRecipientsPerDay != 0 {
-		t.Fatalf("payment leaked to another app: %+v", calendar)
-	}
-	raw, err := json.Marshal(calendar[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields["external_send"] != nil || fields["external_send_since"] != nil || fields["externalSendPerHour"] != nil || fields["externalRecipientsPerDay"] != nil {
-		t.Fatalf("payment fields on another app: %s", raw)
+	for _, client := range others {
+		got := feed(client, paid, 0)
+		if len(got) != 1 || got[0].ExternalSend != "" || got[0].ExternalSendSince != nil || got[0].ExternalSendPerHour != 0 || got[0].ExternalRecipientsPerDay != 0 {
+			t.Fatalf("payment leaked to %s: %+v", client, got)
+		}
+		raw, err := json.Marshal(got[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil || fields["external_send"] != nil || fields["external_send_since"] != nil || fields["externalSendPerHour"] != nil || fields["externalRecipientsPerDay"] != nil {
+			t.Fatalf("payment fields on %s: %s", client, raw)
+		}
 	}
 }
 
 // Every entry names external_send, whatever the org is and wherever it stands: KyDrive
-// takes a missing one for an older server and reads the whole list again.
+// and KyNotes take a missing one for an older server and read the whole list again.
 func TestExternalSendIsOnEveryEntry(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
-	for _, id := range []string{"kypost", "kydrive"} {
+	for _, id := range []string{"kypost", "kydrive", "kynotes"} {
 		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +154,7 @@ func TestExternalSendIsOnEveryEntry(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE orgs SET status='deleted' WHERE delete_after=1`); err != nil {
 		t.Fatal(err)
 	}
-	for _, client := range []string{"kypost", "kydrive"} {
+	for _, client := range []string{"kypost", "kydrive", "kynotes"} {
 		orgs, err := s.Platform().SuiteOrgs(client, 0, "", 100)
 		if err != nil || len(orgs) != len(want) {
 			t.Fatalf("%s: %d entries, want %d, %v", client, len(orgs), len(want), err)

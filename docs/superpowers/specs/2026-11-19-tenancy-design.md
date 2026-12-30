@@ -1609,7 +1609,7 @@ KyIdentity stores `max_seats` on `orgs`, and per-app enablement and opaque quota
   500/day queueing ceiling, and hosted per-message cap of 100.
   Billing supplies the verified completion timestamp through its authenticated org
   write. Identity stores it once and publishes top-level `external_send` and
-  `external_send_since` to KyPost and KyDrive only (KyDrive since schema version 68); absence is no grant in hosted mode. A timestamp-derived
+  `external_send_since` to KyPost, KyDrive (since schema version 68) and KyNotes only; absence is no grant in hosted mode. A timestamp-derived
   transition, also enforced by the consumer on send, needs no timer or new revision.
   Self-hosted installs are unchanged. See the [wire and upgrade contract](../../SUITE-DIRECTORY.md#external-mail-after-first-payment-hosted-only).
 - *Amended 2026-11-23:* **KyIdentity holds the org's storage pool** and grants each app
