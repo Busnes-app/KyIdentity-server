@@ -123,6 +123,29 @@ func TestSuiteStanding(t *testing.T) {
 	exec(`UPDATE users SET password_change_required=FALSE WHERE id='` + me.ID + `'`)
 	is("after choosing it", a, me.ID, member)
 
+	// Two-step sign-in the organisation requires: from the deadline on, only with a permitted way.
+	if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	scope := "org:" + a
+	exec(`UPDATE enrollment_policies SET required=TRUE,allowed_mask=1 WHERE scope='` + scope + `'`)
+	due := func(at string) {
+		t.Helper()
+		exec(`DELETE FROM enrollment_deadlines WHERE user_id='a-me'`)
+		exec(`INSERT INTO enrollment_deadlines(user_id,scope,due_at) VALUES('a-me','` + scope + `',` + at + `)`)
+	}
+	due("4000000000")
+	is("two-step sign-in is required later", a, me.ID, member)
+	due("1000000000")
+	is("two-step sign-in is missing after the deadline", a, me.ID, noApp)
+	is("the other organisation doesn't require it", orgB.String(), stranger.ID, member)
+	exec(`INSERT INTO mfa_methods(id,user_id,method_type) VALUES('a-totp','a-me','totp')`)
+	is("two-step sign-in is set up", a, me.ID, member)
+	exec(`UPDATE enrollment_policies SET allowed_mask=4 WHERE scope='` + scope + `'`)
+	is("set up in a way that isn't permitted", a, me.ID, noApp)
+	exec(`UPDATE enrollment_policies SET required=FALSE,allowed_mask=7 WHERE scope='` + scope + `'`)
+	is("two-step sign-in is no longer required", a, me.ID, member)
+
 	holder(orgA, me.ID)
 	is("a removed administrator", a, "a-admin", member)
 	is("the new one", a, me.ID, admin)
@@ -170,9 +193,6 @@ func TestSuiteStanding(t *testing.T) {
 	}
 	exec(`UPDATE orgs SET status='active',status_reason='',delete_after=NULL WHERE id='` + a + `'`)
 	is("open again", a, me.ID, admin)
-	if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
 		t.Fatal(err)
 	}
