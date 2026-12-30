@@ -1,0 +1,4 @@
+Added
+
+- **Billing can allow an organisation mail outside Krotri before its first payment, up to a date (hosted, schema version 86).** `PATCH /platform/v1/orgs/{id}` takes `external_send_until`, and `0` ends it at once. Only KyPost hears of it: `external_send` is then `granted`, with the date and lower limits. It never counts as a payment, and a first payment replaces it. Upgrade KyPost first and billing last, and stop all old KyIdentity servers before the first new one starts. See [the contract](docs/SUITE-DIRECTORY.md#outside-mail-without-a-payment-hosted-only).
+- **Staff administrators can hide an app's card from customers on a hosted server.** `PUT /api/admin/clients/{id}/launcher` now works there too, for `launcherAudience` alone. It only changes what the launcher and the app switcher show: signing in to the app goes on.

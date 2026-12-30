@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,177 @@ func TestExternalSendPayment(t *testing.T) {
 			t.Fatalf("payment fields on %s: %s", client, raw)
 		}
 	}
+}
+
+// Billing's date opens outside mail for KyPost alone, is never a payment, and ends by the clock.
+func TestExternalSendGrant(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	o, _ := platformOrg(t, s, "granted")
+	apps := []string{"kypost", "kydrive", "kynotes", "kycalendar"}
+	for _, id := range apps {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE orgs SET all_apps=TRUE WHERE id=?`, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	current := func() *PlatformOrg {
+		t.Helper()
+		got, err := platformOrgTx(s.db, o.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	rev, calls := int64(1), 0
+	// patch sends one PATCH and returns the audit details it left.
+	patch := func(req OrgPatch) (string, error) {
+		t.Helper()
+		calls++
+		req.Revision = rev + 1
+		_, err := lifecycle(s, fmt.Sprint("grant-", calls), func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			next, _, err := s.Platform().PatchOrg(tx, now, testCaller, o.ID, req)
+			return next, err
+		})
+		if err != nil {
+			return "", err
+		}
+		rev++
+		var details string
+		err = s.db.QueryRow(`SELECT details_json FROM audit_events WHERE action='platform.org_updated' AND target_id=? AND details_json LIKE ?`,
+			o.ID, fmt.Sprintf(`%%"revision":%d%%`, rev)).Scan(&details)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return details, nil
+	}
+	entry := func(client string, at time.Time) map[string]any {
+		t.Helper()
+		rows, err := s.Platform().suiteOrgsAt(client, 0, "", 10, at)
+		if err != nil || len(rows) != 1 {
+			t.Fatal(client, rows, err)
+		}
+		raw, err := json.Marshal(rows[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// check reads the state KyPost gets at a time, and that no other app hears of a grant.
+	check := func(at time.Time, state string, until int64) {
+		t.Helper()
+		e := entry("kypost", at)
+		if e["external_send"] != state {
+			t.Fatalf("KyPost at %s reads %v, want %s", at, e, state)
+		}
+		if state == "granted" {
+			if e["external_send_until"] != float64(until) || e["external_send_since"] != nil || e["externalSendPerHour"] != 10.0 || e["externalRecipientsPerDay"] != 30.0 {
+				t.Fatalf("grant %v, want until %d", e, until)
+			}
+		} else if e["external_send_until"] != nil || e["externalRecipientsPerDay"] == 30.0 {
+			t.Fatalf("%s carries a grant: %v", state, e)
+		}
+		for _, client := range apps[1:] {
+			e := entry(client, at)
+			want := any(state)
+			if state == "granted" {
+				want = "none"
+			}
+			if client == "kycalendar" {
+				want = nil
+			}
+			if e["external_send"] != want || e["external_send_until"] != nil || e["externalSendPerHour"] != nil {
+				t.Fatalf("%s reads %v, want %v", client, e, want)
+			}
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	in := func(d time.Duration) *int64 { at := now.Add(d).Unix(); return &at }
+	zero, plan := int64(0), "business"
+	check(now, "none", 0)
+
+	// One value after the other; changed says whether the org takes a new revision and an audit detail.
+	for _, step := range []struct {
+		name    string
+		until   *int64
+		stored  int64
+		changed bool
+	}{
+		{"a past date before any grant", in(-time.Hour), *in(-time.Hour), true},
+		{"half a year", in(180 * 24 * time.Hour), *in(180 * 24 * time.Hour), true},
+		{"the same again", in(180 * 24 * time.Hour), *in(180 * 24 * time.Hour), false},
+		{"left out", nil, *in(180 * 24 * time.Hour), false},
+		{"400 days", in(400 * 24 * time.Hour), *in(400 * 24 * time.Hour), true},
+		{"earlier", in(time.Hour), *in(time.Hour), true},
+		{"off", &zero, 0, true},
+		{"off again", &zero, 0, false},
+	} {
+		before := current()
+		details, err := patch(OrgPatch{ExternalSendUntil: step.until})
+		after := current()
+		if err != nil || after.ExternalSendUntil != step.stored || (after.OrgRevision > before.OrgRevision) != step.changed || strings.Contains(details, "external_send_until") != step.changed {
+			t.Fatalf("%s: %v, stored %d, revision %d to %d, audit %s", step.name, err, after.ExternalSendUntil, before.OrgRevision, after.OrgRevision, details)
+		}
+		if after.FirstPaymentCompletedAt != nil {
+			t.Fatalf("%s counts as a payment", step.name)
+		}
+		if step.stored > now.Unix() {
+			check(now, "granted", step.stored)
+			check(time.Unix(step.stored-1, 0), "granted", step.stored)
+		} else {
+			check(now, "none", 0)
+		}
+		check(time.Unix(step.stored, 0), "none", 0)
+	}
+
+	for _, bad := range []int64{-1, *in(401 * 24 * time.Hour), 1 << 62} {
+		before := current()
+		var input InputError
+		if _, err := patch(OrgPatch{ExternalSendUntil: &bad, Plan: &plan}); !errors.As(err, &input) {
+			t.Fatalf("%d: %v", bad, err)
+		}
+		if after := current(); after.OrgRevision != before.OrgRevision || after.ExternalSendUntil != before.ExternalSendUntil || after.Plan != before.Plan {
+			t.Fatalf("%d changed the org", bad)
+		}
+	}
+
+	// The plan doesn't raise a grant, and the first payment replaces it although the date is still ahead.
+	until := in(24 * time.Hour)
+	if _, err := patch(OrgPatch{ExternalSendUntil: until, Plan: &plan}); err != nil {
+		t.Fatal(err)
+	}
+	check(now, "granted", *until)
+	if _, err := patch(OrgPatch{ExternalSendUntil: until, FirstPaymentCompletedAt: in(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	check(now, "ramp", 0)
+	check(now.Add(externalSendRamp), "plan", 0)
+
+	// Billing repeats its old date with a first payment.
+	if _, err := s.db.Exec(`UPDATE orgs SET first_payment_completed_at=NULL WHERE id=?`, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := patch(OrgPatch{ExternalSendUntil: in(-time.Hour), FirstPaymentCompletedAt: in(-time.Minute)}); err != nil {
+		t.Fatal("a past date refused the payment:", err)
+	}
+	check(now, "ramp", 0)
+
+	// A deleted org has none, whatever its date.
+	if _, err := s.db.Exec(`UPDATE orgs SET first_payment_completed_at=NULL,external_send_until=?,status='deletion_scheduled',delete_after=1 WHERE id=?`, *until, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE orgs SET status='deleted' WHERE id=?`, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(now, "none", 0)
 }
 
 // Every entry names external_send, whatever the org is and wherever it stands: KyDrive

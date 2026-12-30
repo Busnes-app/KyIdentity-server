@@ -129,6 +129,8 @@ type SuiteOrg struct {
 	// Only KyPost, KyDrive and KyNotes receive these. Billing, never editable Quotas, owns their authority.
 	ExternalSend      string `json:"external_send,omitempty"`
 	ExternalSendSince *int64 `json:"external_send_since,omitempty"`
+	// Only KyPost receives this: when outside mail without a payment ends ("granted").
+	ExternalSendUntil *int64 `json:"external_send_until,omitempty"`
 	// Only KyPost receives these, with the same authority.
 	MemberSendPerHour        int `json:"memberSendPerHour,omitempty"`
 	MemberRecipientsPerDay   int `json:"memberRecipientsPerDay,omitempty"`
@@ -169,7 +171,7 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 	}
 	rows, err := p.s.rdb.Query(`SELECT o.id,o.status,o.revision,o.home_region,
  (o.status<>'deleted' AND (o.status<>'deletion_scheduled' OR `+orgExportSQL("o")+`) AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),`+orgExportSQL("o")+`,
- o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at,o.delete_after,
+ o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at,o.external_send_until,o.delete_after,
  CASE WHEN o.kind='`+customerKind+`' AND o.status<>'deleted' THEN COALESCE(o.account_holder_user_id,'') ELSE '' END
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR oa.app_id IS NOT NULL)
@@ -183,9 +185,9 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 	for rows.Next() {
 		var o SuiteOrg
 		var quotas, kind, plan, holder string
-		var storage, perSeat, seats int64
+		var storage, perSeat, seats, until int64
 		var over, paid, del sql.NullInt64
-		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &o.Export, &kind, &storage, &perSeat, &seats, &over, &plan, &paid, &del, &holder); err != nil {
+		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &o.Export, &kind, &storage, &perSeat, &seats, &over, &plan, &paid, &until, &del, &holder); err != nil {
 			return nil, err
 		}
 		o.Quotas = json.RawMessage(quotas)
@@ -202,6 +204,11 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 			if plan == "business" {
 				o.MemberSendPerHour, o.MemberRecipientsPerDay = 60, 1000
 				o.ExternalSendPerHour, o.ExternalRecipientsPerDay = 30, 200
+			}
+			// A payment replaces the grant, also one whose time this server doesn't accept yet.
+			if !paid.Valid && kind == customerKind && o.Status != "deleted" && until > now.Unix() {
+				o.ExternalSend, o.ExternalSendUntil = "granted", &until
+				o.ExternalSendPerHour, o.ExternalRecipientsPerDay = grantedSendPerHour, grantedRecipientsPerDay
 			}
 		}
 		if kind == customerKind {
