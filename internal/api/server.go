@@ -43,9 +43,11 @@ type Server struct {
 	httpServer  *http.Server
 	// platformServer is the platform provisioning API's listener; nil when unset.
 	platformServer *http.Server
-	staticFS       fs.FS
-	mailSource     mail.Source
-	forward        *ForwardHandler
+	// conns and platformConns bound the open connections; nil without a memory limit.
+	conns, platformConns *connPlaces
+	staticFS             fs.FS
+	mailSource           mail.Source
+	forward              *ForwardHandler
 	// draining turns /readyz to 503 while a stopping replica leaves rotation; work is the
 	// deposits and drills in flight.
 	draining     atomic.Bool
@@ -204,6 +206,13 @@ func NewServer(
 	if cfg.PlatformListen != "" && cfg.Tenancy == "multi" {
 		srv.platformServer = &http.Server{Addr: cfg.PlatformListen, Handler: newPlatformHandler(srv),
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	}
+	if limit := auth.MemoryLimit(); limit > 0 {
+		srv.conns = limitConns(srv.httpServer, connLimit(admissionLimit, limit), spareConns)
+		srv.conns.check = func(ctx context.Context) bool { _, ready := srv.checkReady(ctx); return ready }
+		if srv.platformServer != nil {
+			srv.platformConns = limitConns(srv.platformServer, maxPlatformConns, 4)
+		}
 	}
 	return srv
 }
@@ -852,7 +861,11 @@ func (s *Server) StartPlatform() error {
 	if s.platformServer == nil {
 		return nil
 	}
-	return s.platformServer.ListenAndServe()
+	ln, err := net.Listen("tcp", s.platformServer.Addr)
+	if err != nil {
+		return err
+	}
+	return s.platformServer.Serve(s.platformConns.listener(ln))
 }
 
 const defaultIndexHTML = `<!DOCTYPE html>
@@ -937,11 +950,25 @@ func (s *Server) installerNetwork(w http.ResponseWriter, r *http.Request) {
 // fixed verdicts and never the underlying error. The detail goes to the process log, where
 // an operator can already see it and an anonymous caller cannot.
 func (s *Server) readiness(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 	defer cancel()
+	checks, ready := s.checkReady(ctx)
+	status := http.StatusOK
+	if !ready {
+		status = http.StatusServiceUnavailable
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status": map[bool]string{true: "ready", false: "not_ready"}[ready],
+		"checks": checks,
+	})
+}
 
-	checks := map[string]string{}
-	ready := true
+// checkReady is what /readyz reports: each check's verdict, and whether all that matter are good.
+func (s *Server) checkReady(ctx context.Context) (checks map[string]string, ready bool) {
+	checks, ready = map[string]string{}, true
 	fail := func(name string, detail error) {
 		checks[name] = "unavailable"
 		ready = false
@@ -987,15 +1014,5 @@ func (s *Server) readiness(w http.ResponseWriter, r *http.Request) {
 		checks["audit"] = "ok"
 	}
 
-	status := http.StatusOK
-	if !ready {
-		status = http.StatusServiceUnavailable
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status": map[bool]string{true: "ready", false: "not_ready"}[ready],
-		"checks": checks,
-	})
+	return checks, ready
 }
