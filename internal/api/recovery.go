@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -132,11 +133,13 @@ type recoveryEnvelope struct {
 	Body    string `json:"body"`
 	Code    string `json:"code,omitempty"`
 	ProofID string `json:"proofId,omitempty"`
+	// Kind is empty in a message queued before it was added.
+	Kind mail.Kind `json:"kind,omitempty"`
 }
 
 // recoveryMessage seals one message for the delivery queue.
-func (s *Server) recoveryMessage(channel, to, subject, body string, expires time.Time) (store.RecoveryMessage, error) {
-	return s.sealRecoveryMessage(channel, recoveryEnvelope{To: to, Subject: subject, Body: body}, expires)
+func (s *Server) recoveryMessage(kind mail.Kind, channel, to, subject, body string, expires time.Time) (store.RecoveryMessage, error) {
+	return s.sealRecoveryMessage(channel, recoveryEnvelope{To: to, Subject: subject, Body: body, Kind: kind}, expires)
 }
 
 func (s *Server) sealRecoveryMessage(channel string, env recoveryEnvelope, expires time.Time) (store.RecoveryMessage, error) {
@@ -331,7 +334,7 @@ func (s *Server) startRecovery(req recoveryStartRequest, ip, ua, source string) 
 		p.Proof, p.Expires = s.recoveryCodeMAC(p.ID, code), now.Add(recoverySMSCodeTTL)
 		body = "Your password reset code is " + code + ". It expires in 5 minutes. Never share it."
 	}
-	m, err := s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: subject, Body: body, Code: code, ProofID: p.ID}, p.Expires)
+	m, err := s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: subject, Body: body, Code: code, ProofID: p.ID, Kind: mail.Recovery}, p.Expires)
 	m.Voice = req.Kind == "sms" && req.Delivery == "call"
 	if err != nil {
 		return false
@@ -375,7 +378,7 @@ func (s *Server) startMemberReset(id, contact, ip, ua, source string) bool {
 	err = s.store.StartMemberReset(u.Org(), u.ID, u.Email, raw, recoveryLinkTTL, store.RecoverySend{Channel: "email", Dest: s.recoveryDigest("email", contact), Source: source},
 		func(recipient string) (store.RecoveryMessage, error) {
 			subject, body := resetMail(u.Username, s.onboarding.link("reset", raw))
-			return s.recoveryMessage("email", recipient, subject, body, time.Now().UTC().Add(recoveryLinkTTL))
+			return s.recoveryMessage(mail.PasswordReset, "email", recipient, subject, body, time.Now().UTC().Add(recoveryLinkTTL))
 		}, pending.Row)
 	if err == nil {
 		pending.Committed()
@@ -541,7 +544,7 @@ func (s *Server) recoveryResetNotices(contacts []store.RecoveryContact) ([]store
 		if err != nil {
 			return nil, err
 		}
-		m, err := s.recoveryMessage("email", to, "Your password was reset",
+		m, err := s.recoveryMessage(mail.Notice, "email", to, "Your password was reset",
 			"The password for your account was just reset and every device was signed out. If this was not you, contact support now.", time.Now().UTC().Add(recoveryNoticeTTL))
 		if err != nil {
 			return nil, err

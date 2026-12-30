@@ -41,7 +41,7 @@ type PlatformHandler struct {
 	// terminationGrantsEnabled opts in suspended kyt_ redemption on /terminate.
 	terminationGrantsEnabled bool
 	// mailer returns the platform mail sender, nil when mail is not configured.
-	mailer func() (func(to, subject, body string) error, error)
+	mailer func() (platformSend, error)
 	// smsSink is the test SMS sink, when configured (KYIDENTITY_SMS_SENDER=sink).
 	smsSink *sms.Sink
 	// activationSink answers a .test recipient's activation link in the response and never
@@ -74,7 +74,7 @@ func newPlatformAPI(s *Server) *PlatformHandler {
 		terminationGrantsEnabled: s.cfg.TerminationGrantsEnabled,
 		admission:                s.admission, smsSink: s.smsSink,
 		activationSink: s.cfg.ActivationSink}
-	h.mailer = func() (func(to, subject, body string) error, error) {
+	h.mailer = func() (platformSend, error) {
 		settings, err := s.mailSource()
 		if err != nil || settings == nil {
 			return nil, err
@@ -433,12 +433,12 @@ func inviteMailBody(issuer string, inv *store.Invite) string {
 }
 
 // mailInvite mails an activation link. A failure is audited; the invite can be sent again.
-func (h *PlatformHandler) mailInvite(r *http.Request, send func(to, subject, body string) error, inv *store.Invite) {
+func (h *PlatformHandler) mailInvite(r *http.Request, send platformSend, inv *store.Invite) {
 	if h.sinkRecipient(inv) {
 		h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.activation_link_captured", "success", map[string]any{"user_id": inv.UserID})
 		return
 	}
-	if err := send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
+	if err := send(mail.Invitation, inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
 		h.observe(r, platformTokenFrom(r), "", "platform.invite_delivery", "failure", map[string]any{"user_id": inv.UserID, "error": mail.SafeError(err)})
 	}
 }
@@ -691,9 +691,12 @@ func (h *PlatformHandler) answerList(w http.ResponseWriter, r *http.Request, act
 	writePlatformJSON(w, http.StatusOK, map[string]any{"members": members})
 }
 
+// platformSend is mail.Settings.Send.
+type platformSend func(kind mail.Kind, to, subject, body string) error
+
 // memberMail is what a member write mails after it commits.
 type memberMail struct {
-	send    func(to, subject, body string) error
+	send    platformSend
 	mailErr error
 	invite  *store.Invite
 	notice  *store.HolderNotice
@@ -734,7 +737,7 @@ func (h *PlatformHandler) deliver(fresh bool, r *http.Request, m *memberMail) {
 	if n := m.notice; n != nil {
 		body := "Hello " + n.Name + ",\r\n\r\nA member of your organisation changed: " + n.Member + " was " + n.Change +
 			".\r\n\r\nIf you did not expect this, contact support.\r\n"
-		if err := m.send(n.Email, "A change to your organisation", body); err != nil {
+		if err := m.send(mail.Notice, n.Email, "A change to your organisation", body); err != nil {
 			h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.notice_delivery", "failure", map[string]any{"change": n.Change})
 		}
 	}

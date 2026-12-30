@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -98,7 +99,7 @@ func TestVerifyRecoveryUsesOnlyLocalProofAuthority(t *testing.T) {
 		t.Fatal("refused country reached provider")
 	}
 	// An SMS notice queued before the email-only policy is retired without a provider call.
-	old, err := ps.srv.recoveryMessage("sms", "+4915123456789", "", "old notice", time.Now().Add(time.Hour))
+	old, err := ps.srv.recoveryMessage(mail.Notice, "sms", "+4915123456789", "", "old notice", time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

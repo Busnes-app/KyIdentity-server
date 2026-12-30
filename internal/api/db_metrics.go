@@ -53,6 +53,10 @@ func (s *Server) DBMetrics() http.Handler {
 		if n, err := s.store.AlertRecipientCount(); err == nil {
 			fmt.Fprintf(w, "kyidentity_alert_recipients %d\n", n)
 		}
+		// What became of the mail of the last 24 hours, and whether this replica can look it up.
+		if s.mailChecks != nil {
+			s.mailChecks.writeMetrics(w)
+		}
 		// Time since this replica's handle sweep last caught up: refused sign-in starts' audit
 		// rows wait at most opaqueLoginTTL plus this. Alert well above the 5 s pass.
 		fmt.Fprintf(w, "kyidentity_login_audit_sweep_lag_seconds %g\n", s.sweepLag(time.Now()).Seconds())

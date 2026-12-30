@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import QRCode from 'qrcode';
 import { AlertCircle, Check, Copy } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
-import { checkGuidedSetup, guided, onSetupOver, sealCheckedRecovery, setupOver, signupURL } from '../guidedAPI';
+import { checkGuidedSetup, guided, onMailRefused, onSetupOver, sealCheckedRecovery, setupOver, signupURL } from '../guidedAPI';
 import type { ConfirmFactor, Setup } from '../guidedAPI';
 import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
 import { createKeyringDevice } from '../keyringDevice';
@@ -140,6 +140,11 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
   const [sent, setSent] = useState(false);
   const [callable, setCallable] = useState(false);
   const [code, setCode] = useState('');
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    setRefused(false);
+    if (sent && kind === 'email') return onMailRefused(() => setRefused(true));
+  }, [sent, kind]);
 
   if (sent) {
     return (
@@ -147,6 +152,8 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
         <Progress n={2} label="Recovery contact" />
         <h2>Enter your code</h2>
         <p className="ky-auth-note">We sent a 6-digit code to {contact}.</p>
+        {kind === 'email' && !refused && <p className="ky-auth-note">Nothing after a few minutes? Look in the spam folder, or use a different contact.</p>}
+        {refused && <div className="alert-box error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>This address didn’t accept our mail. Use a different address{setup.sms ? ' or a mobile number' : ''}.</span></div>}
         {alert}
         <div className="ky-auth-field">
           <label htmlFor="guided-code">Code</label>

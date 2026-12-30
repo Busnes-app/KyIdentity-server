@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -44,7 +45,7 @@ func (s *Server) sendEmail(ctx context.Context, m store.RecoveryMessage, env rec
 		return
 	}
 	sub, err := s.email.Submit(ctx, mail.Delivery{ID: m.ID, To: env.To, Subject: env.Subject, Body: env.Body})
-	if finishErr := s.store.FinishEmailAttempt(m.ID, sub.OperationID, errors.Is(err, mail.ErrEmailRefused)); finishErr != nil {
+	if finishErr := s.store.FinishEmailAttempt(m.ID, sub.OperationID, string(cmp.Or(env.Kind, mail.Recovery)), errors.Is(err, mail.ErrEmailRefused)); finishErr != nil {
 		log.Print("recovery delivery: cannot record an email outcome")
 	}
 	if err != nil {

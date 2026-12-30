@@ -207,6 +207,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO recovery_contacts (org_id,user_id,kind,id,sealed,digest,verified_at) VALUES(?,?,'email','copy-contact','sealed-contact','contact-digest',1700000000)`, []any{DefaultOrgID, userID}},
 		{`INSERT INTO recovery_proofs (id,org_id,user_id,purpose,kind,contact_id,sealed,digest,proof,attempts,expires_at,created_at) VALUES('copy-proof',?,?,'reset','email','copy-contact','sealed-proof','proof-digest','proof-mac',2,?,1700000000)`, []any{DefaultOrgID, userID, time.Now().Add(time.Minute).Unix()}},
 		{`INSERT INTO recovery_sends (id,channel,user_id,dest,source,prefix,notice,at) VALUES('copy-send','sms',?,'dest-digest','192.0.2.1','192.0.2.1',TRUE,?)`, []any{userID, time.Now().Unix()}},
+		{`INSERT INTO mail_results (operation_id,kind,sent_at,next_check,result,result_at) VALUES('copy-operation','recovery',1700000000,1700000020,'delivered',1700000030)`, nil},
 		{`INSERT INTO seen_head_logs (user_id,log_index,log_id,head_seq,head_hash,stored_bytes,compacted) VALUES(?,0,'copy-log',1,'copy-log',8,FALSE)`, []any{userID}},
 		{`INSERT INTO seen_head_entries (user_id,log_index,seq,previous,record,sealed,receipt) VALUES(?,0,1,'','copy-record','c2VhbGVk','c2ln')`, []any{userID}},
 		{`INSERT INTO seen_head_accounts (user_id,record_key,key_generation,new_log_required) VALUES(?,'a2V5',0,FALSE)`, []any{userID}},

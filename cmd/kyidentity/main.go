@@ -1461,6 +1461,7 @@ func purgeExpired(s *store.Store, now time.Time, auditRetention time.Duration) e
 		{"device pairing tokens", s.DeleteExpiredDevicePairingTokens},
 		{"account tokens", s.DeleteExpiredAccountTokens},
 		{"recovery proofs and send budgets", s.DeleteExpiredRecoveryRows},
+		{"mail results", s.DeleteOldMailResults},
 		{"MFA challenges", s.DeleteExpiredMFAChallenges},
 		{"WebAuthn challenges", s.DeleteExpiredWebAuthnChallenges},
 		{"step-up tokens", s.DeleteExpiredStepUpTokens},
