@@ -330,7 +330,7 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 		return
 	}
 	expires := time.Now().UTC().Add(ttl)
-	m, err := g.s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: "Your verification code", Code: code, ProofID: id, Kind: mail.SignupCode,
+	m, err := g.s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: "Your verification code", Code: code, ProofID: id, Kind: mail.SignupCode, Proof: g.s.recoveryCodeMAC(id, code),
 		Body: "Your verification code is " + code + ". It expires in " + map[bool]string{true: "5", false: "15"}[req.Kind == "sms"] + " minutes. Never share it."}, expires)
 	m.Voice = req.Kind == "sms" && req.Delivery == "call"
 	if err != nil {

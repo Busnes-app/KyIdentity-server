@@ -30,14 +30,21 @@ func migrateMailResults(tx *sql.Tx) error {
 	return err
 }
 
-func recordMailResult(q execer, kind, operation string) error {
+func recordMailResult(q execer, kind, operation string, second *SecondMail) error {
+	if err := keepSecondMail(q, kind, operation, second); err != nil {
+		return err
+	}
 	_, err := q.Exec(`INSERT INTO mail_results(operation_id,kind,sent_at,next_check) VALUES(?,?,unixepoch(),unixepoch()+20) ON CONFLICT(operation_id) DO NOTHING`, operation, kind)
 	return err
 }
 
-// RecordMailResult notes a message Twilio accepted, to look up what became of it.
-func (s *Store) RecordMailResult(kind, operation string) error {
-	return recordMailResult(s.atomicDB(), kind, operation)
+// RecordMailResult notes a message Twilio accepted, to look up what became of it. second is the
+// message itself, for a second try if it doesn't arrive; nil when there will be none.
+func (s *Store) RecordMailResult(kind, operation string, second *SecondMail) error {
+	if second == nil {
+		return recordMailResult(s.atomicDB(), kind, operation, nil)
+	}
+	return s.inTx(func(tx *sql.Tx) error { return recordMailResult(tx, kind, operation, second) })
 }
 
 // ClaimMailResult is the next message to ask about and how long ago it was sent; "" when none is
@@ -57,15 +64,38 @@ func (s *Store) ClaimMailResult() (operation string, age time.Duration, err erro
 	return operation, time.Duration(seconds) * time.Second, err
 }
 
-// FinishMailResult keeps the first final result; a restore's stays.
-func (s *Store) FinishMailResult(operation, result string) error {
-	_, err := s.atomicDB().Exec(`UPDATE mail_results SET result=?, result_at=unixepoch() WHERE operation_id=? AND result=''`, result, operation)
-	return err
+// FinishMailResult keeps the first final result; a restore's stays. For the caller that records
+// MailUndelivered it returns the sealed message to send once more, if there is one and again allows
+// it. Every other result deletes that message.
+func (s *Store) FinishMailResult(operation, result string, again bool) (sealed string, err error) {
+	err = s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		res, err := tx.Exec(`UPDATE mail_results SET result=?, result_at=unixepoch() WHERE operation_id=? AND result=''`, result, operation)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		if result == MailUndelivered && again {
+			sealed, err = takeSecondTx(tx, now, operation)
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM mail_second_tries WHERE operation_id=?`, operation)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return sealed, nil
 }
 
 // MailResultCounts counts the messages of the last 24 hours by kind and result.
 func (s *Store) MailResultCounts() (map[[2]string]int, error) {
-	rows, err := s.rdb.Query(`SELECT kind, result, COUNT(*) FROM mail_results WHERE sent_at>unixepoch()-86400 GROUP BY kind, result`)
+	return s.mailCounts(`SELECT kind, result, COUNT(*) FROM mail_results WHERE sent_at>unixepoch()-86400 GROUP BY kind, result`)
+}
+
+func (s *Store) mailCounts(query string) (map[[2]string]int, error) {
+	rows, err := s.rdb.Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -114,11 +144,15 @@ func (s *Store) MailResultTimes() (map[[2]string][]int, error) {
 	return times, rows.Err()
 }
 
+// MailSentAgain is SignupCodeResult for a code whose second try went out.
+const MailSentAgain = "sent_again"
+
 // SignupCodeResult is what became of the mail with user's current sign-up code; "" when that
-// isn't known or no such code is out.
+// isn't known, a second try is on its way, or no such code is out.
 func (s *Store) SignupCodeResult(user string) (string, error) {
 	var result string
-	err := s.rdb.QueryRow(`SELECT m.result FROM recovery_proofs p JOIN recovery_sends r ON r.proof_id=p.id JOIN mail_results m ON m.operation_id=r.provider_sid
+	err := s.rdb.QueryRow(`SELECT CASE COALESCE(a.state,'') WHEN '`+SecondTrying+`' THEN '' WHEN '`+SecondSent+`' THEN '`+MailSentAgain+`' ELSE m.result END
+ FROM recovery_proofs p JOIN recovery_sends r ON r.proof_id=p.id JOIN mail_results m ON m.operation_id=r.provider_sid LEFT JOIN mail_second_tries a ON a.operation_id=m.operation_id
  WHERE p.user_id=? AND p.purpose='verify' AND p.kind='email' AND p.expires_at>unixepoch() LIMIT 1`, user).Scan(&result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -126,8 +160,15 @@ func (s *Store) SignupCodeResult(user string) (string, error) {
 	return result, err
 }
 
-// DeleteOldMailResults forgets messages Twilio has forgotten too.
+// DeleteOldMailResults forgets messages Twilio has forgotten too, and what is left of their second
+// tries.
 func (s *Store) DeleteOldMailResults() error {
+	if err := s.ForgetUsedSecondMail(); err != nil {
+		return err
+	}
+	if _, err := s.atomicDB().Exec(`DELETE FROM mail_second_tries WHERE stored_at<unixepoch()-?`, int64(mailResultKept.Seconds())); err != nil {
+		return err
+	}
 	_, err := s.atomicDB().Exec(`DELETE FROM mail_results WHERE sent_at<unixepoch()-?`, int64(mailResultKept.Seconds()))
 	return err
 }

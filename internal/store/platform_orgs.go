@@ -323,6 +323,8 @@ type NewGuidedOrg struct {
 type Invite struct {
 	UserID, Email, Name, Raw string
 	Member                   bool
+	// Proof is the hash stored for the code of a termination grant.
+	Proof string
 }
 
 func validOrgText(name, plan string) bool {

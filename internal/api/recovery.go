@@ -135,6 +135,8 @@ type recoveryEnvelope struct {
 	ProofID string `json:"proofId,omitempty"`
 	// Kind is empty in a message queued before it was added.
 	Kind mail.Kind `json:"kind,omitempty"`
+	// Proof is the hash the database holds for the code or link in an email.
+	Proof string `json:"proof,omitempty"`
 }
 
 // recoveryMessage seals one message for the delivery queue.
@@ -334,7 +336,7 @@ func (s *Server) startRecovery(req recoveryStartRequest, ip, ua, source string) 
 		p.Proof, p.Expires = s.recoveryCodeMAC(p.ID, code), now.Add(recoverySMSCodeTTL)
 		body = "Your password reset code is " + code + ". It expires in 5 minutes. Never share it."
 	}
-	m, err := s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: subject, Body: body, Code: code, ProofID: p.ID, Kind: mail.Recovery}, p.Expires)
+	m, err := s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: subject, Body: body, Code: code, ProofID: p.ID, Kind: mail.Recovery, Proof: p.Proof}, p.Expires)
 	m.Voice = req.Kind == "sms" && req.Delivery == "call"
 	if err != nil {
 		return false
@@ -378,7 +380,7 @@ func (s *Server) startMemberReset(id, contact, ip, ua, source string) bool {
 	err = s.store.StartMemberReset(u.Org(), u.ID, u.Email, raw, recoveryLinkTTL, store.RecoverySend{Channel: "email", Dest: s.recoveryDigest("email", contact), Source: source},
 		func(recipient string) (store.RecoveryMessage, error) {
 			subject, body := resetMail(u.Username, s.onboarding.link("reset", raw))
-			return s.recoveryMessage(mail.PasswordReset, "email", recipient, subject, body, time.Now().UTC().Add(recoveryLinkTTL))
+			return s.sealRecoveryMessage("email", recoveryEnvelope{To: recipient, Subject: subject, Body: body, Kind: mail.PasswordReset, Proof: crypto.HashSHA256(raw)}, time.Now().UTC().Add(recoveryLinkTTL))
 		}, pending.Row)
 	if err == nil {
 		pending.Committed()

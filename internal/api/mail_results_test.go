@@ -67,7 +67,7 @@ func TestMailChecks(t *testing.T) {
 	c := newChecks()
 	add := func(n int, age int) string {
 		op := operationNumber(n)
-		if err := ps.srv.store.RecordMailResult("recovery", op); err != nil {
+		if err := ps.srv.store.RecordMailResult("recovery", op, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`UPDATE mail_results SET sent_at=unixepoch()-?, next_check=0 WHERE operation_id=?`, age, op); err != nil {
@@ -117,7 +117,7 @@ func TestMailChecks(t *testing.T) {
 	if reads != 2 || result(gone) != "" || c.failing() {
 		t.Fatalf("unknown operation: %d reads, %q failing %v", reads, result(gone), c.failing())
 	}
-	if err := ps.srv.store.FinishMailResult(other, store.MailUnknown); err != nil {
+	if _, err := ps.srv.store.FinishMailResult(other, store.MailUnknown, false); err != nil {
 		t.Fatal(err)
 	}
 

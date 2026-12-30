@@ -110,9 +110,10 @@ func (p *PlatformStore) IssueTerminationGrant(email, ip, ua string, allow func(s
 			return err
 		}
 		raw, now := TerminationGrantPrefix+secret, rowTime()
+		proof := crypto.HashSHA256(raw + "\n" + address)
 		if _, err := tx.Exec(`INSERT INTO termination_grants(org_id,holder_id,revision,token_hash,expires_at) VALUES(?,?,?,?,?)
  ON CONFLICT(org_id) DO UPDATE SET holder_id=excluded.holder_id,revision=excluded.revision,token_hash=excluded.token_hash,expires_at=excluded.expires_at,consumed=FALSE`,
-			org, holder, revision, crypto.HashSHA256(raw+"\n"+address), now.Add(terminationGrantTTL).Unix()); err != nil {
+			org, holder, revision, proof, now.Add(terminationGrantTTL).Unix()); err != nil {
 			return err
 		}
 		e := &AuditEvent{ID: uuid.NewString(), Action: "account.termination_grant_issued", TargetID: org, TargetType: "org",
@@ -129,7 +130,7 @@ func (p *PlatformStore) IssueTerminationGrant(email, ip, ua string, allow func(s
 		if err := raiseAlertTx(tx, now, alert, staff, sql.NullString{}); err != nil {
 			return err
 		}
-		grant = &Invite{UserID: holder, Email: address, Raw: raw}
+		grant = &Invite{UserID: holder, Email: address, Raw: raw, Proof: proof}
 		return nil
 	})
 	if err != nil {

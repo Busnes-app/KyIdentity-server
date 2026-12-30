@@ -29,7 +29,9 @@ type mailChecks struct {
 	email interface {
 		Poll(context.Context, string) (mail.EmailOperation, error)
 	}
-	now func() time.Time
+	// second sends once more what didn't arrive; nil sends nothing again.
+	second *mail.Second
+	now    func() time.Time
 
 	mu      sync.Mutex
 	refused bool
@@ -52,6 +54,12 @@ func (c *mailChecks) run(ctx context.Context) {
 
 // pass asks about what is due. It ends at the first read that fails: the next one would too.
 func (c *mailChecks) pass(ctx context.Context) {
+	if err := c.store.ForgetUsedSecondMail(); err != nil {
+		log.Print("email results: cannot delete the messages that are no longer needed")
+	}
+	// A slow SMTP server holds up no other message's check.
+	var sends sync.WaitGroup
+	defer sends.Wait()
 	for range 20 {
 		c.mu.Lock()
 		paused := c.now().Before(c.until)
@@ -79,15 +87,33 @@ func (c *mailChecks) pass(ctx context.Context) {
 			result = store.MailUnknown
 		}
 		if result != "" {
-			if err := c.store.FinishMailResult(operation, result); err != nil {
+			sealed, err := c.store.FinishMailResult(operation, result, c.second != nil)
+			if err != nil {
 				log.Print("email results: cannot record a result")
 				return
 			}
 			log.Printf("email: %s: %s", operation, result)
+			if sealed != "" {
+				sends.Go(func() { c.sendAgain(operation, sealed) })
+			}
 		}
 		if !answered {
 			return
 		}
+	}
+}
+
+// sendAgain makes the one second try. The database has already given the message away, so it isn't
+// repeated, whatever happens here.
+func (c *mailChecks) sendAgain(operation, sealed string) {
+	err := c.second.Send(operation, sealed)
+	if err != nil {
+		log.Printf("email: %s: second try failed: %s", operation, mail.SafeError(err))
+	} else {
+		log.Printf("email: %s: sent again over SMTP", operation)
+	}
+	if err := c.store.FinishSecondTry(operation, err == nil); err != nil {
+		log.Print("email results: cannot record a second try")
 	}
 }
 
@@ -148,6 +174,13 @@ func (c *mailChecks) writeMetrics(w io.Writer) {
 					}
 					fmt.Fprintf(w, "kyidentity_mail_results_within{kind=%q,result=%q,seconds=\"%d\"} %d\n", kind, result, limit, n)
 				}
+			}
+		}
+	}
+	if counts, err := c.store.SecondTryCounts(); err == nil {
+		for _, kind := range mail.CodeKinds {
+			for _, state := range []string{store.SecondTrying, store.SecondSent, store.SecondFailed, store.SecondSkipped} {
+				fmt.Fprintf(w, "kyidentity_mail_second_tries{kind=%q,result=%q} %d\n", kind, state, counts[[2]string{string(kind), state}])
 			}
 		}
 	}

@@ -117,9 +117,9 @@ func TestSuspendedTerminationGrantOnlyDeletesOnce(t *testing.T) {
 			close(proceed)
 		}
 	}()
-	request := h.requestTerminationGrant(func() func(string, string, string) error {
+	request := h.requestTerminationGrant(func() func(string, string, string, string) error {
 		<-proceed
-		return func(to, subject, body string) error {
+		return func(_, to, subject, body string) error {
 			mail <- sentMail{to, subject, body}
 			return nil
 		}
@@ -268,7 +268,7 @@ func TestTerminationGrantHolderQuota(t *testing.T) {
 	h.terminationGrantsEnabled = true
 	h.portalClient = ps.srv.cfg.PlatformPortalClientID
 	var mailed int
-	send := func(to, _, _ string) error {
+	send := func(_, to, _, _ string) error {
 		if to != email {
 			t.Errorf("grant went to %s", to)
 		}
@@ -399,7 +399,7 @@ func TestTerminationCodeUsesTheServersMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.onboarding.mailSource = mail.RuntimeSource(nil, nil, true, "", sender)
-	if err := srv.onboarding.loadTerminationMailer()("holder@example.test", "Code", "code-1"); err != nil {
+	if err := srv.onboarding.loadTerminationMailer()("", "holder@example.test", "Code", "code-1"); err != nil {
 		t.Fatal(err)
 	}
 	if body := <-sent; !strings.Contains(body, "holder@example.test") || !strings.Contains(body, "code-1") {

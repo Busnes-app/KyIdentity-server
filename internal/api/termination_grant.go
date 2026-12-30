@@ -11,7 +11,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
-func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(to, subject, body string) error) http.HandlerFunc {
+func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(proof, to, subject, body string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.multiTenant || !h.terminationGrantsEnabled || h.portalClient == "" {
 			writeAPIError(w, http.StatusNotFound, "not_found", "")
@@ -60,7 +60,7 @@ func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(to, s
 }
 
 // terminationGrantMail issues a code to the holder with that address and returns the mail with it.
-func (h *OnboardingHandler) terminationGrantMail(email, ip, ua string, send func(to, subject, body string) error) *outgoing {
+func (h *OnboardingHandler) terminationGrantMail(email, ip, ua string, send func(proof, to, subject, body string) error) *outgoing {
 	if send == nil || !h.terminationGrantsEnabled || h.portalClient == "" {
 		return nil
 	}
@@ -75,7 +75,7 @@ func (h *OnboardingHandler) terminationGrantMail(email, ip, ua string, send func
 	}
 	body := "This code immediately deletes your organisation and its data. It cannot sign you in.\r\n\r\nEnter it only in the billing portal if you asked to terminate your organisation. It expires in 10 minutes.\r\n\r\n" + grant.Raw + "\r\n"
 	return &outgoing{
-		send: func() error { return send(grant.Email, "Code to delete your organisation", body) },
+		send: func() error { return send(grant.Proof, grant.Email, "Code to delete your organisation", body) },
 		done: func(err error) {
 			if err != nil {
 				h.audit.Observe("account.termination_grant_delivery", "", "", grant.UserID, "user", ip, ua, "failure", nil)
@@ -84,7 +84,7 @@ func (h *OnboardingHandler) terminationGrantMail(email, ip, ua string, send func
 	}
 }
 
-func (h *OnboardingHandler) loadTerminationMailer() func(to, subject, body string) error {
+func (h *OnboardingHandler) loadTerminationMailer() func(proof, to, subject, body string) error {
 	settings, err := h.mailSource()
 	if err != nil {
 		log.Print("termination grant: could not load mail settings")
@@ -92,5 +92,7 @@ func (h *OnboardingHandler) loadTerminationMailer() func(to, subject, body strin
 	if err != nil || settings == nil {
 		return nil
 	}
-	return settings.For(mail.DeletionCode)
+	return func(proof, to, subject, body string) error {
+		return settings.SendCode(mail.DeletionCode, proof, to, subject, body)
+	}
 }

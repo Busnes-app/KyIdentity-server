@@ -64,6 +64,8 @@ type TwilioEmail struct {
 	from        *netmail.Address
 	origin      string
 	client      *http.Client
+	// fallback is the SMTP server for second tries, nil without one.
+	fallback *Settings
 }
 
 // NewTwilioEmail: origin is this server's own address, the only one a message links to.

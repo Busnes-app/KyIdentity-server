@@ -140,10 +140,10 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
   const [sent, setSent] = useState(false);
   const [callable, setCallable] = useState(false);
   const [code, setCode] = useState('');
-  const [refused, setRefused] = useState(false);
+  const [refused, setRefused] = useState<'' | 'final' | 'sentAgain'>('');
   useEffect(() => {
-    setRefused(false);
-    if (sent && kind === 'email') return onMailRefused(() => setRefused(true));
+    setRefused('');
+    if (sent && kind === 'email') return onMailRefused((again) => setRefused(again ? 'sentAgain' : 'final'));
   }, [sent, kind]);
 
   if (sent) {
@@ -153,7 +153,8 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
         <h2>Enter your code</h2>
         <p className="ky-auth-note">We sent a 6-digit code to {contact}.</p>
         {kind === 'email' && !refused && <p className="ky-auth-note">Nothing after a few minutes? Look in the spam folder, or use a different contact.</p>}
-        {refused && <div className="alert-box error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>This address didn’t accept our mail. Use a different address{setup.sms ? ' or a mobile number' : ''}.</span></div>}
+        {refused === 'sentAgain' && <p className="ky-auth-note" role="status">The first mail didn’t arrive, so we sent the same code again another way. If it isn’t there in a few minutes, use a different address{setup.sms ? ' or a mobile number' : ''}.</p>}
+        {refused === 'final' && <div className="alert-box error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>This address didn’t accept our mail. Use a different address{setup.sms ? ' or a mobile number' : ''}.</span></div>}
         {alert}
         <div className="ky-auth-field">
           <label htmlFor="guided-code">Code</label>

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
+	"mime/quotedprintable"
 	"net"
 	netmail "net/mail"
 	"net/smtp"
@@ -36,6 +38,12 @@ type Settings struct {
 	email DeliverySender
 	// results keeps the operations of messages email accepted; nil keeps none.
 	results resultRecorder
+	// second keeps a message with a code or link for its second try; nil keeps none.
+	second *Second
+	// domain names this server in the greeting and in the Message-ID; empty sends neither.
+	domain string
+	// dkim signs the message; nil sends it unsigned.
+	dkim *dkimKey
 }
 
 // View is what the browser sees: everything but the password, plus whether one is set.
@@ -134,17 +142,23 @@ func (s *Settings) For(kind Kind) func(to, subject, body string) error {
 	return func(to, subject, body string) error { return s.Send(kind, to, subject, body) }
 }
 
-// Send delivers one plain-text message. The transport is always TLS: implicit for
+// Send is SendCode for a message without a code or link.
+func (s *Settings) Send(kind Kind, to, subject, body string) error {
+	return s.SendCode(kind, "", to, subject, body)
+}
+
+// SendCode delivers one plain-text message. proof is the hash the database holds for the code or
+// link in it, which decides whether a second try is still of use. The transport is always TLS: implicit for
 // "tls", negotiated for "starttls", and a server without STARTTLS is refused rather than
 // talked to in the clear.
-func (s *Settings) Send(kind Kind, to, subject, body string) error {
+func (s *Settings) SendCode(kind Kind, proof, to, subject, body string) error {
 	if s == nil {
 		return ErrNotConfigured
 	}
 	if s.email != nil {
 		operation, err := submitOnce(s.email, to, subject, body)
 		if err == nil {
-			s.record(kind, operation)
+			s.record(kind, operation, s.second.Seal(operation, proof, Delivery{To: to, Subject: subject, Body: body}))
 		}
 		return err
 	}
@@ -173,6 +187,28 @@ func (s *Settings) Send(kind Kind, to, subject, body string) error {
 		return err
 	}
 	defer c.Close()
+	extra := ""
+	if s.domain != "" {
+		if err := c.Hello(s.domain); err != nil {
+			return err
+		}
+		id, err := crypto.GenerateRandomHex(16)
+		if err != nil {
+			return err
+		}
+		encoding := "8bit"
+		if s.dkim != nil {
+			// A server on the way may recode anything else, which would break the signature.
+			encoding = "quoted-printable"
+			subject = mime.QEncoding.Encode("utf-8", subject)
+			var b strings.Builder
+			q := quotedprintable.NewWriter(&b)
+			_, _ = q.Write([]byte(body)) // a strings.Builder takes everything
+			_ = q.Close()
+			body = b.String()
+		}
+		extra = "Message-ID: <" + id + "@" + s.domain + ">\r\nContent-Transfer-Encoding: " + encoding + "\r\n"
+	}
 	if s.Security == "starttls" {
 		if ok, _ := c.Extension("STARTTLS"); !ok {
 			return errors.New("server does not offer STARTTLS")
@@ -191,6 +227,13 @@ func (s *Settings) Send(kind Kind, to, subject, body string) error {
 	if err != nil {
 		return err
 	}
+	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n%sContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
+		s.From, to, subject, time.Now().UTC().Format(time.RFC1123Z), extra, body))
+	if s.dkim != nil {
+		if msg, err = s.dkim.sign(msg); err != nil {
+			return errors.New("cannot sign the message")
+		}
+	}
 	if err := c.Mail(from.Address); err != nil {
 		return err
 	}
@@ -201,15 +244,15 @@ func (s *Settings) Send(kind Kind, to, subject, body string) error {
 	if err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
-		s.From, to, subject, time.Now().UTC().Format(time.RFC1123Z), body)
-	if _, err := w.Write([]byte(msg)); err != nil {
+	if _, err := w.Write(msg); err != nil {
 		return err
 	}
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	// The server has taken the message; how the connection ends changes nothing.
+	_ = c.Quit()
+	return nil
 }
 
 // ErrNotConfigured: there is no relay to send with. SafeError keeps its text.
@@ -228,6 +271,10 @@ func SafeError(err error) string {
 	var te *textproto.Error
 	if errors.As(err, &te) {
 		return fmt.Sprintf("smtp_%d", te.Code)
+	}
+	var ce *tls.CertificateVerificationError
+	if errors.As(err, &ce) {
+		return "smtp_certificate"
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {

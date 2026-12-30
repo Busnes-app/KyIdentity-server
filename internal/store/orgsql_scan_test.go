@@ -188,6 +188,7 @@ var orgSQLAllowlist = map[string]string{
 	"keepAppSessionLinkSQL":          "trigger: keeps only the deleted row's own link, in any org",
 	"raiseFeedRevisionsTx":           "platform: a restore renumbers the custom-domain feed of every org at once",
 	"logoutWaitsSQL":                 "one delivery's own account update, by its user's random ID",
+	"secondUsableSQL":                "one message's own code or link, by its unique hash",
 	"logoutQueuedSQL":                "one login by its unique random sid, inside statements its caller scopes",
 	"Store.OpaqueRecord":             "pre-org sign-in: the record of the account being proven, by its unique id",
 	"scaleIndexesSQL":                "migration: adds scale index on opaque_records(user_id) across every org",
