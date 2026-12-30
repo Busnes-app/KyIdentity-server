@@ -452,7 +452,7 @@ The only output is one line:
 | `failed` | 1 | a create or update was given up after five attempts (KyIdentity re-queues it every 30 minutes while it is current), or work is blocked behind a write an operator must resolve under the connector's Deliveries: one with an uncertain outcome, or one past its recovery time with no outcome (KyIdentity stopped mid-delivery). Recover it with **Resume delivery** (or `POST /api/admin/systems/{id}/deliveries/resume`) as in `docs/PROVISIONING.md`. Removals are never given up; one counts here only while held behind such a write |
 | `blocked` | 1 | the worker will not deliver: `blocked` is `disabled`, `held` (restore hold) or `unsupported` (connector type needs review) |
 | `timeout` | 1 | `pending` work remained at the deadline; it stays queued. A removal to a receiver that is down ends here and is delivered, with no further step, once the receiver is back |
-| `skipped` | 0 | only with `--removed-only`: the app has not answered the last run's removals yet, so nothing was queued |
+| `skipped` | 0 | only with `--removed-only`: the app has not answered everything from the last run yet, so nothing was queued |
 
 `pending` and `failed` count every outbox event for the connector, not only this resync's.
 A client without a connector, or bad arguments, exits 1 with nothing on stdout.
