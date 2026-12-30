@@ -451,6 +451,47 @@ Everybody has to sign in again, with the password and second factor they had at 
 A trusted browser still opens the keyring, and so does the newest Emergency Kit. A kit that was
 replaced doesn't.
 
+### List an app's keys
+
+An app that seals data with keys from people's keyrings can check, before it starts after a
+restore, that no key it needs is missing. `kyidentity list-app-keys` writes the list for that. Run it
+after `fence-restored-database` and `carry-keyrings`, with every KyIdentity server stopped and the
+servers' full environment. It works on SQLite and PostgreSQL, only reads the database and doesn't
+care whether the database was fenced:
+
+```bash
+kyidentity list-app-keys --client CLIENT_ID --out app-keys.tsv
+```
+
+The file must be new and only you can read it. It holds IDs and no key. It is UTF-8, with tabs
+between the fields:
+
+- First line: `ky-app-keys/1`, the issuer, the client ID and the time in UTC.
+- One line per person: organisation ID, user ID, version of the key and state.
+- Last line: `end` and the number of lines for people.
+
+| State | Version | Meaning |
+|---|---|---|
+| `live` | of the key | the person has a key for this app |
+| `revoked` | of the key | the key was revoked; nothing is sealed in it any more |
+| `erased` | 0 | the account was erased |
+| `deleted` | 0 | the account was deleted, without an erasure so far |
+
+- An account goes by its key alone, also while its deletion waits for the date. **An account without a
+  key for this app is not in the list,** so an app that expects one finds it missing.
+- `erased` and `deleted` name everybody without an account, in every organisation, whether they ever
+  had a key for this app or not. Read them as "no key expected".
+- Accounts of the default organisation that were deleted before schema version 69 are not known and
+  not in the list.
+
+The list is complete only if the command ends without an error and the file has its last line. After
+an error it removes the file. It refuses a client ID it doesn't know, a file that exists, and on
+PostgreSQL other sessions of the same role. Delete the file when you are done with it.
+
+If `carry-keyrings` listed an account as `delete_again` and the app misses its key, start KyIdentity,
+delete the account, choose *Erase now*, stop KyIdentity and write the list again. The person is then
+`erased`.
+
 ## Multi-tenant restore: reconcile organisations before reopening
 
 Multi-tenant mode remains test-only (`kye2e`); release builds still refuse it.
