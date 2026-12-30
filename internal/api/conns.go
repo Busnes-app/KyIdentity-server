@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,8 +24,11 @@ const (
 	connHeader = 64 << 10
 	// connGrace is how long a connection may take to send its first request whatever else arrives.
 	connGrace = time.Second
-	// spareGrace is the same for a spare connection, and how long its /readyz may take.
+	// spareGrace is the same for a spare connection, also while it waits for its /readyz.
 	spareGrace = 250 * time.Millisecond
+	// readyWait is how long that may take: longer than the check waits for the database, and
+	// shorter than the three seconds a health check usually allows.
+	readyWait = 2500 * time.Millisecond
 	// readyAge is how old an answer to /readyz a spare connection may get.
 	readyAge = 3 * time.Second
 )
@@ -84,10 +88,11 @@ func (a *readyAnswer) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// readiness answers /readyz for a spare connection within spareGrace. All of them share one
-// check, so a slow database cannot make them hold the spare places. It is nil without an
-// answer newer than readyAge.
-func (p *connPlaces) readiness(next http.Handler, r *http.Request) *readyAnswer {
+// readiness answers /readyz for a spare connection. All of them share one check. After spareGrace
+// an answer newer than readyAge will do, and without one it waits for readyWait in all; it is nil
+// if there is none even then. The check is a request of its own: nothing a caller sends reaches
+// the answer the others get.
+func (p *connPlaces) readiness(next http.Handler) *readyAnswer {
 	p.readyMu.Lock()
 	running := p.readyRunning
 	if running == nil {
@@ -97,36 +102,49 @@ func (p *connPlaces) readiness(next http.Handler, r *http.Request) *readyAnswer 
 		}
 		running = make(chan struct{})
 		p.readyRunning = running
-		check := r.Clone(context.WithoutCancel(r.Context()))
-		check.Body = http.NoBody
+		check := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/readyz"}, RequestURI: "/readyz",
+			Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{}, Body: http.NoBody}
 		go func() {
 			a := &readyAnswer{header: http.Header{}}
 			defer func() {
 				failed := recover() != nil // as net/http does for a handler
 				p.readyMu.Lock()
 				defer p.readyMu.Unlock()
-				if a.at = time.Now(); !failed && a.status != 0 {
-					p.ready = a
+				if p.readyRunning == running { // else it began before forgetReadiness
+					if a.at = time.Now(); !failed && a.status != 0 {
+						p.ready = a
+					}
+					p.readyRunning = nil
 				}
-				p.readyRunning = nil
 				close(running)
 			}()
 			next.ServeHTTP(a, check)
 		}()
 	}
 	p.readyMu.Unlock()
-	wait := time.NewTimer(spareGrace)
-	defer wait.Stop()
-	select {
-	case <-running:
-	case <-wait.C:
+	for _, wait := range []time.Duration{spareGrace, readyWait - spareGrace} {
+		select {
+		case <-running:
+		case <-time.After(wait):
+		}
+		p.readyMu.Lock()
+		ready := p.ready
+		p.readyMu.Unlock()
+		if ready != nil && time.Since(ready.at) <= readyAge {
+			return ready
+		}
+	}
+	return nil
+}
+
+// forgetReadiness makes every later answer to /readyz come from a check that begins after it.
+func (p *connPlaces) forgetReadiness() {
+	if p == nil {
+		return
 	}
 	p.readyMu.Lock()
 	defer p.readyMu.Unlock()
-	if p.ready == nil || time.Since(p.ready.at) > readyAge {
-		return nil
-	}
-	return p.ready
+	p.ready, p.readyRunning = nil, nil
 }
 
 type placedConn struct {
@@ -134,10 +152,12 @@ type placedConn struct {
 	places *connPlaces
 	// Under places.mu:
 	since   time.Time // when it last became idle, or arrived
-	idle    bool      // between two requests
+	between bool      // the last answer is sent, and nothing has been read since
+	idle    bool      // between, and net/http has no byte of the next request either
 	serving bool      // from a request's handler until its answer is sent
 	spare   bool
 	done    bool // a spare one's answer is sent
+	buffer  int  // the size of net/http's read buffer
 }
 
 type placedConnKey struct{}
@@ -155,7 +175,7 @@ func limitConns(s *http.Server, limit, spare int) *connPlaces {
 		if c, ok := c.(*placedConn); ok && (state == http.StateIdle || state == http.StateActive) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			c.idle, c.serving, c.since = state == http.StateIdle, false, time.Now()
+			c.between, c.idle, c.serving, c.since = state == http.StateIdle, false, false, time.Now()
 			p.changed.Signal()
 		}
 	}
@@ -203,9 +223,22 @@ func (l *placedListener) Close() error {
 	return l.Listener.Close()
 }
 
-// Read notes the first byte of a request at once: from then on the connection is not idle. One
-// closed for another a moment before gives nothing, so no request runs without a place.
+// Read is where a connection becomes idle: net/http waits for the next request with its whole
+// buffer free. It may have read the start of that request along with the one before, or while
+// answering it; then it asks for less, or not at all.
+//
+// The first byte of a request ends that at once. A connection closed for another a moment before
+// gives nothing, so no request runs without a place.
 func (c *placedConn) Read(b []byte) (int, error) {
+	c.places.mu.Lock()
+	if c.buffer == 0 {
+		c.buffer = len(b)
+	}
+	if c.between && !c.idle && len(b) == c.buffer {
+		c.idle = true
+		c.places.changed.Signal()
+	}
+	c.places.mu.Unlock()
 	n, err := c.TCPConn.Read(b)
 	if n > 0 {
 		c.places.mu.Lock()
@@ -214,8 +247,9 @@ func (c *placedConn) Read(b []byte) (int, error) {
 			return 0, net.ErrClosed
 		}
 		if c.idle {
-			c.idle, c.since = false, time.Now()
+			c.since = time.Now()
 		}
+		c.between, c.idle = false, false
 	}
 	return n, err
 }
@@ -324,8 +358,14 @@ func (p *connPlaces) wrap(next http.Handler) http.Handler {
 			_ = answer.SetReadDeadline(time.Now())
 		}
 		var ready *readyAnswer
-		if r.URL.Path == "/readyz" {
-			ready = p.readiness(next, r)
+		if r.URL.Path == "/readyz" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			p.mu.Lock() // a slow check keeps no spare place that another connection needs
+			c.serving, c.since = false, time.Now()
+			p.mu.Unlock()
+			ready = p.readiness(next)
+			p.mu.Lock()
+			c.serving = true
+			p.mu.Unlock()
 		}
 		switch {
 		case r.URL.Path == "/livez":

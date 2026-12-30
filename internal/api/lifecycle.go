@@ -144,6 +144,8 @@ func (b *backupWork) start(parent context.Context) (ctx context.Context, done fu
 // flight carry on; the listener keeps serving until Shutdown.
 func (s *Server) StartDraining() {
 	s.draining.Store(true)
+	s.conns.forgetReadiness()
+	s.platformConns.forgetReadiness()
 	s.work.mu.Lock()
 	s.work.draining = true
 	s.work.mu.Unlock()

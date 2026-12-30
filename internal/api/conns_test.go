@@ -19,6 +19,17 @@ func connServer(t *testing.T, limit, spare int, hangs ...*atomic.Bool) (addr str
 		hang = hangs[0]
 	}
 	s := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/readyz" && r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path == "/early" { // the answer is there before the handler ends
+			w.Header().Set("Content-Length", "2")
+			_, _ = io.WriteString(w, "ok")
+			_ = http.NewResponseController(w).Flush()
+			<-release
+			return
+		}
 		if r.URL.Path == "/slow" || r.URL.Path == "/readyz" && hang.Load() {
 			<-release
 		}
@@ -199,6 +210,118 @@ func TestSlowReadinessKeepsNoSparePlace(t *testing.T) {
 	time.Sleep(readyAge)
 	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("an old answer: %d", res.StatusCode)
+	}
+}
+
+// A slow check is not a failed one, also without an earlier answer.
+func TestSlowReadinessIsWaitedFor(t *testing.T) {
+	var hang atomic.Bool
+	hang.Store(true)
+	addr, p, release := connServer(t, 1, 2, &hang)
+	_, _ = io.WriteString(dial(t, addr), "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+	p.state(t, func(_, serving, _ int) bool { return serving == 1 })
+	time.AfterFunc(3*spareGrace, func() { close(release) })
+	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusOK {
+		t.Fatal(res.StatusCode)
+	}
+}
+
+// What one caller sends to /readyz never becomes the answer to another's health check.
+func TestReadinessIsNotTheCallers(t *testing.T) {
+	addr, p, release := connServer(t, 1, 2)
+	defer close(release)
+	_, _ = io.WriteString(dial(t, addr), "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+	p.state(t, func(_, serving, _ int) bool { return serving == 1 })
+	for _, method := range []string{"POST", "HEAD", "GET"} {
+		conn := dial(t, addr)
+		_, _ = io.WriteString(conn, method+" /readyz HTTP/1.1\r\nHost: x\r\n\r\n")
+		res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]int{"POST": 503}[method]; want == 0 && res.StatusCode != 200 || want != 0 && res.StatusCode != want {
+			t.Errorf("%s: %d", method, res.StatusCode)
+		}
+	}
+}
+
+// A stopping server is not ready from that moment, whatever the last check said.
+func TestStoppingServerIsNotReady(t *testing.T) {
+	srv, _, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	srv.conns = limitConns(srv.httpServer, 1, 2)
+	addr := serve(t, srv.httpServer, srv.conns)
+	_, _ = io.WriteString(dial(t, addr), "POST /api/auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n")
+	srv.conns.state(t, func(_, serving, _ int) bool { return serving == 1 })
+	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusOK {
+		t.Fatal(res.StatusCode)
+	}
+	srv.StartDraining()
+	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("while stopping: %d", res.StatusCode)
+	}
+}
+
+// A check that began before the server was stopping does not count either.
+func TestForgottenReadinessCheck(t *testing.T) {
+	var p connPlaces
+	began, end := make(chan struct{}, 2), make(chan struct{})
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		began <- struct{}{}
+		<-end
+		w.WriteHeader(http.StatusOK)
+	})
+	got := make(chan *readyAnswer)
+	go func() { got <- p.readiness(next) }()
+	<-began
+	p.readyMu.Lock()
+	running := p.readyRunning
+	p.readyMu.Unlock()
+	p.forgetReadiness()
+	close(end)
+	<-running
+	if a := <-got; a != nil {
+		t.Fatalf("answered %d from before", a.status)
+	}
+	if a := p.readiness(next); a == nil || a.status != http.StatusOK {
+		t.Fatalf("the next check: %v", a)
+	}
+}
+
+// The start of the next request may be read along with the last one, or while that is answered.
+// Such a connection is not idle, but it still makes way after connGrace.
+func TestStartedRequestIsNotIdle(t *testing.T) {
+	const get = " HTTP/1.1\r\nHost: x\r\n\r\n"
+	for name, early := range map[string]bool{"with the last request": false, "during the answer": true} {
+		t.Run(name, func(t *testing.T) {
+			addr, p, release := connServer(t, 4, 0)
+			conn := dial(t, addr)
+			answers := bufio.NewReader(conn)
+			answer := func() {
+				t.Helper()
+				res, err := http.ReadResponse(answers, nil)
+				if err != nil || res.StatusCode != http.StatusOK {
+					t.Fatal(res, err)
+				}
+				_, _ = io.Copy(io.Discard, res.Body)
+			}
+			if early {
+				_, _ = io.WriteString(conn, "GET /early"+get)
+				answer()
+				_, _ = io.WriteString(conn, "G")
+				time.Sleep(50 * time.Millisecond) // net/http reads it
+				close(release)
+			} else {
+				_, _ = io.WriteString(conn, "GET /"+get+"G")
+				answer()
+			}
+			p.state(t, func(_, serving, _ int) bool { return serving == 0 })
+			time.Sleep(50 * time.Millisecond)
+			p.state(t, func(open, _, idle int) bool { return open == 1 && idle == 0 })
+			_, _ = io.WriteString(conn, "ET /"+get)
+			answer()
+			p.state(t, func(open, _, idle int) bool { return open == 1 && idle == 1 })
+		})
 	}
 }
 
