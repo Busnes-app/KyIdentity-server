@@ -452,11 +452,12 @@ func TestCancelInteractionReturnsToApplication(t *testing.T) {
 		web    = "https://app.example/cb?keep=1&code=old&state=old&error_uri=old"
 		native = "https://app.example/auth/android/callback"
 		iphone = "https://app.example/auth/ios/callback"
+		local  = "http://127.0.0.1:4711/auth/ios/callback"
 		scheme = "com.example.app:/cb"
 		script = "javascript://app.example/%0aalert(1)"
 		intent = "intent://app.example/cb"
 	)
-	newClient(t, db, "app", []string{web, native, iphone, scheme, script, intent}, []string{"openid"})
+	newClient(t, db, "app", []string{web, native, iphone, local, scheme, script, intent}, []string{"openid"})
 	rawDB := rawWriter(t, srv)
 	defer rawDB.Close()
 	begin := func(t *testing.T, browser func(string, string, any) *httptest.ResponseRecorder, redirectURI string) string {
@@ -497,7 +498,7 @@ func TestCancelInteractionReturnsToApplication(t *testing.T) {
 	for _, tc := range []struct {
 		name, uri string
 		native    bool
-	}{{"web app", web, false}, {"app link", native, true}, {"iPhone app link", iphone, true}, {"custom scheme", scheme, true}} {
+	}{{"web app", web, false}, {"app link", native, true}, {"iPhone app link", iphone, true}, {"loopback at the iPhone path", local, false}, {"custom scheme", scheme, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			browser := interactionBrowser(t, srv)
 			raw := begin(t, browser, tc.uri)
