@@ -82,6 +82,10 @@ type MiddlewareManager struct {
 	exempt    atomic.Pointer[exemptNetworks]
 	exemptEnv string
 	exemptMu  sync.Mutex
+	// multiTenant leaves the allowlist to second-factor requests whose token staffToken
+	// says was issued to a staff account.
+	multiTenant bool
+	staffToken  func(mfaToken string) bool
 	// now is injectable so eviction behaviour can be tested without waiting real minutes.
 	now func() time.Time
 }

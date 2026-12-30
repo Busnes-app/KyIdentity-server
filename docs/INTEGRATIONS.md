@@ -537,6 +537,8 @@ MFA and every other limit still apply. Empty by default; ranges broader than /16
 loopback and invalid entries are refused. `GET`/`PUT /api/admin/rate-limit-networks`
 (administrators only, PUT step-up, body `{"networks":"203.0.113.0/24,2001:db8:1::/48"}`,
 reply `{networks, environment, exempted}`, audited `admin.rate_limit_networks_configured`).
+On a multi-tenant server the list applies only to the second factor of staff accounts: every
+request before the account is known, and every customer, keeps the per-address limits.
 List only networks you control, never guest Wi-Fi, a VPN exit or your proxy; see
 [SECURITY.md](../SECURITY.md#rate_limit_exempt_cidrs-office-networks).
 
