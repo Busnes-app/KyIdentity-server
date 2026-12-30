@@ -102,6 +102,18 @@ type seenOpt func(r *http.Request, date, nonce *string, after bool)
 // do sends a request signed by dev (nil sends no proof) and returns the recorder.
 func (c *seenHTTP) do(dev *seenDevice, method, target, ifMatch string, body []byte, opts ...seenOpt) *httptest.ResponseRecorder {
 	c.t.Helper()
+	req := c.request(dev, method, target, ifMatch, body, opts...)
+	w := httptest.NewRecorder()
+	c.srv.httpServer.Handler.ServeHTTP(w, req)
+	if w.Header().Get("Cache-Control") != "no-store" {
+		c.t.Fatalf("%s %s: no Cache-Control: no-store", method, target)
+	}
+	return w
+}
+
+// request is the request that do sends.
+func (c *seenHTTP) request(dev *seenDevice, method, target, ifMatch string, body []byte, opts ...seenOpt) *http.Request {
+	c.t.Helper()
 	req := httptest.NewRequest(method, target, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if ifMatch != "" {
@@ -129,12 +141,7 @@ func (c *seenHTTP) do(dev *seenDevice, method, target, ifMatch string, body []by
 	for _, o := range opts {
 		o(req, nil, nil, true)
 	}
-	w := httptest.NewRecorder()
-	c.srv.httpServer.Handler.ServeHTTP(w, req)
-	if w.Header().Get("Cache-Control") != "no-store" {
-		c.t.Fatalf("%s %s: no Cache-Control: no-store", method, target)
-	}
-	return w
+	return req
 }
 
 func (c *seenHTTP) want(w *httptest.ResponseRecorder, code int) string {

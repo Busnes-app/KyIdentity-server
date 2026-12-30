@@ -169,3 +169,11 @@ func (s *Store) PinStaffPasskey() (bool, error) {
 	}
 	return true, tx.Commit()
 }
+
+// ActiveStaffAccount reports whether id is an active account of the operator's own
+// organisation: the staff org of a multi-tenant install, the only one of a single-tenant one.
+func (s *Store) ActiveStaffAccount(id string) (staff bool, err error) {
+	err = s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM users u JOIN orgs o ON o.id=u.org_id
+ WHERE u.id=? AND u.status='active' AND (u.ends_at IS NULL OR u.ends_at>unixepoch()) AND o.status='active' AND o.kind IN ('default','staff'))`, id).Scan(&staff)
+	return staff, err
+}

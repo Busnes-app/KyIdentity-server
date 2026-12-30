@@ -43,9 +43,11 @@ type Server struct {
 	httpServer  *http.Server
 	// platformServer is the platform provisioning API's listener; nil when unset.
 	platformServer *http.Server
-	staticFS       fs.FS
-	mailSource     mail.Source
-	forward        *ForwardHandler
+	// conns and platformConns bound the open connections; nil without a memory limit.
+	conns, platformConns *connPlaces
+	staticFS             fs.FS
+	mailSource           mail.Source
+	forward              *ForwardHandler
 	// draining turns /readyz to 503 while a stopping replica leaves rotation; work is the
 	// deposits and drills in flight.
 	draining     atomic.Bool
@@ -53,6 +55,9 @@ type Server struct {
 	admission    *dbAdmission
 	powAdmission *dbAdmission
 	purge        purgeQueue
+	bodies       *bodyQueue    // every request body but the large ones, a share per address
+	largeBodies  *bodyQueue    // sealed KyDrive record entries, a share per person
+	largeWork    *dbAdmission  // how many of those are worked on at once, for their memory
 	notes        chan struct{} // SuiteHandler.Storage's places for its notes
 	mux          *http.ServeMux
 	// answerMinimum is the least time a route that takes a name needs for its answer
@@ -101,6 +106,7 @@ func NewServer(
 	mm := NewMiddlewareManager(s, cfg.TrustedProxyCIDRs, cfg.ForwardedHeader, cfg.SecretKey)
 	mm.shared = cfg.Replicated
 	mm.exemptEnv = cfg.RateLimitExemptCIDRs
+	mm.multiTenant, mm.staffToken = cfg.Tenancy == "multi", mfaEngine.StaffMFAToken
 	mm.reloadExemptNetworks(true)
 	if cfg.FCMServiceAccount != "" {
 		mfaEngine.SetPushBudget(mm.pushBudget)
@@ -126,6 +132,12 @@ func NewServer(
 	}
 	srv.answerMinimum = answerMinimum
 	srv.purge = newPurgeQueue(srv.admission)
+	// The bodies that arrive, those whose requests hold a slot or wait for one, and what working on
+	// them takes fit the container next to the password hashes and the connections
+	// (TestTheMemoryOfAllBodies). Change a number here only with that test.
+	srv.bodies = newBodyQueue(64, 32, bodyTime)
+	srv.largeBodies = newBodyQueue(12, 4, largeBodyTime)
+	srv.largeWork = newDBAdmissionWithQueue(2, 14)
 	srv.notes = make(chan struct{}, 2)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
@@ -188,8 +200,8 @@ func NewServer(
 	mux := srv.routes()
 	srv.mux = mux
 
-	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(srv.holdAnswers(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux)))))), mux, requestDeadline)
+	// Keep admission inside the deadline, after the body has arrived and ahead of everything that uses it.
+	handler := withDeadline(srv.holdAnswers(limitRequestBody(mm.SecurityHeaders(srv.bodies.wrap(mm.rateLimitIP, srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux))))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
@@ -205,8 +217,18 @@ func NewServer(
 		srv.platformServer = &http.Server{Addr: cfg.PlatformListen, Handler: newPlatformHandler(srv),
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	}
+	if limit := auth.MemoryLimit(); limit > 0 {
+		srv.conns = limitConns(srv.httpServer, connLimit(admissionLimit, limit), spareConns)
+		srv.conns.check = func(ctx context.Context) bool { _, ready := srv.checkReady(ctx); return ready }
+		if srv.platformServer != nil {
+			srv.platformConns = limitConns(srv.platformServer, maxPlatformConns, 4)
+		}
+	}
 	return srv
 }
+
+// platformBodies is how many bodies may arrive at once on the platform listener.
+const platformBodies = 16
 
 // maxRequestBody caps any single request body but two (requestBodyLimit). Every other handler
 // here decodes small JSON documents; nothing legitimate approaches this.
@@ -324,15 +346,15 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(evenAnswer(http.HandlerFunc(onboardH.ResendActivation)))))
 	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(evenAnswer(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer)))))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(evenAnswer(http.HandlerFunc(onboardH.Forgot)))))
-	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
+	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
 	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(pow("recovery", "")(http.HandlerFunc(authH.VerifyRecoveryCode))))
-	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitExemptible("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
-	mux.Handle("POST /api/auth/mfa/push/finish", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.FinishPushLogin)))
+	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitSecondFactor("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
+	mux.Handle("POST /api/auth/mfa/push/finish", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(authH.FinishPushLogin)))
 	mux.Handle("POST /api/mfa/push/respond", s.middleware.RateLimitExemptible("push_respond", 15, 0.5)(http.HandlerFunc(authH.RespondPush)))
-	mux.Handle("POST /api/auth/mfa/webauthn/begin", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/auth/mfa/webauthn/begin", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webauthnH.BeginLogin(w, r, authH)
 	})))
-	mux.Handle("POST /api/auth/mfa/webauthn/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/auth/mfa/webauthn/verify", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webauthnH.FinishLogin(w, r, authH)
 	})))
 
@@ -852,7 +874,11 @@ func (s *Server) StartPlatform() error {
 	if s.platformServer == nil {
 		return nil
 	}
-	return s.platformServer.ListenAndServe()
+	ln, err := net.Listen("tcp", s.platformServer.Addr)
+	if err != nil {
+		return err
+	}
+	return s.platformServer.Serve(s.platformConns.listener(ln))
 }
 
 const defaultIndexHTML = `<!DOCTYPE html>
@@ -937,11 +963,25 @@ func (s *Server) installerNetwork(w http.ResponseWriter, r *http.Request) {
 // fixed verdicts and never the underlying error. The detail goes to the process log, where
 // an operator can already see it and an anonymous caller cannot.
 func (s *Server) readiness(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 	defer cancel()
+	checks, ready := s.checkReady(ctx)
+	status := http.StatusOK
+	if !ready {
+		status = http.StatusServiceUnavailable
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status": map[bool]string{true: "ready", false: "not_ready"}[ready],
+		"checks": checks,
+	})
+}
 
-	checks := map[string]string{}
-	ready := true
+// checkReady is what /readyz reports: each check's verdict, and whether all that matter are good.
+func (s *Server) checkReady(ctx context.Context) (checks map[string]string, ready bool) {
+	checks, ready = map[string]string{}, true
 	fail := func(name string, detail error) {
 		checks[name] = "unavailable"
 		ready = false
@@ -987,15 +1027,5 @@ func (s *Server) readiness(w http.ResponseWriter, r *http.Request) {
 		checks["audit"] = "ok"
 	}
 
-	status := http.StatusOK
-	if !ready {
-		status = http.StatusServiceUnavailable
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status": map[bool]string{true: "ready", false: "not_ready"}[ready],
-		"checks": checks,
-	})
+	return checks, ready
 }
