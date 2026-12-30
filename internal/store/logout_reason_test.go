@@ -779,7 +779,7 @@ func lendLogoutReason(t *testing.T, s *Store) (takeBack func()) {
 	if s.postgres {
 		stamp = "TIMESTAMPTZ"
 	}
-	// The state's writer also dates removals (version 83).
+	// The state's writer also dates removals (version 87).
 	tenancyExec(t, s, `CREATE VIEW own_app_access AS SELECT * FROM effective_app_access`,
 		`ALTER TABLE sync_resource_state ADD COLUMN removed_at `+stamp, `ALTER TABLE account_sync_events ADD COLUMN replay BOOLEAN NOT NULL DEFAULT FALSE`)
 	return func() {

@@ -95,7 +95,7 @@ func TestEraseMemberOverHTTP(t *testing.T) {
 	eraseMember(t, srv, db, orgB, "b-kid")
 
 	rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/erase", cookie, "")
-	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"holder":false,"otherMembers":0,"address":"a-kid@example.test"}` {
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"holder":false,"otherMembers":0,"waits":false,"address":"a-kid@example.test"}` {
 		t.Fatalf("options: %d %s", rr.Code, rr.Body.String())
 	}
 	for _, c := range []struct {
@@ -162,7 +162,7 @@ func TestEraseHolderOverHTTP(t *testing.T) {
 		}
 	}
 	rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/erase", cookieA, "")
-	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"holder":true,"otherMembers":1,"address":"a-holder@example.test"}` {
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"holder":true,"otherMembers":1,"waits":true,"address":"a-holder@example.test"}` {
 		t.Fatalf("options: %d %s", rr.Code, rr.Body.String())
 	}
 	code, out := erasePost(t, srv, cookieA, holderA.Email, eraseGrant(t, srv, cookieA, "webauthn"))

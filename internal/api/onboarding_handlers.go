@@ -12,6 +12,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
 	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -122,7 +123,7 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 		out["link"] = h.link(kind, raw)
 		return out, nil
 	}
-	if err := settings.Send(recipient, h.subject(kind), h.body(u, kind, raw, notice)); err != nil {
+	if err := settings.SendCode(linkMailKind(kind), crypto.HashSHA256(raw), recipient, h.subject(kind), h.body(u, kind, raw, notice)); err != nil {
 		h.audit.Observe("admin.account_link_delivery", actor.ID, "", u.ID, "user", h.middleware.ClientIP(r), "", "failure", map[string]any{"kind": kind, "reason": mail.SafeError(err)})
 		return nil, errMailFailed
 	}
@@ -302,7 +303,9 @@ func (h *OnboardingHandler) forgot(id, ip, ua string) *outgoing {
 	}
 	pending.Committed()
 	return &outgoing{
-		send: func() error { return settings.Send(recipient, h.subject("reset"), h.body(u, "reset", raw, "")) },
+		send: func() error {
+			return settings.SendCode(mail.PasswordReset, crypto.HashSHA256(raw), recipient, h.subject("reset"), h.body(u, "reset", raw, ""))
+		},
 		done: func(err error) {
 			if err != nil {
 				h.audit.Observe("auth.password_reset_delivery", u.ID, "", u.ID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
@@ -349,7 +352,7 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 		}
 		return &outgoing{
 			send: func() error {
-				return settings.Send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv))
+				return settings.SendCode(mail.Invitation, crypto.HashSHA256(inv.Raw), inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv))
 			},
 			done: func(err error) {
 				if err != nil {
@@ -516,6 +519,13 @@ func (h *OnboardingHandler) PutMail(w http.ResponseWriter, r *http.Request) {
 	writeGroupJSON(w, req.View())
 }
 
+func linkMailKind(kind string) mail.Kind {
+	if kind == "reset" {
+		return mail.PasswordReset
+	}
+	return mail.Invitation
+}
+
 func (h *OnboardingHandler) TestMail(w http.ResponseWriter, r *http.Request) {
 	admin := GetUserFromContext(r.Context())
 	settings, err := h.mailSource()
@@ -532,7 +542,7 @@ func (h *OnboardingHandler) TestMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	product := config.ProductName(config.HostedBuild)
-	err = settings.Send(admin.MailTo(), product+" mail test", "This message confirms that "+product+" can send mail.\r\n")
+	err = settings.Send(mail.Test, admin.MailTo(), product+" mail test", "This message confirms that "+product+" can send mail.\r\n")
 	outcome, details := "success", map[string]any{"recipientUserId": admin.ID}
 	if err != nil {
 		outcome, details["reason"] = "failure", mail.SafeError(err)

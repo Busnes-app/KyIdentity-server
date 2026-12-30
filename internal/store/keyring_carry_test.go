@@ -134,7 +134,7 @@ func newCarryFixture(t *testing.T) *carryFixture {
 	f.people["later"] = createTestUserNamed(t, f.old, "later")
 	carryRing(t, f.old, f.people["later"], "f", "notes")
 
-	if _, err := f.restored.FenceRestoredDatabase(fenceAudit(), false, false); err != nil {
+	if _, err := f.restored.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil {
 		t.Fatal(err)
 	}
 	return f

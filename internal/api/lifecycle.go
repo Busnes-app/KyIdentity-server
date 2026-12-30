@@ -201,6 +201,9 @@ func (s *Server) Serve(ln net.Listener) error {
 	if s.office != nil {
 		go s.office.run(ctx)
 	}
+	if s.mailChecks != nil {
+		go s.mailChecks.run(ctx)
+	}
 	if s.domains.multi {
 		go func() {
 			t := time.NewTicker(time.Hour)

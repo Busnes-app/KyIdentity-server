@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -61,6 +62,75 @@ func TestLauncherMarksTheBillingPortal(t *testing.T) {
 	if portal == nil || mail == nil || !portal.Portal || mail.Portal {
 		t.Fatalf("portal card %+v, mail card %+v", portal, mail)
 	}
+}
+
+// A staff administrator hides billing's card from customers on a hosted server, and nothing else:
+// signing in to billing goes on.
+func TestHostedLauncherAudience(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	createClient(t, ps.db, "kycalendar", "confidential", crypto.HashSHA256("cal-secret"), "", "https://cal.example.test/cb")
+	allowTestAppAccess(t, ps.db, "kycalendar")
+	org := ps.create("tile", "tile@example.test")
+	id := org["id"].(string)
+	if code, _, raw := ps.call(ps.billing, "PATCH", "/platform/v1/orgs/"+id, "apps", `{"revision":2,"apps":{"kycalendar":{"enabled":true},"portal":{"enabled":true}}}`); code != http.StatusOK {
+		t.Fatalf("app on: %d %s", code, raw)
+	}
+	if rr := redeemLink(t, ps.srv, "activation", ps.activationLink("tile@example.test"), "correct horse battery staple"); rr.Code != http.StatusOK {
+		t.Fatalf("activate: %d %s", rr.Code, rr.Body.String())
+	}
+	holder, err := ps.db.PrincipalByID(org["account_holder_user_id"].(string))
+	if err != nil || holder == nil {
+		t.Fatal(holder, err)
+	}
+	staffOrg, err := store.CreateOrgForTest(ps.db, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().UTC().Add(time.Hour)
+	customer := newSession(t, ps.db, holder, expires)
+	staff := newSession(t, ps.db, newOrgUser(t, ps.db, staffOrg, "admin"), expires)
+	const path = "/api/admin/clients/portal/launcher"
+	shown := func(want bool) {
+		t.Helper()
+		if got := cardByID(launcherCards(t, ps.srv, customer), "portal"); (got != nil) != want {
+			t.Fatalf("holder's launcher: %+v, want shown %v", got, want)
+		}
+		code, body := suiteBody(t, ps.srv, "/api/suite/apps?sub="+holder.ID, "")
+		if code != http.StatusOK || !strings.Contains(body, `"kycalendar"`) || strings.Contains(body, `"portal"`) != want {
+			t.Fatalf("app switcher: %d %s, want shown %v", code, body, want)
+		}
+		if ok, err := ps.db.ClientAccessAllowed(holder.ID, "portal"); err != nil || !ok {
+			t.Fatalf("sign-in to billing: %v %v", ok, err)
+		}
+	}
+	shown(true)
+	for _, body := range []string{`{}`, `{"launcherName":"X"}`, `{"launcherAudience":"admins","launcherName":"X"}`,
+		`{"launcherAudience":"admins","description":"X"}`, `{"launcherAudience":"admins","iconName":"globe"}`, `{"launcherAudience":"nobody"}`} {
+		if rr := staffRequest(t, ps.srv, "PUT", path, staff, "", body, false); rr.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", body, rr.Code, rr.Body.String())
+		}
+	}
+	for name, cookie := range map[string]string{
+		"account holder": customer,
+		"staff member":   newSession(t, ps.db, newOrgUser(t, ps.db, staffOrg, "user"), expires),
+	} {
+		if rr := staffRequest(t, ps.srv, "PUT", path, cookie, "", `{"launcherAudience":"admins"}`, false); rr.Code != http.StatusForbidden && rr.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %s", name, rr.Code, rr.Body.String())
+		}
+	}
+	shown(true)
+	set := func(audience string) {
+		t.Helper()
+		rr := staffRequest(t, ps.srv, "PUT", path, staff, "", `{"launcherAudience":"`+audience+`"}`, false)
+		if rr.Code != http.StatusOK || strings.Contains(strings.ToLower(rr.Body.String()), "secret_hash") || strings.Contains(rr.Body.String(), crypto.HashSHA256("portal-secret")) {
+			t.Fatalf("%s: %d %s", audience, rr.Code, rr.Body.String())
+		}
+	}
+	set("admins")
+	shown(false)
+	set("everyone")
+	shown(true)
 }
 
 // An admin describing a launcher card is a cosmetic edit. Step-up grants are single-use, so

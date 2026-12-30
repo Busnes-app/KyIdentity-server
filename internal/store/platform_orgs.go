@@ -173,6 +173,7 @@ type PlatformOrg struct {
 	HostedSignupMode        string                     `json:"hosted_signup_mode,omitempty"`
 	OnboardingCompletedAt   *int64                     `json:"onboarding_completed_at,omitempty"`
 	FirstPaymentCompletedAt *int64                     `json:"first_payment_completed_at,omitempty"`
+	ExternalSendUntil       int64                      `json:"external_send_until,omitempty"`
 	HolderActivated         bool                       `json:"holder_activated"`
 	DeleteAfter             *int64                     `json:"delete_after"`
 	StorageBytes            int64                      `json:"storage_bytes"`
@@ -189,13 +190,13 @@ var platformOrgColumns = `o.id,o.name,o.status,o.status_reason,o.home_region,o.p
  COALESCE(o.account_holder_user_id,''),
  EXISTS(SELECT 1 FROM users u WHERE u.id=o.account_holder_user_id AND NOT u.pending),
  o.delete_after,o.storage_bytes,o.storage_per_seat_bytes,o.storage_over_since,
- (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id),o.onboarding_deadline,o.onboarding_completed_at,o.first_payment_completed_at,o.restore_hold`
+ (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id),o.onboarding_deadline,o.onboarding_completed_at,o.first_payment_completed_at,o.external_send_until,o.restore_hold`
 
 func scanPlatformOrg(r interface{ Scan(...any) error }) (*PlatformOrg, error) {
 	var o PlatformOrg
 	var del, over sql.NullInt64
 	if err := r.Scan(&o.ID, &o.Name, &o.Status, &o.StatusReason, &o.HomeRegion, &o.Plan, &o.BillingRef, &o.Revision, &o.OrgRevision, &o.MaxSeats,
-		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt, &o.onboardingDeadline, &o.OnboardingCompletedAt, &o.FirstPaymentCompletedAt, &o.RestoreHold); err != nil {
+		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt, &o.onboardingDeadline, &o.OnboardingCompletedAt, &o.FirstPaymentCompletedAt, &o.ExternalSendUntil, &o.RestoreHold); err != nil {
 		return nil, err
 	}
 	if del.Valid {
@@ -323,6 +324,8 @@ type NewGuidedOrg struct {
 type Invite struct {
 	UserID, Email, Name, Raw string
 	Member                   bool
+	// Proof is the hash stored for the code of a termination grant.
+	Proof string
 }
 
 func validOrgText(name, plan string) bool {
@@ -547,6 +550,7 @@ type OrgPatch struct {
 	AccountHolderUserID     *string           `json:"account_holder_user_id"`
 	Apps                    map[string]OrgApp `json:"apps"`
 	FirstPaymentCompletedAt *int64            `json:"first_payment_completed_at"`
+	ExternalSendUntil       *int64            `json:"external_send_until"`
 }
 
 // PatchOrg changes an org's plan, limits, name, account holder or apps.
@@ -569,6 +573,13 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 	details := map[string]any{"revision": req.Revision}
 	if req.FirstPaymentCompletedAt != nil && o.FirstPaymentCompletedAt == nil {
 		details["first_payment_completed_at"] = firstPayment(*req.FirstPaymentCompletedAt, now)
+	}
+	granted, err := recordExternalSendUntilTx(tx, id, req.ExternalSendUntil, now)
+	if err != nil {
+		return nil, err
+	}
+	if granted {
+		details["external_send_until"] = *req.ExternalSendUntil
 	}
 	name, plan := o.Name, o.Plan
 	if req.Name != nil {

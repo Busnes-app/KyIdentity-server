@@ -84,6 +84,10 @@ type Server struct {
 	recoveryMail func() (func(to, subject, body string) error, error)
 	// email, when set, sends the recovery queue's mail through Twilio Email, fenced per message.
 	email mail.DeliverySender
+	// mailChecks looks up what became of the mail Twilio Email accepted; nil without it.
+	mailChecks *mailChecks
+	// second keeps queued mail for its second try; nil without one.
+	second *mail.Second
 	// hosted selects Krotri display copy on the guided page; it follows the build tag.
 	hosted bool
 	// office is customer office networks (office_networks.go).
@@ -106,6 +110,7 @@ func NewServer(
 	mm := NewMiddlewareManager(s, cfg.TrustedProxyCIDRs, cfg.ForwardedHeader, cfg.SecretKey)
 	mm.shared = cfg.Replicated
 	mm.exemptEnv = cfg.RateLimitExemptCIDRs
+	mm.multiTenant, mm.staffToken = cfg.Tenancy == "multi", mfaEngine.StaffMFAToken
 	mm.reloadExemptNetworks(true)
 	if cfg.FCMServiceAccount != "" {
 		mfaEngine.SetPushBudget(mm.pushBudget)
@@ -147,6 +152,8 @@ func NewServer(
 	srv.mailSource = mail.RuntimeSource(s, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP, email)
 	if email != nil {
 		srv.email = email
+		srv.second = email.Second(cfg.EncryptionKey)
+		srv.mailChecks = &mailChecks{store: s, email: email, second: srv.second, now: time.Now}
 	}
 	srv.office = newOfficeNetworks(cfg, s, auditLogger, mm, srv.mailSource)
 	srv.recoveryMail = func() (func(to, subject, body string) error, error) {
@@ -154,7 +161,7 @@ func NewServer(
 		if err != nil || settings == nil {
 			return nil, err
 		}
-		return settings.Send, nil
+		return settings.For(mail.Recovery), nil
 	}
 	if cfg.Verify != nil {
 		var err error
@@ -345,15 +352,15 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(evenAnswer(http.HandlerFunc(onboardH.ResendActivation)))))
 	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(evenAnswer(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer)))))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(evenAnswer(http.HandlerFunc(onboardH.Forgot)))))
-	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
+	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
 	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(pow("recovery", "")(http.HandlerFunc(authH.VerifyRecoveryCode))))
-	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitExemptible("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
-	mux.Handle("POST /api/auth/mfa/push/finish", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.FinishPushLogin)))
+	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitSecondFactor("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
+	mux.Handle("POST /api/auth/mfa/push/finish", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(authH.FinishPushLogin)))
 	mux.Handle("POST /api/mfa/push/respond", s.middleware.RateLimitExemptible("push_respond", 15, 0.5)(http.HandlerFunc(authH.RespondPush)))
-	mux.Handle("POST /api/auth/mfa/webauthn/begin", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/auth/mfa/webauthn/begin", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webauthnH.BeginLogin(w, r, authH)
 	})))
-	mux.Handle("POST /api/auth/mfa/webauthn/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/auth/mfa/webauthn/verify", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webauthnH.FinishLogin(w, r, authH)
 	})))
 
@@ -604,7 +611,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/workstation-apps/{id}", permAdmin, selfHostedRoute, true, http.HandlerFunc(adminH.UpdateWorkstationApp)},
 		{"PUT", "/api/admin/clients/{id}", permAdmin, platformRoute, true, http.HandlerFunc(adminH.UpdateOAuthClient)},
 		{"DELETE", "/api/admin/clients/{id}", permAdmin, selfHostedRoute, true, http.HandlerFunc(adminH.DeleteOAuthClient)},
-		{"PUT", "/api/admin/clients/{id}/launcher", permAdmin, selfHostedRoute, false, http.HandlerFunc(adminH.UpdateClientLauncher)},
+		{"PUT", "/api/admin/clients/{id}/launcher", permAdmin, platformRoute, false, http.HandlerFunc(adminH.UpdateClientLauncher)},
 		{"GET", "/api/admin/clients/{id}/regions", permRead, platformRoute, false, http.HandlerFunc(adminH.GetClientRegions)},
 		{"PUT", "/api/admin/clients/{id}/regions", permAdmin, platformRoute, true, http.HandlerFunc(adminH.PutClientRegions)},
 		{"GET", "/api/admin/app-registry/{id}/access-users", permAppRead, orgRoute, false, http.HandlerFunc(adminH.ListAppAccessUsers)},

@@ -48,6 +48,7 @@ func TestExportOnlySessions(t *testing.T) {
 	}{
 		{"cancelled", `status='deletion_scheduled',delete_after=` + later, true},
 		{"trialover", `status='deletion_scheduled',hosted_expiry_at=` + later + `,delete_after=` + later, true},
+		{"trialgranted", `status='deletion_scheduled',external_send_until=` + later + `,hosted_expiry_at=` + later + `,delete_after=` + later, true},
 		{"planover", `status='deletion_scheduled',first_payment_completed_at=1,delete_after=` + later, true},
 		{"unpaid", `status='deletion_scheduled',status_reason='payment',first_payment_completed_at=1,delete_after=` + later, true},
 		{"restored", `status='deletion_scheduled',status_reason='restore_reconciliation',delete_after=` + later, false},
@@ -88,7 +89,7 @@ func TestExportOnlySessions(t *testing.T) {
 				until = 0
 			}
 			if err != nil || !status.ExportOnly || status.PaymentPaused != (c.org == "paused") || status.ExportUntil != until || status.AccountHolder != strings.HasSuffix(user, "-holder") ||
-				status.EndReason != map[string]string{"trialover": EndReasonTrial, "planover": EndReasonPlan, "unpaid": EndReasonPayment}[c.org] {
+				status.EndReason != map[string]string{"trialover": EndReasonTrial, "trialgranted": EndReasonTrial, "planover": EndReasonPlan, "unpaid": EndReasonPayment}[c.org] {
 				t.Errorf("%s: status %+v %v", user, status, err)
 			}
 			if _, _, read, err := s.SessionSubject(sess.SessionTokenHash, time.Hour); err != nil || read == nil || !reflect.DeepEqual(*read, status) {

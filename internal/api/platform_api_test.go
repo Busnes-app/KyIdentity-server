@@ -14,6 +14,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -54,11 +55,14 @@ func newPlatformSuiteWithMail(t *testing.T, settings string, opts ...func(*confi
 	createClient(t, db, "portal", "confidential", crypto.HashSHA256("portal-secret"), "", "https://billing.example.test/cb")
 	allowTestAppAccess(t, db, "portal")
 	api := newPlatformAPI(srv)
-	api.mailer = func() (func(to, subject, body string) error, error) {
+	api.mailer = func() (platformSend, error) {
 		if ps.noMail {
 			return nil, nil
 		}
-		return func(to, subject, body string) error {
+		return func(kind mail.Kind, _, to, subject, body string) error {
+			if (kind == mail.Invitation) != (subject == "Activate your account") {
+				t.Errorf("%q was sent as %s", subject, kind)
+			}
 			ps.mu.Lock()
 			defer ps.mu.Unlock()
 			if ps.sendErr != nil {
@@ -246,7 +250,7 @@ func TestPlatformCreateNeedsMail(t *testing.T) {
 func TestPlatformWriteFailureLog(t *testing.T) {
 	ps := newPlatformSuite(t)
 	api := newPlatformAPI(ps.srv)
-	api.mailer = func() (func(to, subject, body string) error, error) {
+	api.mailer = func() (platformSend, error) {
 		return nil, errors.New("mail settings unavailable\nconfiguration read failed")
 	}
 	ps.h = api.routes()

@@ -81,7 +81,8 @@ an erasure order for KyPost that KyIdentity did not sign
 adds to the count and isn't mailed again, also after an acknowledgement, until it has been quiet for seven days;
 [reasons](SUITE-DIRECTORY.md#post-apisuitepurge-orders)), and outages (a connector whose deliveries are failing,
 given up, a removal still retrying after five attempts or blocked past recovery, a connector that has answered busy for 30 minutes or
-took nothing while busy, a client that has refused a back-channel logout for 15 minutes). Every audit insert
+took nothing while busy, a client that has refused a back-channel logout for 15 minutes,
+or mail of the last 24 hours that [was not delivered](VERIFY-RECOVERY.md#what-became-of-a-message), which is shown on the page and never mailed). Every audit insert
 queues its id through a trigger, the evaluator writes alerts and drains the queue in one
 transaction, and a worker goroutine of its own runs it every few seconds with a bounded
 pass, so a crash can repeat work but never skip a trigger, a stuck relay never delays

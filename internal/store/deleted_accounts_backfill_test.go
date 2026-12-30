@@ -148,7 +148,7 @@ func TestEarlierDeletionsAreToldFromUnknownPeople(t *testing.T) {
 		}
 		tenancyExec(t, s, `ALTER TABLE `+c[0]+` ADD COLUMN `+c[1]+` `+typ)
 	}
-	// And these of version 83, likewise.
+	// And these of version 87, likewise.
 	removedAt := "DATETIME"
 	if s.postgres {
 		removedAt = "TIMESTAMPTZ"

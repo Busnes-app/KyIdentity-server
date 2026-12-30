@@ -54,6 +54,7 @@ var restoredCleared = []string{
 	"sync_delivery_attempts",
 	"recovery_proofs",
 	"recovery_outbox",
+	"mail_second_tries",
 }
 
 const restoredReason = "superseded by a restore; reconcile the connector to re-derive the work"
@@ -114,17 +115,27 @@ func (s *Store) migrateRestoreHold() error {
 // already disabled. It is idempotent: a second pass finds nothing left to clear and
 // leaves the holds alone.
 func (s *Store) ApplyRestoredState(now time.Time, audit *AuditEvent) (RestoreReport, error) {
+	return s.applyRestoredState(now, audit, true)
+}
+
+// ApplyRestoredStateUnmarked is ApplyRestoredState for a database that other servers may be using:
+// its logouts don't say that a restore is the cause (restoredLogoutsVersion).
+func (s *Store) ApplyRestoredStateUnmarked(now time.Time, audit *AuditEvent) (RestoreReport, error) {
+	return s.applyRestoredState(now, audit, false)
+}
+
+func (s *Store) applyRestoredState(now time.Time, audit *AuditEvent, mark bool) (RestoreReport, error) {
 	var report RestoreReport
 	err := s.auditedTx(audit, func(tx *sql.Tx) (err error) {
-		report, err = s.applyRestoredStateTx(tx, now, audit)
+		report, err = s.applyRestoredStateTx(tx, now, audit, mark)
 		return err
 	})
 	return report, err
 }
 
 // applyRestoredStateTx is ApplyRestoredState inside the caller's transaction; the caller
-// records audit after it.
-func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (RestoreReport, error) {
+// records audit after it. mark is true only when no other server can be using the database.
+func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEvent, mark bool) (RestoreReport, error) {
 	report := RestoreReport{}
 	var err error
 	report.HeldOrgs, err = holdRestoredOrgsTx(tx, now, audit)
@@ -147,13 +158,21 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		// access, so re-announcing one is safe; a login already announced is not
 		// queued twice. The new ones say that the restore is why (restoredLogout); one that
 		// was owed before had another cause and keeps it.
+		session := `CASE WHEN ` + ownAppAccessSQL("cs.user_id", "cs.client_id") + ` THEN '` + restoredLogout + `' ELSE '' END`
+		if !mark {
+			// Also those that the snapshot has from an earlier restore: the apps hear of them again.
+			session = `''`
+			if err := settleLogoutReasonTx(tx, now, logoutPasswordChange, restoredLogoutSQL); err != nil {
+				return err
+			}
+		}
 		paused, err := endKeptLoginsTx(tx, now)
 		if err != nil {
 			return err
 		}
 		res, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, reason, session_id, status, attempts, next_attempt_at, created_at, updated_at)
  SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, `+signInAgainSQL("cs.user_id", "cs.client_id")+`,
- CASE WHEN `+ownAppAccessSQL("cs.user_id", "cs.client_id")+` THEN '`+restoredLogout+`' ELSE '' END, 'queued', 0, ?, ?, ?
+ `+session+`, 'queued', 0, ?, ?, ?
  FROM oidc_client_sessions cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
  WHERE c.had_logout_receiver
  AND NOT EXISTS (SELECT 1 FROM logout_deliveries d WHERE d.client_id=cs.client_id AND d.sid=cs.sid AND d.status<>'delivered')`, now, now, now)
@@ -172,7 +191,9 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		}
 		// Claims the capsule's server held are not this server's: every capsule is taken
 		// under the backup lease, which would otherwise refuse a backup here for hours.
-		for _, q := range []string{`DELETE FROM leases`, `DELETE FROM rate_limits`, `UPDATE alert_deliveries SET lease_until_ms=0`} {
+		for _, q := range []string{`DELETE FROM leases`, `DELETE FROM rate_limits`, `UPDATE alert_deliveries SET lease_until_ms=0`,
+			// What became of mail sent before the backup isn't asked again.
+			`UPDATE mail_results SET result='` + MailUnknown + `' WHERE result=''`} {
 			if _, err := tx.Exec(q); err != nil {
 				return err
 			}
