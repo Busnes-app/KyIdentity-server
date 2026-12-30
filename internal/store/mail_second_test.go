@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // secondFixture is an organisation's account with a way to give it codes and links.
@@ -20,6 +22,8 @@ type secondFixture struct {
 func newSecondFixture(t *testing.T) (*secondFixture, func()) {
 	s, cleanup := setupTestStore(t)
 	f := &secondFixture{t: t, s: s, user: createTestUserNamed(t, s, "ada").ID}
+	erasureOrg(t, s, "leaving", map[string]string{"kid": "active"})
+	tenancyExec(t, s, `UPDATE orgs SET status='suspended' WHERE id='leaving'`)
 	mustExec(t, s, `INSERT INTO recovery_contacts(org_id,user_id,kind,id,sealed,digest,verified_at) VALUES(?,?,'email','contact','sealed','digest',1)`, DefaultOrgID, f.user)
 	return f, cleanup
 }
@@ -41,7 +45,7 @@ func (f *secondFixture) send(sort string, left time.Duration) (operation, proof 
 		}
 		mustExec(f.t, f.s, `INSERT INTO recovery_proofs(id,org_id,user_id,purpose,kind,contact_id,proof,expires_at,created_at) VALUES(?,?,?,?,'email',?,?,?,?)`, proof, DefaultOrgID, f.user, sort, contact, proof, until.Unix(), rowTime().Unix())
 	case "deletion":
-		mustExec(f.t, f.s, `INSERT INTO termination_grants(org_id,holder_id,revision,token_hash,expires_at) VALUES(?,?,1,?,?)`, DefaultOrgID, f.user, proof, until.Unix())
+		mustExec(f.t, f.s, `INSERT INTO termination_grants(org_id,holder_id,revision,token_hash,expires_at) SELECT id,account_holder_user_id,revision,?,? FROM orgs WHERE id='leaving'`, proof, until.Unix())
 	default:
 		f.t.Fatal(sort)
 	}
@@ -201,12 +205,16 @@ func TestSecondTryEndsWithItsCode(t *testing.T) {
 		{"reset", "contact replaced", `UPDATE recovery_proofs SET contact_id='another' WHERE proof=?`},
 		{"deletion", "used", `UPDATE termination_grants SET consumed=TRUE WHERE token_hash=?`},
 		{"deletion", "replaced", `UPDATE termination_grants SET token_hash='another' WHERE token_hash=?`},
+		{"deletion", "organisation changed", `UPDATE orgs SET revision=revision+1 WHERE id=(SELECT org_id FROM termination_grants WHERE token_hash=?)`},
+		{"deletion", "organisation active again", `UPDATE orgs SET status='active' WHERE id=(SELECT org_id FROM termination_grants WHERE token_hash=?)`},
+		{"deletion", "holder changed", `UPDATE orgs SET account_holder_user_id='leaving-kid' WHERE id=(SELECT org_id FROM termination_grants WHERE token_hash=?)`},
 		{"deletion", "expired", fmt.Sprintf(`UPDATE termination_grants SET expires_at=%d WHERE token_hash=?`, past.Unix())},
 	}
 	for _, c := range changes {
 		name := c.sort + " " + c.name
 		for _, swept := range []bool{false, true} {
 			mustExec(t, f.s, `DELETE FROM termination_grants`)
+			mustExec(t, f.s, `UPDATE orgs SET status='suspended',account_holder_user_id='leaving-holder' WHERE id='leaving'`)
 			op, proof := f.send(c.sort, 10*time.Minute)
 			if err := f.s.ForgetUsedSecondMail(); err != nil {
 				t.Fatal(err)
@@ -238,6 +246,34 @@ func TestSecondTryEndsWithItsCode(t *testing.T) {
 		if got := f.finish(op, MailUndelivered); got != "" || f.row(op) != SecondSkipped {
 			t.Errorf("%s about to expire: handed out %q, left %q", sort, got, f.row(op))
 		}
+	}
+}
+
+// A deletion code was mailed to the holder's address at the time. With another address it no
+// longer works, so its text isn't sent there and doesn't stay.
+func TestSecondTryEndsWithTheHoldersAddress(t *testing.T) {
+	f, cleanup := newSecondFixture(t)
+	defer cleanup()
+	edit := func(change func(*User)) {
+		t.Helper()
+		if _, err := f.s.Org(OrgID{"leaving"}).EditUser("leaving-holder", &AuditEvent{ID: uuid.NewString(), Action: "user.updated", Outcome: "success", CreatedAt: rowTime()}, func(u *User) (bool, error) {
+			change(u)
+			return false, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op, _ := f.send("deletion", 10*time.Minute)
+	edit(func(u *User) { u.DisplayName = "Another Name" })
+	if err := f.s.ForgetUsedSecondMail(); err != nil || f.row(op) != "+text" {
+		t.Fatalf("after another change: %v, %q", err, f.row(op))
+	}
+	edit(func(u *User) { u.Email = "new-address@test.invalid" })
+	if err := f.s.ForgetUsedSecondMail(); err != nil || f.row(op) != "" {
+		t.Fatalf("after a new address: %v, %q", err, f.row(op))
+	}
+	if got := f.finish(op, MailUndelivered); got != "" || f.row(op) != SecondSkipped {
+		t.Fatalf("handed out %q, left %q", got, f.row(op))
 	}
 }
 
