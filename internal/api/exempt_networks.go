@@ -103,12 +103,13 @@ func (m *MiddlewareManager) spendOffice(addr netip.Addr, list *netallow.List, bu
 // allowSecondFactor is allowPerIP for a second-factor route whose body carries the mfaToken
 // the server issued after the password. On a multi-tenant install a listed network is exempt
 // only when that token names a staff account; any other token, or none, spends the per-IP
-// bucket as from an unlisted address. The lookup has an allowance of its own, so a listed
-// address cannot buy unlimited reads with made-up tokens.
+// bucket as from an unlisted address. All listed networks share one allowance of lookups per
+// bucket and process, so made-up tokens cannot buy unlimited reads, from however many
+// addresses; once it is spent, staff meet the per-IP limit too.
 func (m *MiddlewareManager) allowSecondFactor(r *http.Request, bucket string, maxTokens, refillRate float64) bool {
 	if m.multiTenant {
 		if addr, list, ok := m.listedIP(r); ok && m.staffToken != nil &&
-			m.allowLocal(bucket+":office_lookup:"+m.rateLimitIP(r), officeBudget, officeBudget/60.0, m.now()) &&
+			m.allowLocal(bucket+":office_lookup", officeBudget, officeBudget/60.0, m.now()) &&
 			m.staffToken(peekMFAToken(r)) && m.spendOffice(addr, list, bucket) {
 			return true
 		}

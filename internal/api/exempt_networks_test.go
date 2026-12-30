@@ -603,9 +603,12 @@ func TestHostedExemptNetworkNeedsAStaffToken(t *testing.T) {
 		{"/api/auth/mfa/webauthn/verify", 10}, {"/api/auth/mfa/push/poll", 120},
 	}
 	next := 30
-	// through sends one token to a route from a fresh listed address until it is limited.
+	// through sends one token to a route from a fresh listed address until it is limited. Each
+	// run gets its own minute, because all listed addresses share the token lookups.
 	through := func(path, token string, n int) int {
 		next++
+		later := m.now().Add(time.Minute)
+		m.now = func() time.Time { return later }
 		ip := fmt.Sprint("203.0.113.", next)
 		return admitted(n, func() bool {
 			return !limited(anonPostFrom(t, srv, ip, path, map[string]string{"mfaToken": token, "challengeId": "c"}))
@@ -650,22 +653,23 @@ func TestHostedExemptNetworkNeedsAStaffToken(t *testing.T) {
 	}
 }
 
-// Made-up tokens from a listed address of a multi-tenant install buy a bounded number of reads.
+// Made-up tokens from the listed addresses of a multi-tenant install together buy a bounded number of reads.
 func TestHostedStaffTokenLookupsAreBounded(t *testing.T) {
 	t.Parallel()
 	m := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
 	now := time.Now()
 	m.now = func() time.Time { return now }
-	list, err := m.combineExemptNetworks(officeRange)
+	listed := []string{officeIP, "[2001:db8:1:1::1]", "[2001:db8:1:2::1]"}
+	list, err := m.combineExemptNetworks(officeRange + ",2001:db8:1::/48")
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.exempt.Store(&exemptNetworks{list: list})
 	lookups := 0
 	m.multiTenant, m.staffToken = true, func(string) bool { lookups++; return false }
-	for range 2 * officeBudget {
+	for i := range 2 * officeBudget {
 		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"mfaToken":"x"}`))
-		r.RemoteAddr = officeIP + ":41000"
+		r.RemoteAddr = listed[i%len(listed)] + ":41000"
 		m.allowSecondFactor(r, "mfa", 10, 0.2)
 	}
 	if lookups != officeBudget {
