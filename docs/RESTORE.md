@@ -488,9 +488,10 @@ The list is complete only if the command ends without an error and the file has 
 an error it removes the file. It refuses a client ID it doesn't know, a file that exists, and on
 PostgreSQL other sessions of the same role. Delete the file when you are done with it.
 
-If `carry-keyrings` listed an account as `delete_again` and the app misses its key, start KyIdentity,
-delete the account, choose *Erase now*, stop KyIdentity and write the list again. The person is then
-`erased`.
+**If the app misses a key, keep the app and KyIdentity stopped.** Don't start KyIdentity to repair it:
+whoever signs in without their key gets a new one. The next list then shows that person as `live`,
+though the new key doesn't open the old data. One cause is an account that `carry-keyrings` listed as
+`delete_again`.
 
 ## Multi-tenant restore: reconcile organisations before reopening
 
