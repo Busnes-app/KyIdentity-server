@@ -71,6 +71,7 @@ func TestBusyAppWhileTheReasonGoes(t *testing.T) {
 	f.refused(f.appLogout().ID, time.Hour)
 	d := f.next()
 	f.disable()
+	tenancyExec(t, f.s, `DELETE FROM logout_deliveries WHERE client_id='other'`) // due at the same moment
 	f.finish(d, &LogoutBusy{Err: errBusy})
 	got, _ := f.row(d.ID)
 	if got.Status != "queued" || got.Attempts != 0 || time.Until(got.NextAttemptAt) > 0 || time.Since(got.UpdatedAt) > time.Minute {

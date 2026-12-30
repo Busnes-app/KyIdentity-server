@@ -30,7 +30,7 @@ func OpenReadOnlyStore(databaseURL, path, app string) (*Store, error) {
 	if databaseURL == "" {
 		return OpenInstallerStore(path, true)
 	}
-	named, err := withApplicationName(databaseURL, app)
+	named, err := WithApplicationName(databaseURL, app)
 	if err != nil {
 		return nil, err
 	}
