@@ -150,7 +150,7 @@ func TestMailResultsKeepNobody(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	if cols, err := rows.Columns(); err != nil || strings.Join(cols, " ") != "operation_id kind sent_at next_check result result_at" {
+	if cols, err := rows.Columns(); err != nil || strings.Join(cols, " ") != "operation_id kind sent_at next_check result result_at wait_until" {
 		t.Fatalf("columns %v %v", cols, err)
 	}
 }

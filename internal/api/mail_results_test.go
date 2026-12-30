@@ -132,11 +132,38 @@ func TestMailChecks(t *testing.T) {
 	if reads != 1 || result(gone) != "" || c.failing() {
 		t.Fatalf("429: %d reads, %q, failing %v", reads, result(gone), c.failing())
 	}
+	// Nor does any other server ask, or this one after a restart; a message sent since waits too.
+	add(9, 30)
+	newChecks().pass(t.Context())
+	if reads != 1 {
+		t.Fatalf("%d reads: another server did not wait", reads)
+	}
+	if err := ps.srv.store.FinishMailResult(operationNumber(9), store.MailUnknown); err != nil {
+		t.Fatal(err)
+	}
+	waited := func() {
+		t.Helper()
+		var left int
+		if err := db.QueryRow(`SELECT MAX(wait_until)-unixepoch() FROM mail_results`).Scan(&left); err != nil || left < 100 || left > 300 {
+			t.Fatalf("the wait ends in %d s (%v)", left, err)
+		}
+		if _, err := db.Exec(`UPDATE mail_results SET wait_until=unixepoch()-1 WHERE wait_until IS NOT NULL`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waited()
 	now = now.Add(121 * time.Second)
+	retryAfter = "" // then the default
 	c.pass(t.Context())
 	if reads != 2 {
 		t.Fatalf("%d reads after the wait", reads)
 	}
+	due()
+	newChecks().pass(t.Context())
+	if reads != 2 {
+		t.Fatalf("%d reads: another server did not keep the default wait", reads)
+	}
+	waited()
 
 	// No answer: one read per pass, and failing only after 15 minutes.
 	c, status, reads = newChecks(), http.StatusBadGateway, 0

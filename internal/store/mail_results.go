@@ -24,8 +24,9 @@ const mailResultKept = 7 * 24 * time.Hour
 // purpose. Add neither.
 func migrateMailResults(tx *sql.Tx) error {
 	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS mail_results (
- operation_id TEXT PRIMARY KEY, kind TEXT NOT NULL, sent_at BIGINT NOT NULL, next_check BIGINT NOT NULL, result TEXT NOT NULL DEFAULT '', result_at BIGINT);
+ operation_id TEXT PRIMARY KEY, kind TEXT NOT NULL, sent_at BIGINT NOT NULL, next_check BIGINT NOT NULL, result TEXT NOT NULL DEFAULT '', result_at BIGINT, wait_until BIGINT);
  CREATE INDEX IF NOT EXISTS mail_results_due ON mail_results(next_check) WHERE result='';
+ CREATE INDEX IF NOT EXISTS mail_results_wait ON mail_results(wait_until) WHERE wait_until IS NOT NULL;
  CREATE INDEX IF NOT EXISTS mail_results_sent ON mail_results(sent_at);`)
 	return err
 }
@@ -43,7 +44,7 @@ func (s *Store) RecordMailResult(kind, operation string) error {
 // ClaimMailResult is the next message to ask about and how long ago it was sent; "" when none is
 // due. Claiming sets the next time first, so no other server asks for the same one, and one whose
 // server stops comes up again: 20 and 40 seconds after sending, 1, 2, 5 and 15 minutes, then
-// hourly, and last after 24 hours.
+// hourly, and last after 24 hours. While PauseMailResults holds, none is due for any server.
 func (s *Store) ClaimMailResult() (operation string, age time.Duration, err error) {
 	var seconds int64
 	err = s.atomicDB().QueryRow(`UPDATE mail_results SET next_check=CASE
@@ -51,12 +52,20 @@ func (s *Store) ClaimMailResult() (operation string, age time.Duration, err erro
  WHEN unixepoch()-sent_at<105 THEN sent_at+120 WHEN unixepoch()-sent_at<285 THEN sent_at+300
  WHEN unixepoch()-sent_at<885 THEN sent_at+900
  WHEN unixepoch()-sent_at BETWEEN 82800 AND 86399 THEN sent_at+86400 ELSE unixepoch()+3600 END
- WHERE operation_id=(SELECT operation_id FROM mail_results WHERE result='' AND next_check<=unixepoch() ORDER BY next_check LIMIT 1`+s.skipLockedSQL()+`)
+ WHERE operation_id=(SELECT operation_id FROM mail_results WHERE result='' AND next_check<=unixepoch()
+  AND NOT EXISTS(SELECT 1 FROM mail_results w WHERE w.wait_until>unixepoch()) ORDER BY next_check LIMIT 1`+s.skipLockedSQL()+`)
  RETURNING operation_id, unixepoch()-sent_at`).Scan(&operation, &seconds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, nil
 	}
 	return operation, time.Duration(seconds) * time.Second, err
+}
+
+// PauseMailResults keeps every server from asking for wait, as Twilio's answer about operation
+// told one of them. It is kept with that message, so a restart doesn't end it.
+func (s *Store) PauseMailResults(operation string, wait time.Duration) error {
+	_, err := s.atomicDB().Exec(`UPDATE mail_results SET wait_until=unixepoch()+? WHERE operation_id=?`, int64((wait+time.Second-1)/time.Second), operation)
+	return err
 }
 
 // FinishMailResult keeps the first final result; a restore's stays.
