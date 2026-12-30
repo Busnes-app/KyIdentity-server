@@ -1000,8 +1000,9 @@ only. It has its own limit per client (500 burst, 50 a second), inside the clien
 - `org_active`: the organisation is open. `org_held`: a KyIdentity restore holds it until staff
   release it. `person_active`: the account is active and hasn't ended. `may_open`: the person may
   open the calling app, and the organisation is open. It is `false` while the person must choose a
-  new password, or hasn't set up a two-step sign-in that is required and whose deadline has
-  passed; a sign-in that is only good for an export doesn't count. `org_admin`: the person is an
+  new password, hasn't set up a two-step sign-in that is required and whose deadline has passed,
+  or lacks the second factor or passkey the calling app itself requires (one their organisation
+  permits); a sign-in that is only good for an export doesn't count. `org_admin`: the person is an
   active administrator of this organisation. In a customer organisation that is the account
   holder, in the staff organisation a KyIdentity administrator.
 - `200` always has exactly these five booleans, read together from the database, never from a cache.
