@@ -165,11 +165,12 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 			verify = c.Verify.FingerprintValue()
 		}
 		values = append(values, [2]string{"KYIDENTITY_VERIFY_FILE", verify})
-		email := ""
+		email, smtp, dkim := "", "", ""
 		if c.Email != nil {
 			email = c.Email.KeySID + "|" + c.Email.secret + "|" + c.Email.From
+			smtp, dkim = c.Email.fallbackSMTP, c.Email.fallbackDKIM
 		}
-		values = append(values, [2]string{EmailKeySIDFileEnv, email})
+		values = append(values, [2]string{EmailKeySIDFileEnv, email}, [2]string{EmailFallbackSMTPFileEnv, smtp}, [2]string{EmailFallbackDKIMFileEnv, dkim})
 		purge := ""
 		for _, k := range c.PurgeKeys.Public() {
 			purge += k.Line() + "\n"

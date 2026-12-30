@@ -1188,6 +1188,11 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 			return nil, err
 		}
 	}
+	if current.Email != u.Email {
+		if err := expireTerminationGrantTx(tx, org, u.ID); err != nil {
+			return nil, err
+		}
+	}
 	if moved || u.EmailUnsettled && !current.EmailUnsettled {
 		// A new address is unproven, and a link mailed to the old one must not act on it. One
 		// that the account may have left proves nothing any more either.

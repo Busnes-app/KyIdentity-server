@@ -54,6 +54,7 @@ var restoredCleared = []string{
 	"sync_delivery_attempts",
 	"recovery_proofs",
 	"recovery_outbox",
+	"mail_second_tries",
 }
 
 const restoredReason = "superseded by a restore; reconcile the connector to re-derive the work"
@@ -190,7 +191,9 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		}
 		// Claims the capsule's server held are not this server's: every capsule is taken
 		// under the backup lease, which would otherwise refuse a backup here for hours.
-		for _, q := range []string{`DELETE FROM leases`, `DELETE FROM rate_limits`, `UPDATE alert_deliveries SET lease_until_ms=0`} {
+		for _, q := range []string{`DELETE FROM leases`, `DELETE FROM rate_limits`, `UPDATE alert_deliveries SET lease_until_ms=0`,
+			// What became of mail sent before the backup isn't asked again.
+			`UPDATE mail_results SET result='` + MailUnknown + `' WHERE result=''`} {
 			if _, err := tx.Exec(q); err != nil {
 				return err
 			}

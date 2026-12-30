@@ -84,6 +84,10 @@ type Server struct {
 	recoveryMail func() (func(to, subject, body string) error, error)
 	// email, when set, sends the recovery queue's mail through Twilio Email, fenced per message.
 	email mail.DeliverySender
+	// mailChecks looks up what became of the mail Twilio Email accepted; nil without it.
+	mailChecks *mailChecks
+	// second keeps queued mail for its second try; nil without one.
+	second *mail.Second
 	// hosted selects Krotri display copy on the guided page; it follows the build tag.
 	hosted bool
 	// office is customer office networks (office_networks.go).
@@ -148,6 +152,8 @@ func NewServer(
 	srv.mailSource = mail.RuntimeSource(s, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP, email)
 	if email != nil {
 		srv.email = email
+		srv.second = email.Second(cfg.EncryptionKey)
+		srv.mailChecks = &mailChecks{store: s, email: email, second: srv.second, now: time.Now}
 	}
 	srv.office = newOfficeNetworks(cfg, s, auditLogger, mm, srv.mailSource)
 	srv.recoveryMail = func() (func(to, subject, body string) error, error) {
@@ -155,7 +161,7 @@ func NewServer(
 		if err != nil || settings == nil {
 			return nil, err
 		}
-		return settings.Send, nil
+		return settings.For(mail.Recovery), nil
 	}
 	if cfg.Verify != nil {
 		var err error

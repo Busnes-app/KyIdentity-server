@@ -122,3 +122,56 @@ func TestEmailParticipatesInReplicaFingerprint(t *testing.T) {
 		t.Fatalf("rotated secret reported %v", diff)
 	}
 }
+
+func TestEmailFallback(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "smtp.json")
+	if err := os.WriteFile(file, []byte(`{"password":"hidden"}`), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(t.TempDir(), "dkim.json")
+	if err := os.WriteFile(key, []byte(`{"private_key":"hidden"}`), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	for _, half := range [][2]string{{file, ""}, {"", key}} {
+		t.Setenv(EmailFallbackSMTPFileEnv, half[0])
+		t.Setenv(EmailFallbackDKIMFileEnv, half[1])
+		if _, err := loadEmail("multi", nil); err == nil || !strings.Contains(err.Error(), "together") {
+			t.Fatalf("half a second way: %v", err)
+		}
+	}
+	t.Setenv(EmailFallbackSMTPFileEnv, file)
+	if _, err := loadEmail("multi", nil); err == nil || !strings.Contains(err.Error(), EmailFallbackSMTPFileEnv) {
+		t.Fatalf("without Twilio Email: %v", err)
+	}
+	emailFiles(t)
+	c, err := loadEmail("multi", nil)
+	if err != nil || c.FallbackSMTP() != `{"password":"hidden"}` || c.FallbackDKIM() != `{"private_key":"hidden"}` {
+		t.Fatalf("%v", err)
+	}
+	if raw, _ := json.Marshal(c); strings.Contains(string(raw), "hidden") {
+		t.Fatal("the password is in the printed settings")
+	}
+	for path, env := range map[string]string{file: EmailFallbackSMTPFileEnv, key: EmailFallbackDKIMFileEnv} {
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadEmail("multi", nil); err == nil || !strings.Contains(err.Error(), env) || strings.Contains(err.Error(), "hidden") {
+			t.Fatalf("a file everybody may read: %v", err)
+		}
+		if err := os.Chmod(path, 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, k := replicaConfig(t)
+	r.Tenancy, r.Email = "multi", &EmailConfig{KeySID: emailSIDForTest, From: emailFromForTest, secret: "one"}
+	base := fingerprint(t, r, k)
+	r.Email.fallbackSMTP = "{}"
+	if diff := DiffFingerprint(base, fingerprint(t, r, k)); !slices.Equal(diff, []string{EmailFallbackSMTPFileEnv}) {
+		t.Fatalf("another second way reported %v", diff)
+	}
+	base = fingerprint(t, r, k)
+	r.Email.fallbackDKIM = "{}"
+	if diff := DiffFingerprint(base, fingerprint(t, r, k)); !slices.Equal(diff, []string{EmailFallbackDKIMFileEnv}) {
+		t.Fatalf("another DKIM key reported %v", diff)
+	}
+}
