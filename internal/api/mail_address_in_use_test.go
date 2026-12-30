@@ -79,32 +79,37 @@ func TestMailboxAddressRouteKeepsMailsAddress(t *testing.T) {
 	}
 }
 
-// Staff are told why an address stays that Calendar's encryption is tied to.
-func TestMailboxAddressRouteKeepsCalendarsAddress(t *testing.T) {
+// Staff are told which app the address stays for.
+func TestMailboxAddressRouteKeepsAnAppsAddress(t *testing.T) {
 	t.Parallel()
-	srv, db, _, _, cookie, cleanup := multiMailboxServer(t)
-	defer cleanup()
-	org, err := store.CreateOrgForTest(db, "customer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := newOrgUser(t, db, org, "user")
-	execRaw(t, srv, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('cal','Calendar','suite_webhook','https://cal.test/cb','x','active')`)
-	if err := db.CreateOAuthClient(&store.OAuthClient{ID: "kycalendar", ClientName: "Calendar", ClientType: "public", RedirectURIsJSON: `["https://cal.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
-		t.Fatal(err)
-	}
-	execRaw(t, srv, `DELETE FROM app_registry WHERE system_id='cal'`)
-	execRaw(t, srv, `UPDATE app_registry SET system_id='cal' WHERE client_id='kycalendar'`)
-	execRaw(t, srv, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES('`+org.String()+`','cal','`+u.ID+`','user',TRUE,TRUE,1)`)
-	for _, tc := range []struct {
-		address string
-		code    int
-		want    string
-	}{{"first", http.StatusOK, `"first@example.com"`}, {"second", http.StatusConflict, `"calendar_address_in_use"`}} {
-		res := staffCall(t, srv, "PUT", "/api/admin/users/"+u.ID+"/mailbox-address", cookie, org.String(), `{"mailboxAddress":"`+tc.address+`@example.com"}`)
-		if res.Code != tc.code || !strings.Contains(res.Body.String(), tc.want) {
-			t.Errorf("%s: %d %s", tc.address, res.Code, res.Body)
-		}
+	for client, refusal := range map[string]string{"kycalendar": "calendar_address_in_use", "kyvault": "vault_address_in_use"} {
+		t.Run(client, func(t *testing.T) {
+			t.Parallel()
+			srv, db, _, _, cookie, cleanup := multiMailboxServer(t)
+			defer cleanup()
+			org, err := store.CreateOrgForTest(db, "customer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := newOrgUser(t, db, org, "user")
+			execRaw(t, srv, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('app','App','suite_webhook','https://app.test/cb','x','active')`)
+			if err := db.CreateOAuthClient(&store.OAuthClient{ID: client, ClientName: "App", ClientType: "public", RedirectURIsJSON: `["https://app.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+				t.Fatal(err)
+			}
+			execRaw(t, srv, `DELETE FROM app_registry WHERE system_id='app'`)
+			execRaw(t, srv, `UPDATE app_registry SET system_id='app' WHERE client_id='`+client+`'`)
+			execRaw(t, srv, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES('`+org.String()+`','app','`+u.ID+`','user',TRUE,TRUE,1)`)
+			for _, tc := range []struct {
+				address string
+				code    int
+				want    string
+			}{{"first", http.StatusOK, `"first@example.com"`}, {"second", http.StatusConflict, `"` + refusal + `"`}} {
+				res := staffCall(t, srv, "PUT", "/api/admin/users/"+u.ID+"/mailbox-address", cookie, org.String(), `{"mailboxAddress":"`+tc.address+`@example.com"}`)
+				if res.Code != tc.code || !strings.Contains(res.Body.String(), tc.want) {
+					t.Errorf("%s: %d %s", tc.address, res.Code, res.Body)
+				}
+			}
+		})
 	}
 }
 

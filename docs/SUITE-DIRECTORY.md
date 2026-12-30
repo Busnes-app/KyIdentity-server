@@ -627,10 +627,12 @@ second `emails` entry:
   with `409 mail_address_in_use`. Setting the first address and correcting one before that
   works, unless the member signs in with that address, whatever confirmed it
   (`409 mailbox_signs_in`): the sign-in address stays, and its mail would no longer reach them. The runbook says how to settle a change from before schema version 66.
-- **It stays while Calendar has the member too.** KyCalendar's keys are signed for the address.
-  Once the connector linked to the `kycalendar` app has a record of the member, also a disabled
-  one or one who lost the app, a change gets `409 calendar_address_in_use` (or
-  `mail_address_in_use` if Mail has them as well). Setting the first address always works.
+- **It stays while Calendar or Vault has the member too.** KyCalendar's keys are signed for the
+  address, and KyVault keeps the first one for good. Once the connector linked to the
+  `kycalendar` or `kyvault` app has a record of the member, also a disabled one or one who lost
+  the app, a change gets `409 calendar_address_in_use` or `409 vault_address_in_use`. With
+  several apps the answer names one: Mail, then Calendar, then Vault. Setting the first address
+  is never refused for this.
 - KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
   its connector has a record of the account, a new email is refused with `mail_address_in_use`
   until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether

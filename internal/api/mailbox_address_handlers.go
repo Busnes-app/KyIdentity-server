@@ -42,6 +42,8 @@ func (h *AdminHandler) PutMailboxAddress(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, http.StatusConflict, "mail_address_in_use", "The address was not changed. This person already uses Mail, and Mail can't move a mailbox to another address yet: they would get no mail and could not open it.")
 	case errors.Is(err, store.ErrCalendarAddressInUse):
 		writeAPIError(w, http.StatusConflict, "calendar_address_in_use", "The address was not changed. This person already uses Calendar, and the address can't be changed any more, because Calendar's encryption is tied to it.")
+	case errors.Is(err, store.ErrVaultAddressInUse):
+		writeAPIError(w, http.StatusConflict, "vault_address_in_use", "The address was not changed. This person already uses Vault, and the address can't be changed any more, because Vault keeps a person's first address for good.")
 	case errors.Is(err, store.ErrMailboxSignsIn):
 		writeAPIError(w, http.StatusConflict, "mailbox_signs_in", "The address was not changed. This person signs in with it, and the sign-in address can't move along: it would no longer be confirmed, and apps could refuse them.")
 	case errors.Is(err, store.ErrMailboxAddressTaken), errors.Is(err, store.ErrReservedName):
