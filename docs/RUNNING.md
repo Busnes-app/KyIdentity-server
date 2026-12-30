@@ -599,7 +599,9 @@ arrive (15 for a KyDrive record entry), after which the answer is `408 request_t
 When too many bodies are arriving at once, in total or from one address, a slow one
 makes way or the new one is refused, with `503 server_busy` and `Retry-After: 1`.
 `kyidentity_request_bodies_late_total` and `kyidentity_request_bodies_refused_total`
-count the two.
+count the two. Purge orders are apart from this: they have three places of their own
+([SUITE-DIRECTORY.md](SUITE-DIRECTORY.md)) and 15 seconds, and one that comes too late is
+refused with `400`.
 
 For a three-replica test against 32 session-mode PgBouncer slots, open budget 9 and
 atomic share 4 give each replica 3 writer, 2 reader, 4 atomic and 1 readiness connection

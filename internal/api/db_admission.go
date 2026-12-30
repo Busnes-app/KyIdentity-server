@@ -59,15 +59,16 @@ func (a *dbAdmission) during(w http.ResponseWriter, r *http.Request, work func(*
 
 // purgeQueue is the purge order route's own. The route holds one of the slots that every
 // other request needs only while it uses the database (db; nil: no limit), never while it
-// reads a body, waits or signs. places bounds the bodies in memory; one request at a time
-// signs, which takes about a second. Only KyPost gets as far as places.
+// reads a body, waits or signs. places bounds the bodies in memory; one request at a time has its
+// body checked, and one signs, which takes about a second. Only KyPost gets as far as places.
 type purgeQueue struct {
-	db, places, signing *dbAdmission
+	db, places, checking, signing *dbAdmission
 }
 
 func newPurgeQueue(db *dbAdmission) purgeQueue {
-	q := purgeQueue{db: db, places: newDBAdmissionWithQueue(3, 0), signing: newDBAdmissionWithQueue(1, 2)}
-	q.signing.wait = 10 * time.Second // below requestDeadline
+	q := purgeQueue{db: db, places: newDBAdmissionWithQueue(3, 0), checking: newDBAdmissionWithQueue(1, 2),
+		signing: newDBAdmissionWithQueue(1, 2)}
+	q.checking.wait, q.signing.wait = 10*time.Second, 10*time.Second // below requestDeadline
 	return q
 }
 

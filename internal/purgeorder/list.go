@@ -47,7 +47,7 @@ func ParseList(raw []byte) (List, error) {
 			if len(l.Issuers) == 0 || l.Issuers[len(l.Issuers)-1] != f[1] {
 				l.Issuers = append(l.Issuers, f[1])
 			}
-			l.Subjects = append(l.Subjects, f[2])
+			l.Subjects = append(l.Subjects, strings.Clone(f[2])) // not the whole line
 		default:
 			return List{}, errList
 		}

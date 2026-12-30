@@ -169,17 +169,29 @@ func wholeBody(r *http.Request) ([]byte, error) {
 	return readWhole(r)
 }
 
-// readWhole reads r's body, into a buffer of its declared size if that is within the limit.
+// readWhole reads r's body into one buffer: of its declared size, else of its limit, since a
+// buffer that grows takes more than the limit for a moment. A GET's keeps only its first byte: no
+// handler uses more, and those that refuse a body still see that there is one.
 func readWhole(r *http.Request) ([]byte, error) {
-	if n := r.ContentLength; n > 0 && n <= requestBodyLimit(r) {
-		body := make([]byte, n)
-		got, err := io.ReadFull(r.Body, body)
-		if err == nil { // net/http ends the body, and starts to watch the connection, at EOF
-			_, err = io.Copy(io.Discard, r.Body)
-		}
-		return body[:got], err
+	size := requestBodyLimit(r)
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		size = 1
+	} else if n := r.ContentLength; n > 0 && n < size {
+		size = n
 	}
-	return io.ReadAll(r.Body)
+	body, n := make([]byte, size), 0
+	for n < len(body) {
+		got, err := r.Body.Read(body[n:])
+		n += got
+		if err == io.EOF {
+			return body[:n], nil
+		} else if err != nil {
+			return body[:n], err
+		}
+	}
+	// net/http ends the body, and starts to watch the connection, at EOF.
+	_, err := io.Copy(io.Discard, r.Body)
+	return body, err
 }
 
 // bodyInMemory is a body that bodyQueue has read; data is all of it.

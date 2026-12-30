@@ -2,16 +2,21 @@ package api
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
@@ -388,9 +393,38 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 	same := func(b []byte) func() []byte { return func() []byte { return b } }
 	const ordinaryWork, purgeWork, entryWork = 1 << 20, 20 << 20, 8 << 20
 	measure("an ordinary body", same(l.ordinary), http.StatusBadRequest, maxRequestBody, ordinaryWork)
+	measure("one without a declared size", same(chunked(l.ordinary)), http.StatusBadRequest, maxRequestBody, ordinaryWork)
 	measure("a form", same(l.form), http.StatusBadRequest, maxRequestBody, ordinaryWork)
 	measure("a purge order", same(l.purge), http.StatusConflict, maxPurgeOrderBody, purgeWork)
 	measure("a record entry", l.entry, http.StatusOK, seenHeadsMaxBody, entryWork)
+
+	// An order that has been checked needs no more than its place, whose body is gone by then,
+	// neither while it waits to be signed nor while it is.
+	live := func() int {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.GC() // what pools kept
+		runtime.ReadMemStats(&m)
+		return int(m.HeapAlloc)
+	}
+	srv.purge.signing.active <- struct{}{}
+	before, answered := live(), make(chan int, 1)
+	go func() { answered <- sendRaw(addr, l.purge) }()
+	for deadline := time.Now().Add(20 * time.Second); len(srv.purge.signing.waiting) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the order does not wait to be signed")
+		}
+	}
+	waits, status := live()-before, 0
+	signs := waits + peakMemory(func() { <-srv.purge.signing.active; status = <-answered })
+	runtime.KeepAlive(l) // else the request itself, once sent, hides as much
+	t.Logf("a checked purge order: %d, %d KiB while it waits, %d KiB at most after that", status, waits>>10, signs>>10)
+	if status != http.StatusConflict {
+		t.Errorf("a purge order that waited: status %d", status)
+	}
+	if signs > maxPurgeOrderBody && !raceDetector {
+		t.Errorf("a checked purge order: %d KiB, want at most its body's %d", signs>>10, maxPurgeOrderBody>>10)
+	}
 
 	const program, hash = 40 << 20, 64 << 20                     // code, stacks and tables; one Argon2id call outside tests
 	for _, pod := range []struct{ limit, inflight, hashes int }{ // hashes as TestArgonSlotsFitMemoryLimit has them
@@ -399,12 +433,71 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 		conns := connLimit(pod.inflight, int64(pod.limit)) + spareConns + maxPlatformConns + 4
 		bodies := (srv.bodies.places+platformBodies+2*pod.inflight)*maxRequestBody + pod.inflight*ordinaryWork +
 			srv.largeBodies.places*seenHeadsMaxBody + cap(srv.largeWork.active)*entryWork +
-			cap(srv.purge.places.active)*maxPurgeOrderBody + cap(srv.purge.signing.active)*purgeWork
+			cap(srv.purge.places.active)*maxPurgeOrderBody + cap(srv.purge.checking.active)*purgeWork
 		total := pod.hashes*hash + conns*(connMemory+connHeader) + program + rest + bodies
 		t.Logf("%d requests at once: bodies %d, all %d of %d MiB", pod.inflight, bodies>>20, total>>20, pod.limit>>20)
 		if total > pod.limit {
 			t.Errorf("%d requests at once: %d MiB, more than the pod's %d", pod.inflight, total>>20, pod.limit>>20)
 		}
+	}
+}
+
+// chunked is req without a Content-Length.
+func chunked(req []byte) []byte {
+	head, body, _ := bytes.Cut(req, []byte("\r\n\r\n"))
+	head = regexp.MustCompile(`(?i)content-length: \d+`).ReplaceAll(head, []byte("Transfer-Encoding: chunked"))
+	return fmt.Appendf(nil, "%s\r\n\r\n%x\r\n%s\r\n0\r\n\r\n", head, len(body), body)
+}
+
+// A body takes one buffer, of its limit at most, and a GET's takes none: a GET may wait in a
+// queue of its own, which TestTheMemoryOfAllBodies does not count.
+func TestABodyTakesOneBuffer(t *testing.T) {
+	const most = maxRequestBody
+	for _, c := range []struct {
+		method     string
+		sent       int
+		declared   int64
+		kept, room int
+		tooLarge   bool
+	}{
+		{"GET", most, most, 1, 1, false},
+		{"GET", most, -1, 1, 1, false},
+		{"HEAD", 10, 10, 1, 1, false},
+		{"GET", most + 1, -1, 1, 1, true},
+		{"POST", 10, 10, 10, 10, false},
+		{"POST", 10, -1, 10, most, false},
+		{"POST", most, -1, most, most, false},
+		{"POST", most + 1, -1, most, most, true},
+		{"POST", most + 1, most + 1, most, most, true},
+	} {
+		r := httptest.NewRequest(c.method, "/api/auth/pow", iotest.HalfReader(strings.NewReader(strings.Repeat("a", c.sent))))
+		r.ContentLength = c.declared
+		var body []byte
+		var err error
+		limitRequestBody(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { body, err = readWhole(r) })).
+			ServeHTTP(httptest.NewRecorder(), r)
+		_, tooLarge := errors.AsType[*http.MaxBytesError](err)
+		if len(body) != c.kept || cap(body) != c.room || tooLarge != c.tooLarge || err != nil && !tooLarge {
+			t.Errorf("%s of %d, declared %d: %d bytes in %d, %v", c.method, c.sent, c.declared, len(body), cap(body), err)
+		}
+	}
+	r := httptest.NewRequest("POST", "/", io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	if body, err := readWhole(r); string(body) != "abc" || err != io.ErrUnexpectedEOF {
+		t.Errorf("a body that breaks off: %q, %v", body, err)
+	}
+}
+
+// A GET whose handler refuses a body still does.
+func TestAGETWithABodyIsStillRefused(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", strings.NewReader("{}"))
+	w := httptest.NewRecorder()
+	newBodyQueue(1, 1, bodyTime).wrap(func(*http.Request) string { return "" }, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if keyringNoBody(w, r) {
+			t.Error("the body went unseen")
+		}
+	})).ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status %d", w.Code)
 	}
 }
 

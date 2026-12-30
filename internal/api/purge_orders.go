@@ -73,34 +73,44 @@ func (h *SuiteHandler) PurgeOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	h.purge.places.during(w, r, func(r *http.Request) {
 		body, err := readWhole(r)
-		// One order at a time is decoded, checked and signed; the others wait as they arrived.
-		h.purge.signing.during(w, r, func(r *http.Request) {
+		// One order at a time is decoded and checked, and one signed; the others wait as they
+		// arrived, or with their list's subjects only.
+		var list purgeorder.List
+		password := false
+		if !h.purge.checking.during(w, r, func(*http.Request) {
 			if err == nil {
-				if refusedPassword(w, body) {
+				if password = refusedPassword(w, body); password {
 					return
 				}
 				dec := json.NewDecoder(bytes.NewReader(body))
 				dec.DisallowUnknownFields()
 				err = dec.Decode(&req)
 			}
-			list, listErr := purgeorder.ParseList(req.List)
-			if err != nil || listErr != nil || !opaqueID.MatchString(req.OrgID) || !databaseID.MatchString(req.Database) ||
-				(req.Subject == "") != (req.Issuer == "") || req.Subject != "" && !opaqueID.MatchString(req.Subject) {
-				refuse(http.StatusBadRequest, "invalid_request", "")
+			if err == nil {
+				list, err = purgeorder.ParseList(req.List)
+			}
+			body, req.List = nil, nil
+		}) || password {
+			return
+		}
+		if err != nil || !opaqueID.MatchString(req.OrgID) || !databaseID.MatchString(req.Database) ||
+			(req.Subject == "") != (req.Issuer == "") || req.Subject != "" && !opaqueID.MatchString(req.Subject) {
+			refuse(http.StatusBadRequest, "invalid_request", "")
+			return
+		}
+		details["list"], details["mailboxes"], details["users"], details["subjects"] = list.SHA256, list.Mailboxes, list.Users, len(list.Subjects)
+		order := purgeorder.Order{Kind: "org", OrgID: req.OrgID, Issuer: req.Issuer, Subject: req.Subject, Database: req.Database,
+			ListSHA256: list.SHA256, ListCount: list.Count}
+		if req.Subject != "" {
+			order.Kind, details["scope"], details["subject"] = "member", "member", req.Subject
+		}
+		for _, issuer := range append(list.Issuers, req.Issuer) {
+			if issuer != "" && issuer != h.issuerURL {
+				refuse(http.StatusConflict, "other_issuer", "")
 				return
 			}
-			details["list"], details["mailboxes"], details["users"], details["subjects"] = list.SHA256, list.Mailboxes, list.Users, len(list.Subjects)
-			order := purgeorder.Order{Kind: "org", OrgID: req.OrgID, Issuer: req.Issuer, Subject: req.Subject, Database: req.Database,
-				ListSHA256: list.SHA256, ListCount: list.Count}
-			if req.Subject != "" {
-				order.Kind, details["scope"], details["subject"] = "member", "member", req.Subject
-			}
-			for _, issuer := range append(list.Issuers, req.Issuer) {
-				if issuer != "" && issuer != h.issuerURL {
-					refuse(http.StatusConflict, "other_issuer", "")
-					return
-				}
-			}
+		}
+		h.purge.signing.during(w, r, func(r *http.Request) {
 			var facts *store.PurgeFacts
 			if !h.purge.db.during(w, r, func(r *http.Request) {
 				facts, err = h.store.Platform().CheckPurge(r.Context(), caller.ID, req.OrgID, req.Subject, list.Subjects)
