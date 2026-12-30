@@ -15,11 +15,13 @@ import (
 // to another one yet: after a change the person gets no mail and cannot open Mail until the
 // first address is back. So the address stays while Mail has the person. That address is the
 // mailbox address of a hosted member (setMailboxAddressTx) and the sign-in email in a
-// single-tenant install (updateUserTx). Once Mail carries a change out, remove this file and
-// its two callers.
+// single-tenant install (updateUserTx). Once Mail carries a change out, remove its part here.
+// Calendar's rule in checkMailboxMoveTx is separate and stays.
 var (
 	// ErrMailAddressInUse refuses the change.
 	ErrMailAddressInUse = errors.New("Mail already uses the account's address")
+	// ErrCalendarAddressInUse refuses moving a mailbox address Calendar's encryption is tied to.
+	ErrCalendarAddressInUse = errors.New("Calendar's encryption uses the account's address")
 	// ErrEmailUnsettled refuses mailing a link to an address the account may have left.
 	ErrEmailUnsettled = errors.New("the account's email is not settled")
 	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's settled email when
@@ -106,14 +108,31 @@ func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
 	return has, err
 }
 
-// checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail has them. An
+// calendarHasUserTx reports whether Calendar was told of the account through its present
+// connector, which keeps its record when the account loses the app or is disabled. A connector
+// that was deleted takes the record with it (docs/RUNBOOKS.md).
+func calendarHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sync_resource_state st JOIN app_registry a ON a.system_id=st.system_id
+ WHERE st.org_id=? AND st.resource_id=? AND st.kind='user' AND a.client_id='kycalendar')`, org, userID).Scan(&has)
+	return has, err
+}
+
+// checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail or Calendar has
+// them: Mail can't move the mailbox, and Calendar's keys are signed for the address. An
 // address changed before this rule is settled by hand (docs/RUNBOOKS.md, "Mailbox addresses
 // that stay unavailable"): nothing here says which one Mail was told first.
 func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {
-	if has, err := mailHasUserTx(tx, org, userID); err != nil || !has {
+	if has, err := mailHasUserTx(tx, org, userID); err != nil {
 		return err
+	} else if has {
+		return ErrMailAddressInUse
 	}
-	return ErrMailAddressInUse
+	if has, err := calendarHasUserTx(tx, org, userID); err != nil {
+		return err
+	} else if has {
+		return ErrCalendarAddressInUse
+	}
+	return nil
 }
 
 // checkMailEmailTx refuses changing the sign-in email of a single-tenant account Mail has. An

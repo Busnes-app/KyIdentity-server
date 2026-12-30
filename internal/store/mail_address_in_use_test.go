@@ -17,6 +17,13 @@ func giveMail(t *testing.T, s *Store, u *User, systemType string) {
 		`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES('`+u.Org().String()+`','mail','`+u.ID+`','user',TRUE,TRUE,1)`)
 }
 
+// linkMailConnector makes giveMail's connector the one of the app client.
+func linkMailConnector(t *testing.T, s *Store, client string) {
+	t.Helper()
+	seedLogoutClient(t, s, client, "https://app.example/bc")
+	tenancyExec(t, s, `DELETE FROM app_registry WHERE system_id='mail'`, `UPDATE app_registry SET system_id='mail' WHERE client_id='`+client+`'`)
+}
+
 func moveAudit(u *User) *AuditEvent {
 	return &AuditEvent{ID: uuid.NewString(), Action: "admin.user_mailbox_address_changed", Outcome: "success", TargetID: u.ID, TargetType: "user"}
 }
@@ -75,10 +82,14 @@ func TestFirstMailboxAddressIsNeverHeldUp(t *testing.T) {
 	}
 }
 
-// Another app never holds the address, and a Mail connector of the general type does.
+// Another app never holds the address. A Mail connector of the general type does, and so does
+// Calendar's.
 func TestMailIsFoundByItsConnector(t *testing.T) {
 	t.Parallel()
-	for name, client := range map[string]string{"another app": "kydrive", "mail": "kypost"} {
+	for name, tc := range map[string]struct {
+		client string
+		want   error
+	}{"another app": {"kydrive", nil}, "mail": {"kypost", ErrMailAddressInUse}, "calendar": {"kycalendar", ErrCalendarAddressInUse}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, org, u := mailboxFixture(t, "example.com")
@@ -86,11 +97,63 @@ func TestMailIsFoundByItsConnector(t *testing.T) {
 				t.Fatal(err)
 			}
 			giveMail(t, s, u, "suite_webhook")
-			seedLogoutClient(t, s, client, "https://app.example/bc")
-			tenancyExec(t, s, `DELETE FROM app_registry WHERE system_id='mail'`, `UPDATE app_registry SET system_id='mail' WHERE client_id='`+client+`'`)
+			linkMailConnector(t, s, tc.client)
 			_, _, err := org.SetMailboxAddress(u.ID, "second@example.com", true, moveAudit(u))
-			if want := client == "kypost"; errors.Is(err, ErrMailAddressInUse) != want || !want && err != nil {
-				t.Fatalf("change: %v, want refused %v", err, want)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("change: %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// Calendar's keys are signed for the address, so it stays whatever became of the access. A first
+// address, another person of either organisation, and a deletion are not held up.
+func TestMailboxAddressStaysWhileCalendarHasIt(t *testing.T) {
+	t.Parallel()
+	for name, later := range map[string]string{
+		"using it":      ``,
+		"access lost":   `UPDATE sync_resource_state SET active=FALSE,offboarded_at=CURRENT_TIMESTAMP`,
+		"not delivered": `UPDATE sync_resource_state SET provisioned=FALSE`,
+		"connector off": `UPDATE paired_systems SET status='disabled'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, org, u := mailboxFixture(t, "example.com")
+			other := testOrg(t, s, "customer")
+			colleague, stranger := testOrgUser(t, org, "user"), testOrgUser(t, other, "user")
+			set := func(o *OrgStore, u *User, address string) error {
+				_, _, err := o.SetMailboxAddress(u.ID, address+"@example.com", true, moveAudit(u))
+				return err
+			}
+			giveMail(t, s, u, "suite_webhook")
+			linkMailConnector(t, s, "kycalendar")
+			if later != "" {
+				tenancyExec(t, s, later)
+			}
+			if err := set(org, u, "first"); err != nil {
+				t.Fatalf("first address of somebody Calendar knows: %v", err)
+			}
+			if err := set(org, u, "second"); !errors.Is(err, ErrCalendarAddressInUse) {
+				t.Fatalf("change: %v", err)
+			}
+			if v := mailboxOf(t, s, u.ID); v != "first@example.com" {
+				t.Fatalf("stored %q after the refusal", v)
+			}
+			if err := set(org, u, "first"); err != nil {
+				t.Fatalf("the same address again: %v", err)
+			}
+			for o, them := range map[*OrgStore]*User{org: colleague, other: stranger} {
+				for _, address := range []string{"a" + them.ID[:8], "b" + them.ID[:8]} {
+					if err := set(o, them, address); err != nil {
+						t.Fatalf("%s, whom no app knows: %v", address, err)
+					}
+				}
+			}
+			if _, err := org.DeleteUser(u.ID, moveAudit(u)); err != nil {
+				t.Fatalf("deletion: %v", err)
+			}
+			if err := org.EraseDeletedUser(u.ID, u.Username, moveAudit(u)); err != nil {
+				t.Fatalf("erasure: %v", err)
 			}
 		})
 	}

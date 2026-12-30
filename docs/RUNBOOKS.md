@@ -455,6 +455,9 @@ again need a new address each time, or should be kept and reset instead.
   everybody the old one knew, because it can't tell. Stop KyIdentity, delete the rows of
   `mail_users`, start it and pair KyPost. Connectors deleted before schema version 66 left no
   record.
+- **KyCalendar's connector was deleted and paired again.** KyIdentity then no longer knows who
+  used Calendar before, until the new connector is told of them. Don't change the address of
+  anybody who did: Calendar's encryption is tied to it (`calendar_address_in_use`).
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts
   without recording their addresses, and at once instead of after 30 days (schema version 71).
 - **After a restore,** entries made since the capsule are gone. KyPost still refuses those
