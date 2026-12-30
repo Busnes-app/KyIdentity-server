@@ -105,7 +105,10 @@ func TestLogoutWorkerRepeatsAConfirmedLogout(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return time.Now().UTC().Add(-d) }
 	age := func() {
 		t.Helper()
-		if _, err := raw.Exec(`UPDATE logout_deliveries SET created_at=?,updated_at=?,next_attempt_at=?,repeat_tried_at=CASE WHEN repeat_tried_at IS NULL THEN NULL ELSE ? END`, ago(13*time.Hour), ago(13*time.Hour), ago(13*time.Hour), ago(time.Hour)); err != nil {
+		if _, err := raw.Exec(`UPDATE logout_deliveries SET created_at=?,updated_at=?,next_attempt_at=?`, ago(13*time.Hour), ago(13*time.Hour), ago(13*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Exec(`UPDATE logout_deliveries SET repeat_tried_at=? WHERE repeat_tried_at IS NOT NULL`, ago(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}

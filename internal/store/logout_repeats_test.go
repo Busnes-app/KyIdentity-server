@@ -186,7 +186,7 @@ func TestWhichLogoutsAreRepeated(t *testing.T) {
 			f.ok(err)
 		}},
 		{"login kept by the app", func(f *reasonFixture, d LogoutDelivery) {
-			_, err := f.s.db.Exec(`INSERT INTO app_session_links(sid,client_id,user_id,ended_at) VALUES(?,'app',?,?)`, d.SID, f.member.ID, time.Now().UTC())
+			_, err := f.s.db.Exec(`INSERT INTO app_session_links(sid,client_id,user_id,ended_at) VALUES(?,'app',?,?)`, d.SID, f.member.ID, time.Now().Unix())
 			f.ok(err)
 		}},
 		{"marker for every device", func(f *reasonFixture, d LogoutDelivery) {
