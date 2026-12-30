@@ -207,8 +207,8 @@ func NewServer(
 		srv.platformServer = &http.Server{Addr: cfg.PlatformListen, Handler: newPlatformHandler(srv),
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	}
-	if auth.MemoryLimit() > 0 {
-		srv.conns = limitConns(srv.httpServer, max(maxConns, 2*admissionLimit+128), spareConns)
+	if limit := auth.MemoryLimit(); limit > 0 {
+		srv.conns = limitConns(srv.httpServer, connLimit(admissionLimit, limit), spareConns)
 		if srv.platformServer != nil {
 			srv.platformConns = limitConns(srv.platformServer, maxPlatformConns, 4)
 		}

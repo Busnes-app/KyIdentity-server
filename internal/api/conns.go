@@ -15,15 +15,29 @@ const (
 	// up to connHeader; the limit counts all of that.
 	maxConns         = 256
 	maxPlatformConns = 32
-	// spareConns come on top. They only get the health checks answered, and a 503 for the rest.
+	// connMemory is what the kernel may use for one connection's buffers.
+	connMemory = 4 * connBuffer
+	// spareConns come on top. They only get /livez and /readyz answered, and a 503 for the rest.
 	spareConns = 32
 	connBuffer = 64 << 10
 	connHeader = 64 << 10
 	// connGrace is how long a connection may take to send its first request whatever else arrives.
 	connGrace = time.Second
-	// spareGrace is the same for a spare connection.
+	// spareGrace is the same for a spare connection, and how long its /readyz may take.
 	spareGrace = 250 * time.Millisecond
+	// readyAge is how old an answer to /readyz a spare connection may get.
+	readyAge = 3 * time.Second
 )
+
+// connLimit is how many connections the public listener may have open for this many admitted
+// requests: a tenth of the memory limit holds all their buffers, whatever is configured.
+func connLimit(admission int, memory int64) int {
+	want := maxConns
+	if admission > (maxConns-128)/2 {
+		want = 2*min(admission, 1<<20) + 128
+	}
+	return int(max(min(int64(want), memory/10/connMemory), spareConns))
+}
 
 // connPlaces bounds a listener's open connections. An idle connection never uses up a place: when
 // all are taken, the one idle for longest is closed for the new one, then one that has sent no
@@ -42,6 +56,77 @@ type connPlaces struct {
 	spares       int // how many of conns
 	down         bool
 	closed, busy atomic.Uint64 // closed for another; answered 503
+
+	readyMu      sync.Mutex
+	ready        *readyAnswer  // the last one
+	readyRunning chan struct{} // closed when the check under way ends; nil without one
+}
+
+// readyAnswer is an http.ResponseWriter that keeps an answer to /readyz.
+type readyAnswer struct {
+	at     time.Time
+	header http.Header
+	status int
+	body   []byte
+}
+
+func (a *readyAnswer) Header() http.Header { return a.header }
+
+func (a *readyAnswer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+}
+
+func (a *readyAnswer) Write(b []byte) (int, error) {
+	a.WriteHeader(http.StatusOK)
+	a.body = append(a.body, b...)
+	return len(b), nil
+}
+
+// readiness answers /readyz for a spare connection within spareGrace. All of them share one
+// check, so a slow database cannot make them hold the spare places. It is nil without an
+// answer newer than readyAge.
+func (p *connPlaces) readiness(next http.Handler, r *http.Request) *readyAnswer {
+	p.readyMu.Lock()
+	running := p.readyRunning
+	if running == nil {
+		if p.ready != nil && time.Since(p.ready.at) < spareGrace {
+			defer p.readyMu.Unlock()
+			return p.ready
+		}
+		running = make(chan struct{})
+		p.readyRunning = running
+		check := r.Clone(context.WithoutCancel(r.Context()))
+		check.Body = http.NoBody
+		go func() {
+			a := &readyAnswer{header: http.Header{}}
+			defer func() {
+				failed := recover() != nil // as net/http does for a handler
+				p.readyMu.Lock()
+				defer p.readyMu.Unlock()
+				if a.at = time.Now(); !failed && a.status != 0 {
+					p.ready = a
+				}
+				p.readyRunning = nil
+				close(running)
+			}()
+			next.ServeHTTP(a, check)
+		}()
+	}
+	p.readyMu.Unlock()
+	wait := time.NewTimer(spareGrace)
+	defer wait.Stop()
+	select {
+	case <-running:
+	case <-wait.C:
+	}
+	p.readyMu.Lock()
+	defer p.readyMu.Unlock()
+	if p.ready == nil || time.Since(p.ready.at) > readyAge {
+		return nil
+	}
+	return p.ready
 }
 
 type placedConn struct {
@@ -118,6 +203,23 @@ func (l *placedListener) Close() error {
 	return l.Listener.Close()
 }
 
+// Read notes the first byte of a request at once: from then on the connection is not idle. One
+// closed for another a moment before gives nothing, so no request runs without a place.
+func (c *placedConn) Read(b []byte) (int, error) {
+	n, err := c.TCPConn.Read(b)
+	if n > 0 {
+		c.places.mu.Lock()
+		defer c.places.mu.Unlock()
+		if _, ok := c.places.conns[c]; !ok {
+			return 0, net.ErrClosed
+		}
+		if c.idle {
+			c.idle, c.since = false, time.Now()
+		}
+	}
+	return n, err
+}
+
 func (c *placedConn) Close() error {
 	c.places.mu.Lock()
 	c.places.leave(c)
@@ -158,7 +260,11 @@ func (p *connPlaces) enter(c *placedConn) bool {
 					}
 					if old == nil {
 						c.spare = false
-						again := time.AfterFunc(spareGrace/10, p.changed.Broadcast)
+						again := time.AfterFunc(spareGrace/10, func() {
+							p.mu.Lock() // not before Wait has begun
+							defer p.mu.Unlock()
+							p.changed.Broadcast()
+						})
 						p.changed.Wait()
 						again.Stop()
 						continue
@@ -199,6 +305,10 @@ func (p *connPlaces) wrap(next http.Handler) http.Handler {
 			return
 		}
 		p.mu.Lock()
+		if _, ok := p.conns[c]; !ok { // closed for another
+			p.mu.Unlock()
+			panic(http.ErrAbortHandler)
+		}
 		c.serving = true
 		spare, many := c.spare, len(p.conns)-p.spares > p.limit/4*3
 		p.mu.Unlock()
@@ -213,9 +323,20 @@ func (p *connPlaces) wrap(next http.Handler) http.Handler {
 		if r.ContentLength != 0 { // net/http would wait for the body before it answers
 			_ = answer.SetReadDeadline(time.Now())
 		}
-		switch r.URL.Path {
-		case "/livez", "/readyz", "/healthz":
+		var ready *readyAnswer
+		if r.URL.Path == "/readyz" {
+			ready = p.readiness(next, r)
+		}
+		switch {
+		case r.URL.Path == "/livez":
 			next.ServeHTTP(w, r)
+		case ready != nil:
+			for name, values := range ready.header {
+				w.Header()[name] = values
+			}
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(ready.status)
+			_, _ = w.Write(ready.body)
 		default:
 			p.busy.Add(1)
 			w.Header().Set("Cache-Control", "no-store")

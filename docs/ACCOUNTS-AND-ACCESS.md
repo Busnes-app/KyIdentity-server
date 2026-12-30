@@ -242,9 +242,10 @@ seconds, then get `503` with `Retry-After`, which never counts as a failure.
 **Memory under load.** Under a memory limit the server also sets Go's soft memory limit,
 unless `GOMEMLIMIT` is set: 90% of the container's limit less 192 MiB for what Go does not
 count, but at least half the limit. And it bounds its open connections: 256 on the public
-listener (more when `KYIDENTITY_MAX_INFLIGHT_REQUESTS` is raised), 32 on the platform
-listener. An idle connection makes way for a new one. When every place has a request, the
-health checks are still answered and other new requests get `503` with `Retry-After`. Without
+listener (more when `KYIDENTITY_MAX_INFLIGHT_REQUESTS` is raised, but never more than a tenth
+of the memory limit can hold at 256 KiB each), 32 on the platform listener. An idle connection
+makes way for a new one. When every place has a request, `/livez` and `/readyz` are still
+answered and other new requests get `503` with `Retry-After`. Without
 a memory limit nothing of this applies. Give KyIdentity 1 GiB in production, and at least
 768 MiB.
 

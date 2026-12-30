@@ -5,16 +5,21 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // connServer serves limit places and spare more. /slow answers once release is closed.
-func connServer(t *testing.T, limit, spare int) (addr string, p *connPlaces, release chan struct{}) {
+func connServer(t *testing.T, limit, spare int, hangs ...*atomic.Bool) (addr string, p *connPlaces, release chan struct{}) {
 	t.Helper()
 	release = make(chan struct{})
+	hang := new(atomic.Bool) // the database does not answer /readyz
+	if len(hangs) > 0 {
+		hang = hangs[0]
+	}
 	s := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/slow" {
+		if r.URL.Path == "/slow" || r.URL.Path == "/readyz" && hang.Load() {
 			<-release
 		}
 		_, _ = io.WriteString(w, "ok")
@@ -166,5 +171,64 @@ func TestCloseWhileWaitingForAPlace(t *testing.T) {
 	_ = (&placedListener{Listener: new(net.TCPListener), places: p}).Close()
 	if <-done {
 		t.Fatal("entered a closed listener")
+	}
+}
+
+// Readiness checks that hang do not keep the spare places from /livez, and get the last answer.
+func TestSlowReadinessKeepsNoSparePlace(t *testing.T) {
+	var hang atomic.Bool
+	addr, p, release := connServer(t, 1, 2, &hang)
+	defer close(release)
+	_, _ = io.WriteString(dial(t, addr), "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+	p.state(t, func(_, serving, _ int) bool { return serving == 1 })
+	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusOK {
+		t.Fatal(res.StatusCode)
+	}
+	time.Sleep(spareGrace)
+	hang.Store(true)
+	for range 4 {
+		_, _ = io.WriteString(dial(t, addr), "GET /readyz HTTP/1.1\r\nHost: x\r\n\r\n")
+	}
+	start := time.Now()
+	if res := ask(t, dial(t, addr), "/livez"); res.StatusCode != http.StatusOK || time.Since(start) > 2*time.Second {
+		t.Fatalf("/livez: %d after %v", res.StatusCode, time.Since(start))
+	}
+	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusOK {
+		t.Fatalf("the last answer: %d", res.StatusCode)
+	}
+	time.Sleep(readyAge)
+	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("an old answer: %d", res.StatusCode)
+	}
+}
+
+// A request that arrives as its connection makes way for another never runs without a place.
+func TestNoRequestWithoutAPlace(t *testing.T) {
+	addr, p, _ := connServer(t, 1, 0)
+	conn := dial(t, addr)
+	ask(t, conn, "/")
+	conn = dial(t, addr)
+	p.state(t, func(open, _, _ int) bool { return open == 1 })
+	p.mu.Lock()
+	for c := range p.conns {
+		p.leave(c) // as enter does, before it closes the connection
+	}
+	p.mu.Unlock()
+	_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+	if res, err := http.ReadResponse(bufio.NewReader(conn), nil); err == nil && res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("answered %d", res.StatusCode)
+	}
+}
+
+// The configured number of requests never raises the connections past a tenth of the memory.
+func TestConnLimitFitsMemory(t *testing.T) {
+	for _, c := range []struct {
+		admission int
+		mib       int64
+		want      int
+	}{{56, 768, 256}, {56, 1024, 256}, {128, 1024, 384}, {5000, 768, 307}, {1 << 62, 1024, 409}, {512, 4096, 1152}, {56, 384, 153}, {56, 64, 32}, {56, 1 << 40, 256}} {
+		if got := connLimit(c.admission, c.mib<<20); got != c.want {
+			t.Errorf("%d requests, %d MiB: %d, want %d", c.admission, c.mib, got, c.want)
+		}
 	}
 }
