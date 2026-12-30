@@ -594,3 +594,8 @@ func TestPasskeyBrowserRecord(t *testing.T) {
 		t.Error("the browsers outlived the account")
 	}
 }
+
+// Migration 88 adds columns to the sessions and passkeys, which every sign-in reads.
+func TestPostgresDataPasskeyMigrationDoesNotHoldUpSignIns(t *testing.T) {
+	migrationDoesNotHoldUpSignIns(t, 88, "sessions", "webauthn_credentials", "keyring_wrappers")
+}

@@ -14,18 +14,17 @@ import (
 // They count only while passkey_token_hash is the session's present token hash: a server
 // that does not know them renews a session with a new hash and so ends the record.
 var dataPasskeyColumns = [][3]string{
+	{"sessions", "passkey_credential", "TEXT"},
+	{"sessions", "passkey_token_hash", "TEXT"},
+	{"webauthn_credentials", "sign_in_alone", "BOOLEAN NOT NULL DEFAULT FALSE"},
 	{"keyring_wrappers", "sign_in_credential", "TEXT REFERENCES webauthn_credentials(id) ON DELETE CASCADE"},
 	{"keyring_wrappers", "capability_hash", `TEXT CHECK ((capability_hash IS NULL)=(sign_in_credential IS NULL)
  AND (capability_hash IS NULL OR (kind='prf' AND length(capability_hash)=64)))`},
-	{"webauthn_credentials", "sign_in_alone", "BOOLEAN NOT NULL DEFAULT FALSE"},
-	{"sessions", "passkey_credential", "TEXT"},
-	{"sessions", "passkey_token_hash", "TEXT"},
 }
 
 // passkey_browsers holds the browsers in which a data passkey signed an account in, each as
 // a hash only that account's rows can match. No address, place or browser name.
 const dataPasskeySchema = `
-CREATE UNIQUE INDEX IF NOT EXISTS keyring_sign_in_credential ON keyring_wrappers(sign_in_credential) WHERE sign_in_credential IS NOT NULL;
 CREATE TABLE IF NOT EXISTS passkey_browsers (
  org_id TEXT NOT NULL REFERENCES orgs(id), user_id TEXT NOT NULL,
  browser_hash TEXT NOT NULL CHECK (length(browser_hash)=64),
@@ -35,6 +34,8 @@ CREATE TABLE IF NOT EXISTS passkey_browsers (
 );
 CREATE INDEX IF NOT EXISTS passkey_browsers_last_used ON passkey_browsers(last_used_at);
 `
+
+const dataPasskeyIndex = `CREATE UNIQUE INDEX IF NOT EXISTS keyring_sign_in_credential ON keyring_wrappers(sign_in_credential) WHERE sign_in_credential IS NOT NULL`
 
 func dataPasskeySchemaWithTriggers(triggerSQL func(tenancyTrigger, string) string) string {
 	const table = "passkey_browsers"
@@ -56,12 +57,21 @@ func migrateDataPasskey(tx *sql.Tx) error {
 			}
 		}
 	}
-	_, err := tx.Exec(dataPasskeySchemaWithTriggers(sqliteTriggerSQL))
+	_, err := tx.Exec(dataPasskeySchemaWithTriggers(sqliteTriggerSQL) + dataPasskeyIndex)
 	return err
 }
 
+// migrateDataPasskeyPostgres bounds its lock waits as migrateAuthorityVersionPostgres does, and
+// takes the tables in the order a sign-in does: people, sessions, then their passkeys. In
+// another order the two wait for each other, and under load every try fails.
 func migrateDataPasskeyPostgres(tx *sql.Tx) error {
 	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	replace := strings.NewReplacer("CREATE FUNCTION ", "CREATE OR REPLACE FUNCTION ", "CREATE TRIGGER ", "CREATE OR REPLACE TRIGGER ")
+	if _, err := tx.Exec(dataPasskeySchemaWithTriggers(func(trigger tenancyTrigger, refusal string) string {
+		return replace.Replace(pgTriggerSQL(trigger, refusal))
+	})); err != nil {
 		return err
 	}
 	for _, c := range dataPasskeyColumns {
@@ -69,10 +79,7 @@ func migrateDataPasskeyPostgres(tx *sql.Tx) error {
 			return err
 		}
 	}
-	replace := strings.NewReplacer("CREATE FUNCTION ", "CREATE OR REPLACE FUNCTION ", "CREATE TRIGGER ", "CREATE OR REPLACE TRIGGER ")
-	_, err := tx.Exec(dataPasskeySchemaWithTriggers(func(trigger tenancyTrigger, refusal string) string {
-		return replace.Replace(pgTriggerSQL(trigger, refusal))
-	}))
+	_, err := tx.Exec(dataPasskeyIndex)
 	return err
 }
 
