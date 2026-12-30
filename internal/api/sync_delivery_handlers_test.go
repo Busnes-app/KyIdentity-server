@@ -340,11 +340,15 @@ func TestDirectoryTasksListRefusedRemovals(t *testing.T) {
 	if r := rows[0]; r.SystemName != sys.Name || r.UserID != admin.ID || r.Username != admin.Username || r.HTTPStatus != 422 || r.ErrorBody != "last admin" || r.FirstSeenAt.IsZero() {
 		t.Fatalf("%+v", r)
 	}
+	if _, err := db.ReplayRemovals(sys.ID, nil); err != nil {
+		t.Fatal(err)
+	}
 	mreq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	mreq.Host = "127.0.0.1"
 	mw := httptest.NewRecorder()
 	srv.DBMetrics().ServeHTTP(mw, mreq)
-	if !strings.Contains(mw.Body.String(), "kyidentity_directory_refused_removals 1\n") {
+	if !strings.Contains(mw.Body.String(), "kyidentity_directory_refused_removals 1\n") ||
+		!strings.Contains(mw.Body.String(), "kyidentity_directory_removals_repeated_timestamp_seconds{system=\"refusing-target\"} 1") {
 		t.Fatal("metric missing:", mw.Body.String())
 	}
 	member := newUser(t, db, "user")

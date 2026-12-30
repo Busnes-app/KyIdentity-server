@@ -28,7 +28,8 @@ const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logo
 // `token_use` keep it from ever passing as an ID or access token here or downstream.
 // org is the logged-out user's org, carried as org_id in multi-tenant mode only.
 // reason (store.LogoutOrgNotActive or LogoutSignInAgain) is carried as ky_reason; a logout without one has no such claim.
-func (e *Engine) SignLogoutToken(clientID, subject, sid, org, reason string) (string, error) {
+// restored (store.LogoutDelivery.Restored) is carried as ky_restored, and only when true.
+func (e *Engine) SignLogoutToken(clientID, subject, sid, org, reason string, restored bool) (string, error) {
 	now := time.Now().UTC()
 	claims := map[string]any{
 		"iss":    e.issuerURL,
@@ -43,6 +44,9 @@ func (e *Engine) SignLogoutToken(clientID, subject, sid, org, reason string) (st
 	e.addOrg(claims, org)
 	if reason != "" {
 		claims["ky_reason"] = reason
+	}
+	if restored {
+		claims["ky_restored"] = true
 	}
 	alg, err := e.clientSigningAlg(clientID)
 	if err != nil {
@@ -64,18 +68,18 @@ func (e *Engine) DeliverPendingLogout(ctx context.Context) (bool, error) {
 	}
 	// Stopping the server doesn't cancel a request it has begun: the app would get the logout
 	// twice, and the outcome would say that the app didn't answer.
-	attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason)
+	attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason, d.Restored)
 	if err := e.store.Platform().FinishLogoutDelivery(d, attemptErr); err != nil {
 		return true, err
 	}
 	return true, nil
 }
 
-func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid, org, reason string) error {
+func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid, org, reason string, restored bool) error {
 	if err := netguard.ValidateURL(target, "backchannel_logout_uri"); err != nil {
 		return err
 	}
-	token, err := e.SignLogoutToken(clientID, subject, sid, org, reason)
+	token, err := e.SignLogoutToken(clientID, subject, sid, org, reason, restored)
 	if err != nil {
 		return err
 	}
@@ -111,7 +115,18 @@ const logoutWorkers = 4
 
 var logoutPollInterval = 3 * time.Second
 
-// StartLogoutWorker delivers queued logouts until ctx ends. It returns once the requests begun by
+// logoutRepeatEvery is how often the clients of logoutRepeatClients are looked at, and
+// logoutRepeatWaits how many polls one run waits for a client that is busy.
+var logoutRepeatEvery = time.Hour
+
+const logoutRepeatWaits = 100
+
+// logoutRepeatClients are the apps that are told twice more of a login that ended, in case they
+// lost it: each ends only the login that a logout names, however often it comes. KyMessages
+// is registered under either name. KyPost and KyNotes are told by account updates (store.ReplayRemovals).
+var logoutRepeatClients = []string{"kydrive", "kycalendar", "kymessage", "kymessages"}
+
+// StartLogoutWorker delivers queued logouts, and repeats some, until ctx ends. It returns once the requests begun by
 // then have their outcome.
 func (e *Engine) StartLogoutWorker(ctx context.Context) {
 	var wg sync.WaitGroup
@@ -122,7 +137,65 @@ func (e *Engine) StartLogoutWorker(ctx context.Context) {
 			e.deliverLoop(ctx)
 		}()
 	}
+	for _, client := range logoutRepeatClients {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for wait := logoutPollInterval; pause(ctx, wait); wait = logoutRepeatEvery {
+				if err := e.repeatLogouts(ctx, client); err != nil {
+					log.Printf("back-channel logout repeat: %v", err)
+				}
+			}
+		}()
+	}
 	wg.Wait()
+}
+
+// pause waits for d and reports whether ctx is still alive.
+func pause(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// repeatLogouts sends one client the repeats that are due. It stops at the first sign that the app
+// can't take them now, and never pauses or reports the app's queue for it.
+func (e *Engine) repeatLogouts(ctx context.Context, clientID string) error {
+	p := e.store.Platform()
+	for waits := 0; ctx.Err() == nil; {
+		d, busy, err := p.ClaimLogoutRepeat(clientID, deliveryLease)
+		if err != nil {
+			return err
+		}
+		if d == nil {
+			if waits++; !busy || waits > logoutRepeatWaits || !pause(ctx, logoutPollInterval) {
+				return nil
+			}
+			continue
+		}
+		holds, err := p.LogoutRepeatHolds(d)
+		if err != nil {
+			return err
+		}
+		if !holds {
+			if err := p.FinishLogoutRepeat(d, false); err != nil {
+				return err
+			}
+			continue
+		}
+		attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason, d.Restored)
+		if err := p.FinishLogoutRepeat(d, attemptErr == nil); err != nil {
+			return err
+		}
+		var tooBusy *store.LogoutBusy
+		if errors.As(attemptErr, &tooBusy) {
+			return nil
+		}
+	}
+	return nil
 }
 
 func (e *Engine) deliverLoop(ctx context.Context) {

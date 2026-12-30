@@ -611,7 +611,7 @@ func (o *officeNetworks) notifyHolder(org *store.OrgStore, subject, body string)
 	if err != nil || settings == nil {
 		return
 	}
-	if err := settings.Send(to, subject, body); err != nil {
+	if err := settings.Send(mail.Notice, to, subject, body); err != nil {
 		log.Printf("office networks: holder notice not sent: %s", mail.SafeError(err))
 	}
 }

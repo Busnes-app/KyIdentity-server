@@ -541,6 +541,14 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			continue
 		}
 
+		if dropped, err := e.store.DropStaleRoleReplay(ev); err != nil {
+			// Nothing was sent, and the database has just failed: one try.
+			_ = e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt)
+			return err
+		} else if dropped {
+			continue
+		}
+
 		// Clone the client so simultaneous dispatchers never share outcome tracking.
 		delivery := *e
 		client := *e.httpClient
@@ -835,7 +843,7 @@ func (e *Engine) ResyncAllAccounts(systemID string, audit *store.AuditEvent) (st
 // budget, never the dispatcher. alertSender is the mail hook tests replace.
 var (
 	alertPassBudget = 20 * time.Second
-	alertSender     = func(s *mail.Settings) func(to, subject, body string) error { return s.Send }
+	alertSender     = func(s *mail.Settings, kind mail.Kind) func(to, subject, body string) error { return s.For(kind) }
 )
 
 // runAlerts derives alerts from the audit queue and connector state, then mails what
@@ -854,7 +862,7 @@ func (e *Engine) runAlerts(ctx context.Context) {
 		log.Printf("alert mail settings unreadable: %v", err)
 		return
 	}
-	send := alertSender(settings)
+	send := alertSender(settings, mail.Alert)
 	if _, err := e.store.DeliverAlerts(ctx, now, func(to, subject, body string) error {
 		if err := send(to, subject, body); err != nil {
 			return errors.New(mail.SafeError(err)) // stored and shown: a relay's answer can repeat the address
@@ -866,8 +874,9 @@ func (e *Engine) runAlerts(ctx context.Context) {
 	if settings == nil {
 		return
 	}
+	notice := alertSender(settings, mail.Notice)
 	if err := e.store.DeliverHeldNotices(ctx, now, func(to, subject, body string) error {
-		err := send(to, subject, body)
+		err := notice(to, subject, body)
 		if err != nil {
 			log.Printf("sending a held notice failed: %s", mail.SafeError(err))
 		}
@@ -1022,7 +1031,7 @@ func sendEraseNotice(settings *mail.Settings, issuer string, n store.EraseNotice
 		return errors.New("mail not configured")
 	}
 	subject, body := eraseNoticeMail(issuer, n)
-	err := settings.Send(n.Email, subject, body)
+	err := settings.Send(mail.Notice, n.Email, subject, body)
 	if errors.Is(err, mail.ErrEmailUncertain) {
 		return nil
 	}

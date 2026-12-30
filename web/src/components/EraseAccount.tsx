@@ -9,12 +9,15 @@ import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
 
-/** What the button deletes, and the address the server asks to be typed. */
-export interface EraseScope { holder: boolean; otherMembers: number; address: string }
+/**
+ * What the button deletes, and the address the server asks to be typed. otherMembers can export
+ * first; waits is also true when only invited people are left, who cannot.
+ */
+export interface EraseScope { holder: boolean; otherMembers: number; waits: boolean; address: string }
 
 export function parseEraseScope(value: unknown): EraseScope {
-  if (!isRecord(value) || typeof value.holder !== 'boolean' || typeof value.otherMembers !== 'number' || typeof value.address !== 'string' || value.address === '') throw new Error('Unexpected erase options');
-  return { holder: value.holder, otherMembers: value.otherMembers, address: value.address };
+  if (!isRecord(value) || typeof value.holder !== 'boolean' || typeof value.otherMembers !== 'number' || typeof value.waits !== 'boolean' || typeof value.address !== 'string' || value.address === '') throw new Error('Unexpected erase options');
+  return { holder: value.holder, otherMembers: value.otherMembers, waits: value.waits, address: value.address };
 }
 
 /** The typed address confirms only a non-empty address, ignoring case and outer spaces. */
@@ -23,11 +26,12 @@ export function confirmsAddress(typed: string, address: string): boolean {
 }
 
 /** What the button deletes, in the clicker's words. */
-export function eraseSummary(scope: Pick<EraseScope, 'holder' | 'otherMembers'>): string {
+export function eraseSummary(scope: Pick<EraseScope, 'holder' | 'otherMembers' | 'waits'>): string {
   if (!scope.holder) return 'Deletes your account and everything you keep in every app. Everyone else in your organisation keeps their data.';
-  if (scope.otherMembers === 0) return 'Deletes your account and everything in it, in every app.';
+  if (!scope.waits) return 'Deletes your account and everything in it, in every app.';
+  if (scope.otherMembers === 0) return 'Deletes your organisation. You lose access straight away. Everything is deleted after 7 days. People you invited who never signed in cannot join any more.';
   const others = scope.otherMembers === 1 ? 'The other member has' : `The other ${scope.otherMembers} members have`;
-  return `Deletes your organisation. You lose access straight away. ${others} 7 days to export their own data before everything is deleted.`;
+  return `Deletes your organisation. You lose access straight away. ${others} up to 7 days to export their own data before everything is deleted.`;
 }
 
 /**
@@ -43,7 +47,7 @@ export function storageNote(hosted: boolean): string {
 
 /** The message after a successful click. Account and access end at once; stored data follows. */
 export function erasedMessage(scheduled: boolean, hosted: boolean): string {
-  if (scheduled) return 'You have been signed out. The other members have 7 days to export their own data.';
+  if (scheduled) return 'You have been signed out. Everything is deleted after 7 days. Until then, other members who can still sign in can export their own data.';
   return `Your account is deleted and you have been signed out. ${storageNote(hosted)}`;
 }
 
@@ -117,7 +121,7 @@ export const EraseAccount: React.FC = () => {
   if (!scope) return null;
   const { address } = scope;
   const ready = fresh && confirmsAddress(typed, address);
-  const scheduled = scope.holder && scope.otherMembers > 0;
+  const scheduled = scope.holder && scope.waits;
 
   // The address, the role or the other members can have changed since the page was opened.
   const openDialog = () => { setTyped(''); setError(null); setOpen(true); void readScope(); };

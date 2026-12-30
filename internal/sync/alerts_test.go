@@ -29,7 +29,7 @@ func TestAlertPassReturnsAtItsBudget(t *testing.T) {
 	oldSender, oldBudget := alertSender, alertPassBudget
 	defer func() { alertSender, alertPassBudget = oldSender, oldBudget }()
 	alertPassBudget = 0
-	alertSender = func(*mail.Settings) func(string, string, string) error {
+	alertSender = func(*mail.Settings, mail.Kind) func(string, string, string) error {
 		return func(string, string, string) error {
 			t.Fatal("sent mail after the pass budget expired")
 			return nil
@@ -50,7 +50,7 @@ func TestAlertPassReturnsAtItsBudget(t *testing.T) {
 	defer cancel()
 	alertPassBudget = time.Hour
 	sent := 0
-	alertSender = func(*mail.Settings) func(string, string, string) error {
+	alertSender = func(*mail.Settings, mail.Kind) func(string, string, string) error {
 		return func(string, string, string) error {
 			sent++
 			cancel()
@@ -88,9 +88,9 @@ func TestAlertDeliveryErrorNamesNobody(t *testing.T) {
 	}{
 		{&textproto.Error{Code: 550, Msg: "<" + admin.Email + "> unknown"}, "smtp_550"},
 		{errors.New("rejected " + admin.Email), "mail_delivery_failed"},
-		{(*mail.Settings)(nil).Send(admin.Email, "s", "b"), "mail delivery is not configured"},
+		{(*mail.Settings)(nil).Send(mail.Alert, admin.Email, "s", "b"), "mail delivery is not configured"},
 	} {
-		alertSender = func(*mail.Settings) func(string, string, string) error {
+		alertSender = func(*mail.Settings, mail.Kind) func(string, string, string) error {
 			return func(string, string, string) error { return tc.err }
 		}
 		target := fmt.Sprint("c", i)
@@ -120,7 +120,7 @@ func TestAlertPassSendsHeldNotices(t *testing.T) {
 	oldSender := alertSender
 	defer func() { alertSender = oldSender }()
 	sent := 0
-	alertSender = func(*mail.Settings) func(string, string, string) error {
+	alertSender = func(*mail.Settings, mail.Kind) func(string, string, string) error {
 		return func(string, string, string) error { sent++; return nil }
 	}
 	for _, step := range []struct {

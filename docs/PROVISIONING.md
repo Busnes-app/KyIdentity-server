@@ -64,7 +64,8 @@ attempts until it is delivered to again. These connectors are treated so:
 - on the hosted platform also `suite_webhook` linked to `kycalendar`
 
 Every other connector holds the update for an operator, as described above: generic SCIM, Active
-Directory, other webhooks, and a self-hosted KyCalendar, which doesn't compare versions.
+Directory, other webhooks, and a self-hosted KyCalendar, whose receiver hasn't been tested against
+the conditions below.
 A connector is added to that list (`versionedReceivers` in `internal/store/sync_delivery.go`,
 pinned by `TestOnlyReceiversThatApplyByVersionAreSentAgain`) only after tests in the receiver's own
 repository have shown, through its real sync route, that:
@@ -201,7 +202,9 @@ update, generic SCIM and Active Directory don't have it.
 
 - The signature's timestamp and `meta.version` say when an update was sent, so they are later, by
   days if the app was down. `ky_event_at` is the same at every attempt, also when an administrator
-  sends the event again.
+  sends the event again. A removal repeated by `resync-system --removed-only` carries the time of
+  the removal (for people removed before version 87 of the database: of the app's confirmation, or
+  of the upgrade). After a full resync it is the time of the resync.
 - **After `user.mfa_reset`,** end the sessions, devices, app passwords and tokens made up to
   10 seconds after `ky_event_at`, and keep only what is newer than that: the person signed in again
   since. For a sign-in through KyIdentity compare the `iat` of its ID token.
@@ -292,6 +295,9 @@ refresh and keeps its token. Queueing 10,000 people took 1.3 seconds on a laptop
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
+With `--removed-only` it repeats only removals that are due, and to KyPost and KyNotes recent losses of a role, small enough for an hourly timer; those
+wait behind every other update, at most 10 per round. See
+[Repeating removals on a timer](INSTALLER-SETUP.md#repeating-removals-on-a-timer).
 
 For KyPost recovery (type `kypost`, or a suite webhook linked to the client `kypost`), `POST /api/admin/systems/{id}/recovery-evidence`
 (global admin, operation-bound step-up) returns a nonce-bound complete signed

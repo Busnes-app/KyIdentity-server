@@ -265,7 +265,8 @@ What a device does with its copy follows from this:
 
 - **A phone or computer deletes its data only on a revocation:** `access_revoked`, or an account
   update that ends the access ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)).
-- **A browser clears what it holds after any logout except `org_not_active`,** keys included. It keeps
+- **A browser clears what it holds after any logout except `org_not_active`,** keys included, unless
+  the logout says `ky_restored` (below). It keeps
   it when its session merely ran out by time, for which KyIdentity sends nothing.
 - `access_revoked` for one `sid` is about that one login. Delete only on the device that was signed in
   with it, never on the person's others. The markers above are what reaches all of them.
@@ -273,13 +274,45 @@ What a device does with its copy follows from this:
   somebody who has lost the app. An earlier marker can arrive after a later one: a device that was
   revoked stays revoked.
 
+**`ky_restored: true`** says that KyIdentity was restored from a backup and that nothing else ended this
+login. It comes only with `sign_in_again`, and only for sign-ins that the backup still had.
+
+- End the session as expired, as for any `sign_in_again`. A browser may keep its keys, so that people
+  don't have to unlock everything again because of a restore.
+- Absent, or any other value than `true`: treat the logout as any other `sign_in_again`.
+- Read it only from the logout token, after verifying that. It is never sent in another way.
+- Every retry carries it. It is gone once anything else ends that login too: a password change, for
+  example, or the end of the person's access. The logout then comes again without it, also when the
+  first one was acknowledged. Clear the keys then, so remember the `sid` for which a browser kept them.
+- A restore on PostgreSQL leaves it out while other sessions use the database. That server may be of a
+  release that doesn't know the claim and wouldn't take it back.
+- A logout that was already waiting when the backup was made had another cause and doesn't carry it.
+- **A sign-in made after the backup gets no logout,** since the restored server doesn't know it. The app
+  keeps that session until its own limit. Later events at KyIdentity can't name its `sid` either; only an account
+  update or a marker still ends it.
+
 The same `sid` can come again with a stronger reason, also when the first token was acknowledged:
 
 - `access_revoked` replaces every other and is never replaced. Delete then, also on a device you have
   only signed out. An app that keeps data on phones therefore has to remember the `sid` of each one.
-- `sign_in_again` replaces only `org_not_active`. End the kept session as expired then.
+- `sign_in_again` replaces only `org_not_active`. End the kept session as expired then. It also comes
+  again without `ky_restored` (below) once something else ends a login that a restore had ended.
 - A logout of somebody whose own access is over always says `access_revoked`, for whatever cause it
   is sent.
+
+**A logout can come again although it was acknowledged,** in case the app lost it, for example because its
+database was restored. KyDrive, KyCalendar and KyMessages get a `sign_in_again` logout twice more, about 12
+and 36 hours after the first, as long as KyIdentity itself no longer knows that login. It is the same
+logout: same `sid`, `ky_reason` and `ky_restored`, in a new token with its own `jti`.
+
+- End only the login it names. One that is already over needs nothing but the acknowledgement.
+- Nothing is repeated later than 48 hours after the first, nor are logouts with `access_revoked` or
+  `org_not_active`, nor markers. A person whose access is over altogether is named again by account
+  updates instead ([on a timer](INSTALLER-SETUP.md#repeating-removals-on-a-timer)). If an app loses an
+  `access_revoked` logout of somebody who stays active (one session ended by an administrator,
+  or a browser removed), nothing tells it again.
+- KyPost and KyNotes get their repeats as account updates, also on that timer.
+- Nothing is repeated to an app that is switched off or whose connector is disabled.
 
 And in general:
 
@@ -302,7 +335,7 @@ And in general:
 **Update the apps before KyIdentity,** on a self-hosted install too. An older KyCalendar takes
 `access_revoked` for a value it doesn't know: it ends the session, but no longer tells a phone to
 delete its copy. A lost phone then keeps its calendar, also after KyCalendar is updated, because
-nothing is sent twice for the same login.
+an `access_revoked` logout is not repeated.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),
@@ -311,6 +344,11 @@ for each authorization request. A positive `max_age` (whole seconds, at most
 2147483647) limits password age at authorization and again when the code is exchanged.
 `prompt=none` never opens a login screen; missing or insufficient authentication returns
 `login_required` to the validated redirect URI with the original state.
+When the person chooses **Cancel sign-in**, the redirect URI gets `error=access_denied`
+with the original state. Show a way to try again; do not start another sign-in by itself.
+A phone app gets it from a button the person taps. KyIdentity knows a phone app by its
+redirect URI: `https` with the path `/auth/android/callback` or `/auth/ios/callback`, or an
+own scheme written as a reversed domain name (`com.example.app:/callback`). Use one of these.
 
 `acr_values` supports `urn:kysignon:acr:password` and `urn:kysignon:acr:mfa`.
 The first value is the requested minimum; MFA can satisfy password assurance.

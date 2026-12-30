@@ -17,6 +17,13 @@ func giveMail(t *testing.T, s *Store, u *User, systemType string) {
 		`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES('`+u.Org().String()+`','mail','`+u.ID+`','user',TRUE,TRUE,1)`)
 }
 
+// linkMailConnector makes giveMail's connector the one of the app client.
+func linkMailConnector(t *testing.T, s *Store, client string) {
+	t.Helper()
+	seedLogoutClient(t, s, client, "https://app.example/bc")
+	tenancyExec(t, s, `DELETE FROM app_registry WHERE system_id='mail'`, `UPDATE app_registry SET system_id='mail' WHERE client_id='`+client+`'`)
+}
+
 func moveAudit(u *User) *AuditEvent {
 	return &AuditEvent{ID: uuid.NewString(), Action: "admin.user_mailbox_address_changed", Outcome: "success", TargetID: u.ID, TargetType: "user"}
 }
@@ -75,10 +82,14 @@ func TestFirstMailboxAddressIsNeverHeldUp(t *testing.T) {
 	}
 }
 
-// Another app never holds the address, and a Mail connector of the general type does.
+// Another app never holds the address. A Mail connector of the general type does, and so does
+// Calendar's and Vault's.
 func TestMailIsFoundByItsConnector(t *testing.T) {
 	t.Parallel()
-	for name, client := range map[string]string{"another app": "kydrive", "mail": "kypost"} {
+	for name, tc := range map[string]struct {
+		client string
+		want   error
+	}{"another app": {"kydrive", nil}, "mail": {"kypost", ErrMailAddressInUse}, "calendar": {"kycalendar", ErrCalendarAddressInUse}, "vault": {"kyvault", ErrVaultAddressInUse}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, org, u := mailboxFixture(t, "example.com")
@@ -86,11 +97,153 @@ func TestMailIsFoundByItsConnector(t *testing.T) {
 				t.Fatal(err)
 			}
 			giveMail(t, s, u, "suite_webhook")
-			seedLogoutClient(t, s, client, "https://app.example/bc")
-			tenancyExec(t, s, `DELETE FROM app_registry WHERE system_id='mail'`, `UPDATE app_registry SET system_id='mail' WHERE client_id='`+client+`'`)
+			linkMailConnector(t, s, tc.client)
 			_, _, err := org.SetMailboxAddress(u.ID, "second@example.com", true, moveAudit(u))
-			if want := client == "kypost"; errors.Is(err, ErrMailAddressInUse) != want || !want && err != nil {
-				t.Fatalf("change: %v, want refused %v", err, want)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("change: %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// Calendar's keys are signed for the address and Vault keeps it for good, so it stays whatever
+// became of the access. A first address, another person of either organisation, and a deletion are not held up.
+func TestMailboxAddressStaysWhileAnAppKeepsIt(t *testing.T) {
+	t.Parallel()
+	for name, later := range map[string]string{
+		"using it":      ``,
+		"access lost":   `UPDATE sync_resource_state SET active=FALSE,offboarded_at=CURRENT_TIMESTAMP`,
+		"not delivered": `UPDATE sync_resource_state SET provisioned=FALSE`,
+		"connector off": `UPDATE paired_systems SET status='disabled'`,
+	} {
+		for client, want := range map[string]error{"kycalendar": ErrCalendarAddressInUse, "kyvault": ErrVaultAddressInUse} {
+			t.Run(client+" "+name, func(t *testing.T) {
+				t.Parallel()
+				s, org, u := mailboxFixture(t, "example.com")
+				other := testOrg(t, s, "customer")
+				colleague, stranger := testOrgUser(t, org, "user"), testOrgUser(t, other, "user")
+				set := func(o *OrgStore, u *User, address string) error {
+					_, _, err := o.SetMailboxAddress(u.ID, address+"@example.com", true, moveAudit(u))
+					return err
+				}
+				giveMail(t, s, u, "suite_webhook")
+				linkMailConnector(t, s, client)
+				if later != "" {
+					tenancyExec(t, s, later)
+				}
+				if err := set(org, u, "first"); err != nil {
+					t.Fatalf("first address of somebody the app knows: %v", err)
+				}
+				if err := set(org, u, "second"); !errors.Is(err, want) {
+					t.Fatalf("change: %v", err)
+				}
+				if v := mailboxOf(t, s, u.ID); v != "first@example.com" {
+					t.Fatalf("stored %q after the refusal", v)
+				}
+				if err := set(org, u, "first"); err != nil {
+					t.Fatalf("the same address again: %v", err)
+				}
+				for o, them := range map[*OrgStore]*User{org: colleague, other: stranger} {
+					for _, address := range []string{"a" + them.ID[:8], "b" + them.ID[:8]} {
+						if err := set(o, them, address); err != nil {
+							t.Fatalf("%s, whom no app knows: %v", address, err)
+						}
+					}
+				}
+				if _, err := org.DeleteUser(u.ID, moveAudit(u)); err != nil {
+					t.Fatalf("deletion: %v", err)
+				}
+				if err := org.EraseDeletedUser(u.ID, u.Username, moveAudit(u)); err != nil {
+					t.Fatalf("erasure: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A sign-in tells the app the address as well, also where no connector is paired: while the
+// login lives, once its browser session is gone, and once it was revoked.
+func TestMailboxAddressStaysAfterASignInToAnApp(t *testing.T) {
+	t.Parallel()
+	for client, want := range map[string]error{"kycalendar": ErrCalendarAddressInUse, "kyvault": ErrVaultAddressInUse, "kynotes": nil} {
+		for name, end := range map[string]func(*Store, *OrgStore, *User) error{
+			"signed in":    func(*Store, *OrgStore, *User) error { return nil },
+			"session over": func(s *Store, _ *OrgStore, _ *User) error { _, err := s.db.Exec(`DELETE FROM sessions`); return err },
+			"signed out":   func(_ *Store, o *OrgStore, u *User) error { return o.SignOut(u.ID, "login", moveAudit(u)) },
+		} {
+			t.Run(client+" "+name, func(t *testing.T) {
+				t.Parallel()
+				s, org, u := mailboxFixture(t, "example.com")
+				colleague := testOrgUser(t, org, "user")
+				seedLogoutClient(t, s, client, "https://app.example/bc")
+				now := time.Now().UTC()
+				if err := s.CreateSession(&Session{ID: "login", UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.EnsureClientSession(client, "login", u.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := end(s, org, u); err != nil {
+					t.Fatal(err)
+				}
+				for i, address := range []string{"first@example.com", "second@example.com"} {
+					_, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u))
+					if i == 0 && err != nil || i == 1 && !errors.Is(err, want) {
+						t.Errorf("%s: %v", address, err)
+					}
+				}
+				for _, address := range []string{"third@example.com", "fourth@example.com"} {
+					if _, _, err := org.SetMailboxAddress(colleague.ID, address, true, moveAudit(colleague)); err != nil {
+						t.Errorf("a colleague who never signed in, %s: %v", address, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// An app can read the address of whoever may open it without a record of that here, so the
+// grant alone keeps the address, also while the account, the app or its client is off.
+func TestMailboxAddressStaysForWhoeverMayOpenAnApp(t *testing.T) {
+	t.Parallel()
+	direct := `INSERT INTO app_user_assignments(app_id,user_id) SELECT a.id,u.id FROM app_registry a, users u WHERE a.client_id='kycalendar' AND u.id='%s'`
+	for name, tc := range map[string]struct {
+		grant []string
+		free  bool
+	}{
+		"direct":    {grant: []string{direct}},
+		"everybody": {grant: []string{`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='kycalendar'`}},
+		"by a group": {grant: []string{`INSERT INTO directory_groups(id,org_id,name,created_at,updated_at) SELECT 'team',org_id,'team',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM users WHERE id='%s'`,
+			`INSERT INTO group_memberships(org_id,group_id,user_id) SELECT org_id,'team',id FROM users WHERE id='%s'`,
+			`INSERT INTO app_group_assignments(app_id,group_id) SELECT id,'team' FROM app_registry WHERE client_id='kycalendar'`}},
+		"account disabled": {grant: []string{direct, `UPDATE users SET status='disabled' WHERE id='%s'`}},
+		"app off":          {grant: []string{direct, `UPDATE app_registry SET enabled=FALSE`}},
+		"organisation off": {grant: []string{direct, `UPDATE org_apps SET enabled=FALSE`}},
+		"run out":          {grant: []string{direct, `UPDATE app_user_assignments SET expires_at=1`}},
+		"not for them":     {grant: []string{`UPDATE app_registry SET access_mode='all_active_users'`, `DELETE FROM org_apps`}, free: true},
+		"client off":       {grant: []string{direct, `UPDATE oauth_clients SET enabled=FALSE`}},
+		"another app":      {grant: []string{strings.Replace(direct, "kycalendar", "kynotes", 1)}, free: true},
+		"no grant":         {free: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, org, u := mailboxFixture(t, "example.com")
+			for _, client := range []string{"kycalendar", "kynotes"} {
+				seedLogoutClient(t, s, client, "")
+				tenancyExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) SELECT '`+org.ID().String()+`',id,TRUE FROM app_registry WHERE client_id='`+client+`' ON CONFLICT DO NOTHING`)
+			}
+			for _, q := range tc.grant {
+				tenancyExec(t, s, strings.ReplaceAll(q, "%s", u.ID))
+			}
+			var want error
+			if !tc.free {
+				want = ErrCalendarAddressInUse
+			}
+			for i, address := range []string{"first@example.com", "second@example.com"} {
+				_, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u))
+				if i == 0 && err != nil || i == 1 && !errors.Is(err, want) {
+					t.Errorf("%s: %v", address, err)
+				}
 			}
 		})
 	}

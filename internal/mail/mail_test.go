@@ -31,6 +31,7 @@ type fakeSMTP struct {
 	starttls bool
 	mu       sync.Mutex
 	auth     string
+	hello    string
 	from, to string
 	data     string
 }
@@ -84,6 +85,9 @@ func (f *fakeSMTP) serve() {
 		up := strings.ToUpper(cmd)
 		switch {
 		case strings.HasPrefix(up, "EHLO"):
+			f.mu.Lock()
+			f.hello = cmd
+			f.mu.Unlock()
 			if f.starttls && !f.implicit {
 				write("250-fake")
 				write("250-STARTTLS")
@@ -162,7 +166,7 @@ func TestSendsOverStartTLSAndImplicitTLS(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, pool := startFake(t, tc.implicit, true)
 			s := settingsFor(f, pool, tc.security)
-			if err := s.Send("Ada <ada@example.test>", "Your link", "https://id.example/activate?token=abc"); err != nil {
+			if err := s.Send(Test, "Ada <ada@example.test>", "Your link", "https://id.example/activate?token=abc"); err != nil {
 				t.Fatal(err)
 			}
 			f.mu.Lock()
@@ -181,7 +185,7 @@ func TestSendsOverStartTLSAndImplicitTLS(t *testing.T) {
 func TestRefusesToSendWithoutTLS(t *testing.T) {
 	f, pool := startFake(t, false, false)
 	s := settingsFor(f, pool, "starttls")
-	err := s.Send("ada@example.test", "x", "y")
+	err := s.Send(Test, "ada@example.test", "x", "y")
 	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
 		t.Fatalf("sent without TLS: %v", err)
 	}
@@ -194,14 +198,14 @@ func TestRefusesToSendWithoutTLS(t *testing.T) {
 
 func TestRecipientAndSubjectCannotInjectHeaders(t *testing.T) {
 	s := &Settings{Host: "h", Port: 587, From: "a@b.test", Security: "starttls"}
-	if err := s.Send("ada@example.test\r\nBcc: eve@example.test", "x", "y"); err == nil {
+	if err := s.Send(Test, "ada@example.test\r\nBcc: eve@example.test", "x", "y"); err == nil {
 		t.Fatal("CRLF recipient accepted")
 	}
-	if err := s.Send("ada@example.test", "x\r\nBcc: eve@example.test", "y"); err == nil {
+	if err := s.Send(Test, "ada@example.test", "x\r\nBcc: eve@example.test", "y"); err == nil {
 		t.Fatal("CRLF subject accepted")
 	}
 	var none *Settings
-	if err := none.Send("ada@example.test", "x", "y"); err == nil {
+	if err := none.Send(Test, "ada@example.test", "x", "y"); err == nil {
 		t.Fatal("unconfigured mail sent")
 	}
 }

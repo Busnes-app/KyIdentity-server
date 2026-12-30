@@ -1187,7 +1187,11 @@ func applyRestoreMarker(dataDir string, s *store.Store, auditLogger *audit.Logge
 		log.Printf("Restore marker at %s is unreadable (%v); applying the restore anyway", path, err)
 	}
 	event := restoredEvent(auditLogger, marker)
-	report, err := s.ApplyRestoredState(time.Now().UTC(), event.Row)
+	apply := s.ApplyRestoredState
+	if s.Postgres() { // which other servers may be using
+		apply = s.ApplyRestoredStateUnmarked
+	}
+	report, err := apply(time.Now().UTC(), event.Row)
 	if err != nil {
 		return err
 	}
@@ -1346,6 +1350,9 @@ func restoreIntoPostgres(databaseURL, target, capsulePath, digest string, replac
 	event.Committed()
 	printCounts(stdout, res.Rows)
 	fmt.Fprintln(stdout, describeRestore(res.Restore))
+	if res.OtherSessions > 0 {
+		fmt.Fprintln(stdout, plainLogouts(res.OtherSessions)+" If no server was started since, close the sessions and restore again with -replace-database to change that.")
+	}
 	for _, p := range []string{filepath.Join(target, "data", restoreMarkerName), dbPath} {
 		if err := os.Remove(p); err != nil {
 			return fmt.Errorf("the restore committed to Postgres, but %s could not be removed: %w; remove it before starting a server on this directory", p, err)
@@ -1459,6 +1466,7 @@ func purgeExpired(s *store.Store, now time.Time, auditRetention time.Duration) e
 		{"device pairing tokens", s.DeleteExpiredDevicePairingTokens},
 		{"account tokens", s.DeleteExpiredAccountTokens},
 		{"recovery proofs and send budgets", s.DeleteExpiredRecoveryRows},
+		{"mail results", s.DeleteOldMailResults},
 		{"MFA challenges", s.DeleteExpiredMFAChallenges},
 		{"WebAuthn challenges", s.DeleteExpiredWebAuthnChallenges},
 		{"step-up tokens", s.DeleteExpiredStepUpTokens},

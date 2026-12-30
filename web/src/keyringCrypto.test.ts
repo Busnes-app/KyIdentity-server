@@ -150,6 +150,8 @@ describe('Suite keyring wire v1', () => {
     const errURL = new URL(buildHandoffErrorURL('https://mail.example/cb', 'st-1', 'access_denied', 'Cancelled'));
     expect(errURL.searchParams.get('error')).toBe('access_denied');
     expect(errURL.searchParams.get('state')).toBe('st-1');
+    const own = new URL(buildHandoffErrorURL('https://mail.example/cb?keep=1&code=old&state=old', 'st-1', 'access_denied', 'Cancelled'));
+    expect(own.search).toBe('?keep=1&error=access_denied&error_description=Cancelled&state=st-1');
 
     expect(() => buildHandoffRedirectURL('javascript:alert(1)', 'c', 's')).toThrow();
     expect(() => buildHandoffErrorURL('data:text/html,hi', 's', 'access_denied', '')).toThrow();

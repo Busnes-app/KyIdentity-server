@@ -1307,6 +1307,9 @@ func (h *AdminHandler) UpdateApplication(w http.ResponseWriter, r *http.Request)
 // text wrong. This handler cannot reach redirect URIs, scopes, the secret, the client type,
 // enablement or access, so nothing it can write is worth a grant: an audience hides a card,
 // it never removes access.
+//
+// On a hosted server it takes the audience alone: the deployment owns how a card reads, and
+// staff only decide whether customers see it, such as billing's before orders open.
 func (h *AdminHandler) UpdateClientLauncher(w http.ResponseWriter, r *http.Request) {
 	admin := GetUserFromContext(r.Context())
 	clientID := r.PathValue("id")
@@ -1319,6 +1322,11 @@ func (h *AdminHandler) UpdateClientLauncher(w http.ResponseWriter, r *http.Reque
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+		return
+	}
+
+	if h.multiTenant && (req.LauncherAudience == nil || req.Description != nil || req.IconName != nil || req.LauncherName != nil) {
+		http.Error(w, `{"error":"invalid_request","error_description":"Only launcherAudience can be changed here"}`, http.StatusBadRequest)
 		return
 	}
 
@@ -1393,7 +1401,7 @@ func (h *AdminHandler) UpdateClientLauncher(w http.ResponseWriter, r *http.Reque
 	h.dropIcon(previousIcon)
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "client": client})
+	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "client": h.clientView(*client)})
 }
 
 func (h *AdminHandler) DeleteApplication(w http.ResponseWriter, r *http.Request) {

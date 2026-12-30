@@ -142,10 +142,11 @@ func firstOfItsPersonSQL(alias string) string {
 // person the receiver hasn't answered for the first time, or whose attempt is under way. An
 // attempt without an answer counts as one, so an app that is down doesn't hold
 // others back for long. A removal that itself waits for something else of its person holds nobody
-// back. Read once per claim: a check per event would compare every update with every removal. Arguments: now, now.
+// back, nor does a replay: its person is long gone there. Read once per claim: a check per
+// event would compare every update with every removal. Arguments: now, now.
 func (s *Store) waitingRemovalsSQL() string {
 	return `WITH waiting_removals AS MATERIALIZED (SELECT r.org_id,r.system_id,MIN(r.rowid) AS first FROM account_sync_events r
- WHERE r.status='pending' AND r.event_type IN ('user.deleted','user.erased','user.updated')
+ WHERE r.status='pending' AND NOT r.replay AND r.event_type IN ('user.deleted','user.erased','user.updated')
  AND ` + s.removalSQL() + `
  AND (r.lease_until>? OR EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=r.id)
   OR (r.attempts=0 AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?)
@@ -241,6 +242,18 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	}
 	now := time.Now().UTC()
 	busy, waits := status != "delivered" && busyAnswer(ans), false
+	if status != "delivered" && message != "" {
+		if dropped, err := s.dropRoleReplayTx(tx, ev, busy || ans.HTTPStatus == 0); err != nil {
+			return err
+		} else if dropped {
+			if busy {
+				if _, err := tx.Exec(`UPDATE paired_systems SET busy_until=? WHERE id=?`, now.Add(busyHold(ans.RetryAfter)), ev.SystemID); err != nil {
+					return err
+				}
+			}
+			return tx.Commit()
+		}
+	}
 	if busy {
 		may, until, err := s.waitForBusyTx(tx, ev.ID, ans.RetryAfter, now)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -795,6 +808,14 @@ func (s *Store) MarkSyncDeliveryUncertain(ev AccountSyncEvent) error {
 		return err
 	}
 	defer tx.Rollback()
+	if dropped, err := s.dropRoleReplayTx(tx, ev, true); err != nil {
+		return err
+	} else if dropped {
+		if _, err := tx.Exec(`DELETE FROM sync_delivery_attempts WHERE token=?`, ev.ClaimToken); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	_, err = tx.Exec(`UPDATE account_sync_events SET last_error=CASE WHEN `+appliesByVersionSQL("account_sync_events.system_id")+` THEN '`+unansweredOutcome+`' ELSE '`+uncertainOutcome+`' END,updated_at=? WHERE id=? AND claim_token=?`, time.Now().UTC(), ev.ID, ev.ClaimToken)
 	if err != nil {
 		return err
@@ -931,8 +952,11 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) erro
 		ev.PayloadJSON = string(payload)
 	}
 	if ev.EventType == "user.mfa_reset" || ev.Removal() {
-		var err error
-		if ev.PayloadJSON, err = withEventTime(ev.PayloadJSON, ev.CreatedAt); err != nil {
+		at, err := eventTimeTx(tx, ev)
+		if err != nil {
+			return err
+		}
+		if ev.PayloadJSON, err = withEventTime(ev.PayloadJSON, at); err != nil {
 			return err
 		}
 	}

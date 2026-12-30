@@ -1,0 +1,3 @@
+Added
+
+- **KyIdentity looks up what became of the mail it sends through Twilio Email (schema version 84).** For up to 24 hours it asks Twilio whether each message was delivered, and keeps the answer for 7 days without an address, name or account. The results are in the metrics (`kyidentity_mail_results`, `kyidentity_mail_results_within`, `kyidentity_mail_result_checks_failing`) and, for mail that was not delivered, on the Alerts page. The sign-up page says so when an address doesn't accept the code. The Twilio key needs permission to read email operations. Nothing changes with SMTP. Details: `docs/VERIFY-RECOVERY.md`.
