@@ -52,7 +52,8 @@ func (s *Server) DBMetrics() http.Handler {
 			fmt.Fprintf(w, "kyidentity_directory_refused_removals %d\n", n)
 		}
 		// When removals were last repeated to each connector (resync-system --removed-only), by its
-		// opaque ID; alert once it is hours old. A run that was skipped or blocked does not count.
+		// opaque ID; alert once it is hours old. A run that was skipped or blocked, or that
+		// found an earlier repeat unanswered, does not count.
 		if times, err := s.store.RemovalReplayTimes(); err == nil {
 			for _, id := range slices.Sorted(maps.Keys(times)) {
 				fmt.Fprintf(w, "kyidentity_directory_removals_repeated_timestamp_seconds{system=%q} %d\n", id, times[id])

@@ -103,6 +103,9 @@ type RemovalReplay struct {
 	Skipped bool
 	// Blocked is why the worker sends this connector nothing, as in SyncBacklog.
 	Blocked string
+	// unanswered: the app keeps failing on a removal of an earlier run, so this one does not
+	// count as finished.
+	unanswered bool
 }
 
 // ReplayRemovals tells a connector again of people who are disabled, unassigned or deleted, in
@@ -141,6 +144,9 @@ func (s *Store) ReplayRemovals(systemID string, audit *AuditEvent) (run RemovalR
 		if run.Skipped {
 			return run, s.startReplayClock(systemID, now)
 		}
+	}
+	if run.unanswered {
+		return run, s.startReplayClock(systemID, now)
 	}
 	return run, nil
 }
@@ -274,8 +280,9 @@ func (s *Store) replayBatch(systemID string, people []string, active, first, las
 	defer tx.Rollback()
 	if first {
 		// One the app keeps failing on does not stop the others, once it takes something again.
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events e JOIN paired_systems p ON p.id=e.system_id
- WHERE e.system_id=? AND e.replay AND e.status='pending' AND (e.attempts<? OR p.last_synced_at IS NULL OR p.last_synced_at<=e.created_at))`, systemID, SyncAttemptBudget).Scan(&run.Skipped); err != nil || run.Skipped {
+		waits := `EXISTS(SELECT 1 FROM account_sync_events e JOIN paired_systems p ON p.id=e.system_id WHERE e.system_id=? AND e.replay AND e.status='pending'`
+		if err := tx.QueryRow(`SELECT `+waits+`),`+waits+` AND (e.attempts<? OR p.last_synced_at IS NULL OR p.last_synced_at<=e.created_at))`,
+			systemID, systemID, SyncAttemptBudget).Scan(&run.unanswered, &run.Skipped); err != nil || run.Skipped {
 			return err
 		}
 	}
@@ -305,7 +312,7 @@ func (s *Store) replayBatch(systemID string, people []string, active, first, las
 			}
 		}
 	}
-	if last {
+	if last && !run.unanswered {
 		if _, err := tx.Exec(`INSERT INTO system_settings(key,value,updated_at) SELECT ?,?,CURRENT_TIMESTAMP FROM paired_systems WHERE id=?
  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, removalReplaySetting+systemID, strconv.FormatInt(now.Unix(), 10), systemID); err != nil {
 			return err

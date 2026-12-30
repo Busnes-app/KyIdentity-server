@@ -468,7 +468,8 @@ removal. It says nothing of groups, and nobody who still has the app is signed o
 an hour per connector:
 
 - A removal the app never confirmed goes out with the next run. Any other is repeated once a day,
-  for 45 days after the person was removed, deleted or erased.
+  for 45 days after the person was removed, deleted or erased. Somebody erased while the connector
+  was disabled is named in the first run after it is enabled.
 - KyPost and KyNotes keep people's roles from account updates, so with what is left of a run they are
   also told again of active people who lost a role: about 12 and 36 hours after the change, with the
   roles the person has now. If the app is busy or refuses such a repeat, it is dropped and the next
@@ -478,8 +479,9 @@ an hour per connector:
 - People who are out only because the app is switched off, for their organisation or for everybody,
   are left out.
 - It is safe to run on several servers at once. While the last run's removals are on their way the
-  next one is `skipped`; with `blocked` it exits 1. Watch the time of the last finished run
-  ([metrics](RUNNING.md#running-more-than-one-replica)).
+  next one is `skipped`; with `blocked` it exits 1. A removal the app fails on again and again
+  doesn't stop the others, but no run counts as finished until the app has answered it. Watch the
+  time of the last finished run ([metrics](RUNNING.md#running-more-than-one-replica)).
 
 It doesn't replace the full resync after you restore an app's database: see
 [Runbooks](RUNBOOKS.md#before-you-resync-a-suite-app).
