@@ -294,7 +294,7 @@ refresh and keeps its token. Queueing 10,000 people took 1.3 seconds on a laptop
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
-With `--removed-only` it repeats only removals that are due, small enough for an hourly timer; those
+With `--removed-only` it repeats only removals that are due, and to KyPost and KyNotes recent losses of a role, small enough for an hourly timer; those
 wait behind every other update, at most 10 per round. See
 [Repeating removals on a timer](INSTALLER-SETUP.md#repeating-removals-on-a-timer).
 

@@ -105,6 +105,7 @@ var migrations = []migration{
 	{version: 81, name: "busy_receivers", up: migrateBusyReceivers, pgUp: migrateBusyReceiversPostgres},
 	{version: 82, name: "recovery_readiness", up: migrateRecoveryReadiness, pgUp: migrateRecoveryReadinessPostgres},
 	{version: 83, name: "removal_replay", up: migrateRemovalReplay, pgUp: migrateRemovalReplayPostgres},
+	{version: 84, name: "logout_repeats", up: migrateLogoutRepeats, pgUp: migrateLogoutRepeatsPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
@@ -178,6 +179,7 @@ var pgOnlineIndexes = []pgOnlineIndex{
 	{52, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
 	{58, "idx_issued_tokens_live_pairs", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + liveTokenPairsIndex},
 	{62, "idx_logout_deliveries_reason", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutReasonIndex},
+	{84, "idx_logout_deliveries_leased", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutLeasedIndex},
 }
 
 var (

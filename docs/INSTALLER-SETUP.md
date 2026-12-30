@@ -464,11 +464,15 @@ kyidentity resync-system --client <client id> --removed-only
 ```
 
 This tells the app again only of people who are disabled, unassigned or deleted, in case it lost a
-removal. It says nothing of active people or groups, so nobody is signed out by it. Run it once an
-hour per connector:
+removal. It says nothing of groups, and nobody who still has the app is signed out by it. Run it once
+an hour per connector:
 
 - A removal the app never confirmed goes out with the next run. Any other is repeated once a day,
   for 45 days after the person was removed, deleted or erased.
+- KyPost and KyNotes keep people's roles from account updates, so with what is left of a run they are
+  also told again of active people who lost a role: about 12 and 36 hours after the change, with the
+  roles the person has now. If the app is busy or refuses such a repeat, it is dropped and the next
+  run tries again; the connector doesn't count as failing for it.
 - One run names at most 500 people, those whose confirmation is missing or oldest first. Changes
   that happen meanwhile go out before the repeats.
 - People who are out only because the app is switched off, for their organisation or for everybody,

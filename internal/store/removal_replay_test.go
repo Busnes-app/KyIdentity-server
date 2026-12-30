@@ -261,7 +261,7 @@ func TestReplayNamesOnlyPeopleWithoutAccessOfTheirOwn(t *testing.T) {
 	back := others[0].ID
 	setStatus(two, back, "active")
 	var run RemovalReplay
-	f.ok(f.s.replayBatch("sys-app", []string{back, others[1].ID}, true, false, nil, time.Now().UTC(), &run))
+	f.ok(f.s.replayBatch("sys-app", []string{back, others[1].ID}, false, true, false, nil, time.Now().UTC(), &run))
 	if run.Accounts != (ResyncCounts{Inactive: 1}) {
 		t.Fatalf("one of two is active again: %+v", run)
 	}
