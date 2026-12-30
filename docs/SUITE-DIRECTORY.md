@@ -745,7 +745,7 @@ it with unchanged content.
 
 #### External mail after first payment (hosted only)
 
-KyPost entries additionally carry `external_send` (`none`, `ramp`, or `plan`) and,
+KyPost entries additionally carry `external_send` (`none`, `ramp`, `plan`, or, [without a payment](#outside-mail-without-a-payment-hosted-only), `granted`) and,
 when paid, `external_send_since` (the Unix second of the first completed payment).
 These are top-level authority, never values from editable `quotas`, token claims or
 client input. KyDrive entries carry the same two fields, but KyDrive uses only the date:
@@ -755,7 +755,7 @@ nor `plan` says that an organisation may make public links. KyNotes entries carr
 two fields for the same purpose, its own public links, without a new `revision`: KyNotes reads
 the whole list once by itself. KyDrive and KyNotes get none of the mail limits below. For all
 three apps `external_send` is on every entry, `none` and deleted
-organisations included; only `external_send_since` is left out. Other apps receive neither field. An unpaid or unknown hosted org is `none`,
+organisations included; only `external_send_since` is left out. Other apps receive neither field. An unpaid or unknown hosted org without a grant is `none`,
 regardless of its plan or a card on file. Self-hosted installations have no org feed and
 retain their existing sending behavior.
 
@@ -797,6 +797,44 @@ verified payment evidence. No live backfill or rollout is performed by this migr
 Schema version 68 replays every organisation KyDrive is told about once more, deleted ones
 excepted, so that KyDrive reads its two fields; other apps may see that new `revision` with
 unchanged content.
+
+#### Outside mail without a payment (hosted only)
+
+Billing can let a customer organisation send mail outside Krotri before its first payment, up
+to a date. `PATCH /platform/v1/orgs/{id}` (`orgs:write`) takes `external_send_until`, a Unix
+second:
+
+- Left out or `null`, nothing changes.
+- A time later than now, at most 400 days ahead, is a grant until then.
+- `0`, or a time already past, is no grant and never an error, so that billing can repeat what
+  it stored together with a first payment. `0` ends a grant at once.
+- A negative time or one further ahead is `invalid_request`, and nothing of the request is
+  kept.
+
+The last value wins. A changed value gets a new `revision` in the transaction that audits it;
+the same value again changes nothing. The two calls that create an organisation don't take the
+field, and other kinds of organisation never have a grant. The platform org read returns the
+stored value, also after it has passed, and leaves out `0`.
+
+A grant is **never a payment**. `first_payment_completed_at` stays empty, a trial that ends is
+still a trial that ended, and everything else that waits for a payment stays closed. At read
+time, the first that applies decides:
+
+1. With a first payment, `external_send` is `ramp` or `plan` as above, whatever the date.
+2. With a date later than now, KyPost's entry has `external_send` `granted`,
+   `external_send_until`, `externalSendPerHour` 10 and `externalRecipientsPerDay` 30, whatever
+   the plan, and no `external_send_since`. KyDrive and KyNotes read `none` and never
+   get the date; no other app gets any of it.
+3. Otherwise it is `none`, and always for a deleted organisation.
+
+When the date passes, there is no new `revision`: **KyPost must also compare
+`external_send_until` with its own clock on each send**.
+
+Schema version 86 adds the column and changes no organisation. Upgrade KyPost first, then every
+KyIdentity server (stop all old ones before the first new one starts), then billing: an older
+KyIdentity refuses a `PATCH` with the field. For the same reason, don't go back to an older
+KyIdentity while billing sends it. After KyIdentity was restored from a backup, billing sends
+its value again.
 
 `export` is `true` while the organisation is not active but its members may sign in to
 export: its plan is paused for an open payment, or its deletion is scheduled and the date
@@ -986,6 +1024,35 @@ authentication, rate limit and `no-store`; multi-tenant only.
   app, the organisation is listed for it); that is acceptable because the meter is
   display-only. Either way it is a display figure, never a write check. Use the report's
   grant for that.
+
+### One person now: `GET /api/suite/standing?org=&sub=`
+
+What holds at this moment for one person of one organisation, for a server that must decide now
+and can't wait for a webhook or its next poll. Same authentication and `no-store`; multi-tenant
+only. It has its own limit per client (500 burst, 50 a second), inside the client's shared one.
+
+```json
+{"org_active": true, "org_held": false, "person_active": true, "may_open": true, "org_admin": false}
+```
+
+- `org_active`: the organisation is open. `org_held`: a KyIdentity restore holds it until staff
+  release it. `person_active`: the account is active and hasn't ended. `may_open`: the person may
+  open the calling app, and the organisation is open. It is `false` while the person must choose a
+  new password, hasn't set up a two-step sign-in that is required and whose deadline has passed,
+  or lacks the second factor or passkey the calling app itself requires (one their organisation
+  permits); a sign-in that is only good for an export doesn't count. `org_admin`: the person is an
+  active administrator of this organisation. In a customer organisation that is the account
+  holder, in the staff organisation a KyIdentity administrator.
+- `200` always has exactly these five booleans, read together from the database, never from a cache.
+- `person_active`, `may_open` and `org_admin` are `false`, all three and with no further word, for
+  a person who is unknown, erased or in another organisation. A closed organisation the app serves
+  is `200` with `org_active` and `may_open` `false`.
+- `404 {"error":"unknown_org"}` for an organisation that doesn't exist or that `/api/suite/orgs`
+  doesn't list for the app. `400 {"error":"invalid_request"}` unless there is exactly one `org` and
+  one `sub`. `503` when it can't be read: never `false` values.
+- **Callers must fail closed.** Only a complete `200` is an answer. Without one, allow nothing: not
+  after another status, a redirect, a timeout, or a field missing or added. Don't keep a "yes" for
+  longer than a few seconds.
 
 ### Home regions
 

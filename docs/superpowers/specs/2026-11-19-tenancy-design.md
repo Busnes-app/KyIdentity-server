@@ -1612,6 +1612,10 @@ KyIdentity stores `max_seats` on `orgs`, and per-app enablement and opaque quota
   `external_send_since` to KyPost, KyDrive (since schema version 68) and KyNotes only; absence is no grant in hosted mode. A timestamp-derived
   transition, also enforced by the consumer on send, needs no timer or new revision.
   Self-hosted installs are unchanged. See the [wire and upgrade contract](../../SUITE-DIRECTORY.md#external-mail-after-first-payment-hosted-only).
+- *Amended 2026-12-30 (owner):* **Billing can grant outside mail without a payment, up to a
+  date.** Ten messages an hour and 30 recipients a day per member, for KyPost only. It is never
+  a payment, and a first payment replaces it. See
+  [the contract](../../SUITE-DIRECTORY.md#outside-mail-without-a-payment-hosted-only).
 - *Amended 2026-11-23:* **KyIdentity holds the org's storage pool** and grants each app
   headroom against it; each app refuses a write that adds bytes beyond its grant (Org
   storage pool).
