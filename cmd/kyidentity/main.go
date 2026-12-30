@@ -1346,7 +1346,7 @@ func restoreIntoPostgres(databaseURL, target, capsulePath, digest string, replac
 	printCounts(stdout, res.Rows)
 	fmt.Fprintln(stdout, describeRestore(res.Restore))
 	if res.OtherSessions > 0 {
-		fmt.Fprintln(stdout, plainLogouts(res.OtherSessions))
+		fmt.Fprintln(stdout, plainLogouts(res.OtherSessions)+" If no server was started since, close the sessions and restore again with -replace-database to change that.")
 	}
 	for _, p := range []string{filepath.Join(target, "data", restoreMarkerName), dbPath} {
 		if err := os.Remove(p); err != nil {

@@ -2,11 +2,15 @@ package store
 
 import (
 	"database/sql"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // wantRestored checks that every logout queued for the member says a restore ended the login, or
@@ -291,25 +295,91 @@ func TestPostgresRestoreMarksItsLogoutsOnlyAlone(t *testing.T) {
 	}
 }
 
-// The count finds a session of a server and leaves out those that carry the import's own name.
+// The count finds a session of any login and leaves out those that carry the caller's own name.
 func TestAnyOtherSessions(t *testing.T) {
 	requirePostgres(t)
-	s, cleanup := setupTestStore(t) // the running server
+	s, cleanup := setupTestStore(t)
 	t.Cleanup(cleanup)
-	var all, others int
-	if err := s.inTx(func(tx *sql.Tx) (err error) {
-		if _, err = tx.Exec(`SET LOCAL application_name='kyidentity-import-test'`); err != nil {
+	role := "server_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	tenancyExec(t, s, `CREATE ROLE `+role+` LOGIN PASSWORD 'x'`)
+	t.Cleanup(func() { _, _ = s.db.Exec(`DROP ROLE ` + role) })
+	u, err := url.Parse(os.Getenv("KYIDENTITY_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(role, "x")
+	named, err := WithApplicationName(u.String(), role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := sql.Open("kypg", named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if err := server.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	// Other tests' sessions come and go, so look only at this server's.
+	if err := s.inTx(func(tx *sql.Tx) error {
+		var seen, mine int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+strings.Replace(otherSessionsSQL, "COUNT(*)", "application_name", 1)+`) o WHERE application_name=?`, "another name", role).Scan(&seen); err != nil {
 			return err
 		}
-		if others, err = anyOtherSessions(tx, "kyidentity-import-test"); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+strings.Replace(otherSessionsSQL, "COUNT(*)", "application_name", 1)+`) o WHERE application_name=?`, role, role).Scan(&mine); err != nil {
 			return err
 		}
-		all, err = anyOtherSessions(tx, "no session has this name")
-		return err
+		if seen != 1 || mine != 0 {
+			t.Errorf("another login's session counted %d times, under the caller's own name %d times", seen, mine)
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if all != others+1 {
-		t.Fatalf("%d sessions, %d without the one that has the name", all, others)
+	if n, err := s.AnyOtherSessions("another name"); err != nil || n == 0 {
+		t.Fatalf("%d sessions, %v", n, err)
 	}
+	// The other way round: a login without any privilege sees a session of a login above it, whose
+	// state PostgreSQL hides from it.
+	app := "above_" + role[:12]
+	if u, err = url.Parse(os.Getenv("KYIDENTITY_TEST_DATABASE_URL")); err != nil {
+		t.Fatal(err)
+	}
+	if named, err = WithApplicationName(u.String(), app); err != nil {
+		t.Fatal(err)
+	}
+	above, err := sql.Open("kypg", named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer above.Close()
+	if err := above.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	var super, seen bool
+	var hidden int
+	if err := server.QueryRow(`SELECT rolsuper OR pg_has_role(oid, 'pg_read_all_stats', 'MEMBER') FROM pg_roles WHERE rolname=current_user`).Scan(&super); err != nil || super {
+		t.Fatalf("the login has privileges: %v, %v", super, err)
+	}
+	if err := server.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE application_name=? AND backend_type IS NULL AND state IS NULL`, app).Scan(&hidden); err != nil || hidden != 1 {
+		t.Fatalf("%d sessions with a hidden state, %v", hidden, err)
+	}
+	if err := server.QueryRow(`SELECT EXISTS (`+strings.Replace(otherSessionsSQL, "COUNT(*)", "1", 1)+` AND application_name=?)`, role, app).Scan(&seen); err != nil || !seen {
+		t.Fatalf("a login without privileges misses the session: %v", err)
+	}
+}
+
+// A second fence finds no session left to end, so it can't add the mark that the first one left out.
+func TestASecondFenceDoesNotAddTheRestoredMark(t *testing.T) {
+	f := newReasonFixture(t)
+	fence := func(again, alone bool) {
+		t.Helper()
+		if _, err := f.s.FenceRestoredDatabase(&AuditEvent{ID: uuid.NewString(), ActorID: "test", Action: "system.restored", Outcome: "success", CreatedAt: time.Now().UTC()}, again, false, alone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fence(false, false)
+	f.wantRestored(false)
+	fence(true, true)
+	f.wantRestored(false)
 }

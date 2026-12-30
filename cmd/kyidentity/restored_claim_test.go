@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,27 +45,57 @@ func TestStartAfterARestoreMarksLogoutsOnlyOnSQLite(t *testing.T) {
 	}
 }
 
-// Between the first look and the end of the update an older server can start, or a pooler keeps a
-// session. The fence still ends everything, and says that the apps aren't told about the restore.
+// A server of an older release may use another login than the command, or start before the schema is
+// updated. The fence still ends everything, and says that the apps aren't told about the restore.
 func TestFenceSaysWhenItsLogoutsAreUnmarked(t *testing.T) {
-	replicaEnv(t)
-	t.Setenv("KYIDENTITY_REPLICATED", "false")
-	store.WithOlderSchemaForTest(func() {
-		cfg, err := config.Load()
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := openStore(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = s.Close()
-	})
-	looks := 0
-	otherSessions = func(*store.Store, string) (int, error) { looks++; return looks - 1, nil }
-	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
-	out, err := fence(t, "--confirm", "localhost", "--reason", "restore ticket 1")
-	if err != nil || looks != 2 || !strings.Contains(out, "Done.") || !strings.Contains(out, plainLogouts(1)) {
-		t.Fatalf("%d looks, %v:\n%s", looks, err, out)
+	for name, older := range map[string]bool{"this release's schema": false, "an older one": true} {
+		t.Run(name, func(t *testing.T) {
+			replicaEnv(t)
+			t.Setenv("KYIDENTITY_REPLICATED", "false")
+			open := func() *store.Store {
+				cfg, err := config.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				s, err := openStore(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			if older {
+				store.WithOlderSchemaForTest(func() { _ = open().Close() })
+			} else {
+				_ = open().Close()
+			}
+			otherSessions = func(*store.Store, string) (int, error) { return 0, nil } // of this login
+			anySessions = func(s *store.Store, app string) (int, error) {
+				if old, err := s.SchemaIsOlder(); err != nil || old {
+					t.Errorf("counted before the schema was updated: %v", err)
+				}
+				return 1, nil
+			}
+			t.Cleanup(func() {
+				otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
+			})
+			// The trial run says it while the sessions can still be closed. This stub is for both.
+			seen := anySessions
+			anySessions = func(*store.Store, string) (int, error) { return 3, nil }
+			if out, err := fence(t); !refusedWith(err, "nothing was changed") || !strings.Contains(out, "3 other sessions use this database. Close them before") {
+				t.Fatalf("trial run: %v:\n%s", err, out)
+			}
+			// A count that fails ends the command before it queues anything.
+			if !older {
+				anySessions = func(*store.Store, string) (int, error) { return 0, errors.New("no count") }
+				if out, err := fence(t, "--confirm", "localhost", "--reason", "restore ticket 1"); !refusedWith(err, "no count") || strings.Contains(out, "Done.") {
+					t.Fatalf("failed count: %v:\n%s", err, out)
+				}
+			}
+			anySessions = seen
+			out, err := fence(t, "--confirm", "localhost", "--reason", "restore ticket 1")
+			if err != nil || !strings.Contains(out, "Done.") || !strings.Contains(out, plainLogouts(1)) {
+				t.Fatalf("%v:\n%s", err, out)
+			}
+		})
 	}
 }

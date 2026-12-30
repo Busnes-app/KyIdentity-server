@@ -30,6 +30,9 @@ const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] 
 // otherSessions is a variable because tests share one database.
 var otherSessions = (*store.Store).OtherSessions
 
+// anySessions counts those of every login: a server may use another one.
+var anySessions = (*store.Store).AnyOtherSessions
+
 var fenceReason = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._:/#-]{2,99}$`)
 
 // errDatabaseRewound is the refused start on a database that looks restored.
@@ -123,20 +126,17 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		return fmt.Errorf("refusing: %d other sessions use this database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n)
 	}
 	if older && dryRun {
+		if err := sayOtherSessions(s, app, *notRestored, out); err != nil {
+			return err
+		}
 		return fmt.Errorf("nothing was changed in the database: this was a trial run. The database has the schema of an older release, so what would end can't be counted yet. "+
 			"With --confirm %s --reason TEXT the command updates the schema first. Don't start a server for that", host.Hostname())
 	}
-	sessions := 0
 	if older {
 		if s, err = migrateForFence(cfg, s, app, *again || *notRestored); err != nil {
 			return err
 		}
 		fmt.Fprintln(out, "The schema is updated.")
-		// An older server could still start until then. None can from here on. No reason to refuse:
-		// a pooler may only have kept the update's own sessions, without their name.
-		if sessions, err = otherSessions(s, app); err != nil {
-			return unfinished(err, true)
-		}
 	}
 	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
 	details := map[string]any{"reason": *reason, "via": "cli"}
@@ -151,6 +151,12 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		details["restoredAt"], details["source"] = event.CreatedAt, "database"
 		event.Action, event.TargetID, event.TargetType = "system.restored", "restore", "system"
 		event.DetailsJSON = jsonText(details)
+		// The schema is up to date, so no older server can start from here on. One that runs may use
+		// another login. No reason to refuse: it may be monitoring, or a session a pooler kept.
+		sessions, err := anySessions(s, app)
+		if err != nil {
+			return unfinished(err, older)
+		}
 		report, err := s.FenceRestoredDatabase(event, *again, dryRun, sessions == 0)
 		if errors.Is(err, store.ErrAlreadyFenced) {
 			return alreadyFenced(err)
@@ -159,8 +165,13 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 			return unfinished(err, older)
 		}
 		fmt.Fprintf(out, "%s. Customer organisations held: %d.\n", describeRestore(report), report.HeldOrgs)
-		if sessions > 0 {
-			fmt.Fprintln(out, plainLogouts(sessions))
+		if dryRun {
+			err = sayOtherSessions(s, app, false, out)
+		} else if sessions > 0 {
+			fmt.Fprintln(out, plainLogouts(sessions)+" Running this command again doesn't change that. Restoring the database once more does, if no server was started since: close the sessions, then run it with --again.")
+		}
+		if err != nil {
+			return err
 		}
 	}
 	if dryRun {
@@ -170,9 +181,18 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	return nil
 }
 
+// sayOtherSessions is the trial run's warning, while the sessions can still be closed.
+func sayOtherSessions(s *store.Store, app string, notRestored bool, out io.Writer) error {
+	n, err := anySessions(s, app)
+	if err == nil && n > 0 && !notRestored {
+		fmt.Fprintf(out, "%d other sessions use this database. Close them before you run this with --confirm: servers, a connection pooler's, monitoring, psql. Otherwise the apps are not told that a restore ended the sign-ins, and browsers may have to unlock their keys again. Running the command a second time doesn't change that.\n", n)
+	}
+	return err
+}
+
 // plainLogouts says that a restore's logouts don't carry ky_restored (restoredLogoutsVersion).
 func plainLogouts(sessions int) string {
-	return fmt.Sprintf("%d other sessions used the database, so the apps are not told that a restore ended these sign-ins: browsers may have to unlock their keys again. Stopping every server first avoids that; a connection pooler closes their sessions after its idle time.", sessions)
+	return fmt.Sprintf("%d other sessions used the database, so the apps are not told that a restore ended these sign-ins: browsers may have to unlock their keys again.", sessions)
 }
 
 func jsonText(v any) string { b, _ := json.Marshal(v); return string(b) }

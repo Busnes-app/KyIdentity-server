@@ -323,12 +323,27 @@ Either way the apps are told with `ky_restored` that a restore ended these sign-
 ([INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). They are told nothing about a sign-in made
 after the restore point: the app keeps that session until its own limit. If that matters, end the
 sessions in the app itself. `ky_restored` is left out, and browsers may have to unlock their keys again,
-if another session used PostgreSQL during `kyidentity restore`, or right after
-`fence-restored-database` updated the schema; the command then says so. That can also be a session that a
-connection pooler kept.
+if another session used the database in PostgreSQL during `kyidentity restore` or
+`fence-restored-database`; the command then says so. Sessions of every login count: a server, a
+connection pooler's, monitoring, an open `psql`. So close them first. This lists them, itself left out:
 
-1. Stop every KyIdentity server, restore the database, and leave the servers stopped.
-2. Look at what the command would do. It changes nothing in the database and ends with an error.
+```sql
+SELECT pid, usename, application_name FROM pg_stat_activity
+WHERE datname = current_database() AND usesysid IS NOT NULL AND pid <> pg_backend_pid();
+```
+
+Running `fence-restored-database` a second time doesn't add `ky_restored`. Only a new restore does, as
+long as no server was started since: restore the database again, close the sessions, and run the command
+with `--again`; or run `kyidentity restore` again with `-replace-database` and a new empty directory.
+
+**Start no server, above all none of an older release, until the command is done.** It looks for other
+sessions once, before it writes. Afterwards only this release or a newer one may run on that database.
+With SQLite the command can't see other sessions at all.
+
+1. Stop every KyIdentity server, restore the database, and leave the servers stopped. Pause monitoring
+   and close the pooler's sessions.
+2. Look at what the command would do. It changes nothing in the database and ends with an error. If it
+   names other sessions, close them and look again before you go on.
    Like every command it may create a missing key file when it loads the configuration:
 
    ```bash
