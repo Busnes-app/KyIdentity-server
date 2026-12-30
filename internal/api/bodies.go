@@ -161,6 +161,14 @@ func (q *bodyQueue) read(w http.ResponseWriter, r *http.Request, key string) (do
 	return done, false
 }
 
+// wholeBody is all of r's body, without a copy if bodyQueue has read it and nothing has used it.
+func wholeBody(r *http.Request) ([]byte, error) {
+	if b, ok := r.Body.(*bodyInMemory); ok && b.Len() == len(b.data) {
+		return b.data, nil
+	}
+	return readWhole(r)
+}
+
 // readWhole reads r's body, into a buffer of its declared size if that is within the limit.
 func readWhole(r *http.Request) ([]byte, error) {
 	if n := r.ContentLength; n > 0 && n <= requestBodyLimit(r) {

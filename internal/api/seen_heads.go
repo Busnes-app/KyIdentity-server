@@ -414,15 +414,10 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 				return
 			}
 		}
-		var body []byte
-		if b, ok := r.Body.(*bodyInMemory); ok {
-			body = b.data // not copied: an entry is large
-		} else {
-			var err error
-			if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, seenHeadsMaxBody)); err != nil {
-				writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "The request body is too large.")
-				return
-			}
+		body, err := wholeBody(r)
+		if err != nil {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "The request body is too large.")
+			return
 		}
 		if refusedPassword(w, body) {
 			return

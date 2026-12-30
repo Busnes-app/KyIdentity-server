@@ -3,11 +3,15 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +20,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
 )
 
 // oneSlot is a server with a single slot, so one request that keeps it stops every other. The
@@ -365,38 +370,158 @@ func TestAPlatformAddressHasAShare(t *testing.T) {
 	}
 }
 
-// One of the largest entries takes at most entryMemory from its last byte to its answer, besides
-// its body. With the numbers in NewServer that keeps everything below what the hashes leave.
-func TestTheMemoryOfALargeBody(t *testing.T) {
-	srv, db, _, _, _, cleanup := setupTestServerWith(t, oneSlot)
-	defer cleanup()
-	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
-	c, dev := newSeenHTTP(t, srv, db, "kydrive"), p256Device(t)
+// wireRequest is a whole request, to be written to a connection as it is.
+func wireRequest(ip, method, path string, body []byte, headers http.Header) []byte {
+	h := headers.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	for k, v := range map[string]string{"X-Forwarded-For": ip, "Content-Type": "application/json", "X-CSRF-Token": "t",
+		"Cookie": "kyidentity_csrf=t", "Content-Length": strconv.Itoa(len(body))} {
+		h.Set(k, v)
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "%s %s HTTP/1.1\r\nHost: localhost:5867\r\n", method, path)
+	_ = h.Write(&b)
+	b.WriteString("\r\n")
+	b.Write(body)
+	return b.Bytes()
+}
+
+// sendRaw writes a request, in parts, on a new connection and returns the status of its answer, 0
+// without one.
+func sendRaw(addr string, req ...[]byte) int {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return 0
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(40 * time.Second))
+	for _, part := range req { // a refused body's connection ends early, with its answer sent
+		_, _ = conn.Write(part)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		return 0
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, res.Body)
+	return res.StatusCode
+}
+
+// peakMemory is how far the live heap grows while work runs. The collector runs all the time, so
+// next to no garbage counts.
+func peakMemory(work func()) int {
+	defer debug.SetGCPercent(debug.SetGCPercent(1))
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	before, most := m.HeapAlloc, m.HeapAlloc
+	done := make(chan struct{})
+	go func() { defer close(done); work() }()
+	for {
+		select {
+		case <-done:
+			return int(most - before)
+		case <-time.After(200 * time.Microsecond):
+			runtime.ReadMemStats(&m)
+			most = max(most, m.HeapAlloc)
+		}
+	}
+}
+
+// largestRequests are the requests that take the most memory, by kind, as they go over a
+// connection. Each call makes new ones, since a record entry is good once.
+type largestRequests struct {
+	ordinary, form, purge []byte
+	entry                 func() []byte
+}
+
+func newLargestRequests(t *testing.T, srv *Server, db *store.Store, org store.OrgID) largestRequests {
+	t.Helper()
+	var l largestRequests
+	l.ordinary = wireRequest("192.0.2.1", "POST", "/api/auth/opaque/login/start",
+		[]byte(`{"username":"`+strings.Repeat("a", maxRequestBody-20)+`"}`), nil)
+	l.form = wireRequest("192.0.2.2", "POST", "/oauth/token", []byte("grant_type="+strings.Repeat("a", maxRequestBody-20)),
+		nil)
+	l.form = bytes.Replace(l.form, []byte("application/json"), []byte("application/x-www-form-urlencoded"), 1)
+
+	var lines strings.Builder // as KyPost writes it, for as many people as the limit allows
+	for i := 0; lines.Len() < maxPurgeOrderBody/4*3-1024; i++ {
+		fmt.Fprintf(&lines, "subject\t%s\t%036d\n", srv.cfg.IssuerURL, i)
+	}
+	order, err := json.Marshal(map[string]any{"org_id": org.String(), "issuer": "", "subject": "", "database": strings.Repeat("0a", 16),
+		"list": []byte(lines.String())})
+	if err != nil || len(order) > maxPurgeOrderBody {
+		t.Fatal(len(order), err)
+	}
+	basic := http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("kypost:post-secret"))}}
+	l.purge = wireRequest("192.0.2.3", "POST", purgeOrderPath, order, basic)
+
+	full := bytes.Repeat([]byte{1}, store.SeenHeadsMaxSealed/4*3)
 	account, err := hybridsig.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	full := bytes.Repeat([]byte{1}, store.SeenHeadsMaxSealed/4*3)
-	link := seenLink(1, "", full)
-	body := c.appendBody(account, 0, true, 0, link, full)
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	res := c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, body)
-	runtime.ReadMemStats(&after)
-	c.want(res, http.StatusOK)
-	const entryMemory = 16 << 20
-	used := int(after.TotalAlloc-before.TotalAlloc) - len(body)
-	t.Logf("%d KiB", used>>10)
-	if used > entryMemory {
-		t.Errorf("%d MiB, want at most %d", used>>20, entryMemory>>20)
+	l.entry = func() []byte {
+		u, _ := eraseMember(t, srv, db, org, uuid.NewString())
+		c := seenHTTPFor(t, srv, db, u, "kydrive")
+		jwt, err := srv.keyManager.SignJWT(map[string]any{"iss": srv.cfg.IssuerURL, "sub": c.sub, "aud": "kydrive", "org_id": org.String(),
+			"exp": time.Now().Add(time.Hour).Unix(), "jti": c.jti, "token_use": "access_token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.token = jwt
+		body := c.appendBody(account, 0, true, 0, seenLink(1, "", full), full)
+		r := c.request(p256Device(t), "PUT", seenHeadsPath, store.SeenHeadsZero, body)
+		return wireRequest("192.0.2.4", "PUT", seenHeadsPath, body, r.Header)
 	}
-	inflight := 56 // the standard hosted server's
-	total := (srv.bodies.places+16+inflight)*maxRequestBody + srv.largeBodies.places*seenHeadsMaxBody + cap(srv.largeWork.active)*entryMemory
-	if total > 192<<20 {
-		t.Errorf("%d MiB of bodies at most, more than the hashes leave", total>>20)
+	return l
+}
+
+// Everything that request bodies can take at once, over real connections: those that arrive, those
+// that wait for a slot, and what the server needs besides to work on them. Together with the rest
+// of the process it stays below what the hashes leave of the pod's memory.
+func TestTheMemoryOfAllBodies(t *testing.T) {
+	srv, db, _, org, cleanup := multiSuite(t, func(c *config.Config) {
+		c.MaxInflightRequests = 56
+		oneSlot(c)
+	})
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	if err := store.EnableOrgAppForTest(db, org, suiteAppRecord(t, db, "kydrive"), `{"storage_gb":5}`); err != nil {
+		t.Fatal(err)
 	}
-	if len(srv.largeWork.active) != 0 {
-		t.Error("a place to work is still taken")
+	addr, l := listen(t, srv.httpServer), newLargestRequests(t, srv, db, org)
+	entry := l.entry()
+	measure := func(name string, req []byte, want, body, most int) {
+		t.Helper()
+		status := 0
+		used := peakMemory(func() { status = sendRaw(addr, req) })
+		t.Logf("%s: %d, %d KiB besides its body", name, status, (used-body)>>10)
+		if status != want {
+			t.Errorf("%s: status %d, want %d", name, status, want)
+		}
+		if used-body > most {
+			t.Errorf("%s: %d KiB besides its body, want at most %d", name, (used-body)>>10, most>>10)
+		}
+	}
+	const ordinaryWork, purgeWork, entryWork = 1 << 20, 16 << 20, 12 << 20
+	measure("an ordinary body", l.ordinary, http.StatusBadRequest, maxRequestBody, ordinaryWork)
+	measure("a form", l.form, http.StatusBadRequest, maxRequestBody, ordinaryWork)
+	measure("a purge order", l.purge, http.StatusConflict, maxPurgeOrderBody, purgeWork)
+	measure("a record entry", entry, http.StatusOK, seenHeadsMaxBody, entryWork)
+
+	const rest = 32 << 20 // the process without requests
+	for _, pod := range []struct{ limit, inflight int }{{768 << 20, 56}, {1024 << 20, 128}} {
+		total := rest + (srv.bodies.places+platformBodies+2*pod.inflight)*maxRequestBody + pod.inflight*ordinaryWork +
+			srv.largeBodies.places*seenHeadsMaxBody + cap(srv.largeWork.active)*entryWork +
+			cap(srv.purge.places.active)*maxPurgeOrderBody + cap(srv.purge.signing.active)*purgeWork
+		left := pod.limit - 512<<20 // what eight hashes leave
+		t.Logf("%d requests at once: %d of %d MiB", pod.inflight, total>>20, left>>20)
+		if total > left {
+			t.Errorf("%d requests at once: %d MiB, more than the %d the hashes leave", pod.inflight, total>>20, left>>20)
+		}
 	}
 }
 

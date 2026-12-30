@@ -129,14 +129,12 @@ func NewServer(
 	}
 	srv.answerMinimum = answerMinimum
 	srv.purge = newPurgeQueue(srv.admission)
-	// Together these stay below the 192 MiB that auth.argonReserve leaves for all but the hashes:
-	// 32 MiB of bodies that arrive (128 times maxRequestBody), as much again for each 128 requests
-	// that hold a slot or wait for one, 49 MiB of entries (24 times seenHeadsMaxBody, from their
-	// first byte to their answer), and what decoding four entries at once takes
-	// (TestTheMemoryOfALargeBody).
-	srv.bodies = newBodyQueue(128, 32, bodyTime)
-	srv.largeBodies = newBodyQueue(24, 4, largeBodyTime)
-	srv.largeWork = newDBAdmissionWithQueue(4, 20)
+	// The bodies that arrive, those whose requests hold a slot or wait for one, and what working on
+	// them takes stay below what the password hashes leave (TestTheMemoryOfAllBodies). Change a
+	// number here only with that test.
+	srv.bodies = newBodyQueue(64, 32, bodyTime)
+	srv.largeBodies = newBodyQueue(16, 4, largeBodyTime)
+	srv.largeWork = newDBAdmissionWithQueue(2, 14)
 	srv.notes = make(chan struct{}, 2)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
@@ -218,6 +216,9 @@ func NewServer(
 	}
 	return srv
 }
+
+// platformBodies is how many bodies may arrive at once on the platform listener.
+const platformBodies = 16
 
 // maxRequestBody caps any single request body but two (requestBodyLimit). Every other handler
 // here decodes small JSON documents; nothing legitimate approaches this.
