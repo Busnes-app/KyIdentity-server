@@ -39,7 +39,7 @@ func TestListAppKeysStates(t *testing.T) {
 			t.Fatal(err)
 		}
 		org, p := id.String(), string(rune('a'+i))+"-"
-		for _, name := range []string{"live", "revoked", "waiting", "no-key", "other-app", "waiting-no-key", "gone", "gone-erased"} {
+		for _, name := range []string{"live", "revoked", "waiting", "no-key", "other-app", "waiting-no-key", "back", "back-no-key", "gone", "gone-now", "gone-erased"} {
 			u := &User{ID: p + name, Username: p + name, DisplayName: name, Email: p + name + "@example.test", PasswordHash: "x", Role: "user", Status: "active"}
 			if err := s.Org(id).CreateUser(u); err != nil {
 				t.Fatal(err)
@@ -56,13 +56,18 @@ func TestListAppKeysStates(t *testing.T) {
 			}
 		}
 		// The rows go with the accounts.
-		for _, name := range []string{"gone", "gone-erased"} {
+		for _, name := range []string{"gone", "gone-now", "gone-erased"} {
 			key(org, p+name, "vault", 1, sealed)
 			if err := s.Org(id).DeleteUserAtOnceForTest(p+name, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
-		// Named by both tables, and by the older one alone.
+		// An account goes by its key row, whatever an older record says of the same ID.
+		key(org, p+"back", "vault", 4, sealed)
+		exec(`INSERT INTO earlier_deletions(subject,org_id,erase_after) VALUES(?,?,1700000000)`, p+"back", org)
+		exec(`INSERT INTO earlier_deletions(subject,org_id,erase_after) VALUES(?,?,1700000000)`, p+"back-no-key", org)
+		exec(`INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES(?,?,?,?)`, p+"no-key", org, 2*i+101, time.Now().UTC())
+		// Named by both tables, by the newer one alone (gone-now) and by the older one alone.
 		exec(`INSERT INTO earlier_deletions(subject,org_id,erase_after) VALUES(?,?,1700000000)`, p+"gone", org)
 		exec(`INSERT INTO earlier_deletions(subject,org_id,erase_after) VALUES(?,?,1700000000)`, p+"long-gone", org)
 		// Named by a deletion and a tombstone, and by a tombstone alone.
@@ -72,7 +77,9 @@ func TestListAppKeysStates(t *testing.T) {
 			AppKeyEntry{org, p + "live", int64(3 + i), AppKeyLive},
 			AppKeyEntry{org, p + "revoked", 2, AppKeyRevoked},
 			AppKeyEntry{org, p + "waiting", 1, AppKeyLive},
+			AppKeyEntry{org, p + "back", 4, AppKeyLive},
 			AppKeyEntry{org, p + "gone", 0, AppKeyDeleted},
+			AppKeyEntry{org, p + "gone-now", 0, AppKeyDeleted},
 			AppKeyEntry{org, p + "long-gone", 0, AppKeyDeleted},
 			AppKeyEntry{org, p + "gone-erased", 0, AppKeyErased},
 			AppKeyEntry{org, p + "never-had-one", 0, AppKeyErased})
