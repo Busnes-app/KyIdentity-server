@@ -318,14 +318,24 @@ func TestReauthenticationRenewsTheOriginalSession(t *testing.T) {
 func TestCancelAuthorizationInteractionTakesALiveOne(t *testing.T) {
 	s, u := newStoreWithUser(t, "user")
 	now := time.Now().UTC()
-	if err := s.CreateSession(&Session{ID: "session", UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
-		t.Fatal(err)
+	limits := s.SessionLimits()
+	for id, at := range map[string]struct{ created, active time.Time }{
+		"session": {now, now},
+		"too-old": {now.Add(-limits.AbsoluteTTL() - time.Minute), now},
+		"idle":    {now.Add(-limits.IdleTTL() - 2*time.Minute), now.Add(-limits.IdleTTL() - time.Minute)},
+	} {
+		if err := s.CreateSession(&Session{ID: id, UserID: u.ID, SessionTokenHash: id, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE sessions SET created_at=?, last_active_at=? WHERE id=?`, at.created, at.active, id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for hash, c := range map[string]struct {
 		expires time.Duration
 		session string
 		live    bool
-	}{"anonymous": {time.Minute, "", true}, "signed-in": {time.Minute, "session", true}, "expired": {-time.Second, "", false}, "login-over": {time.Minute, "gone", false}} {
+	}{"login-too-old": {time.Minute, "too-old", false}, "login-idle": {time.Minute, "idle", false}, "anonymous": {time.Minute, "", true}, "signed-in": {time.Minute, "session", true}, "expired": {-time.Second, "", false}, "login-over": {time.Minute, "gone", false}} {
 		if _, err := s.db.Exec(`INSERT INTO authorization_interactions(hash,browser_hash,original_session_id,request,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
 			hash, "browser", c.session, "client_id=client", now, now.Add(c.expires)); err != nil {
 			t.Fatal(err)

@@ -147,13 +147,13 @@ func (h *OAuthHandler) cancelTarget(request string) (target string, native bool,
 	if err != nil {
 		return "", false, err
 	}
-	switch u.Scheme {
-	case "https", "http":
-		return u.String(), isNativeAppLinkRedirectURI(redirectURI), nil
-	case "", "javascript", "data", "vbscript", "blob", "file": // never an application's callback
-		return "", false, nil
+	switch {
+	case u.Scheme == "https" || u.Scheme == "http":
+		return u.String(), isNativeAppLinkRedirectURI(redirectURI) || u.Path == nativeIOSCallbackPath, nil
+	case strings.Contains(u.Scheme, "."): // an app's own scheme: a reversed domain name (RFC 8252, 7.1)
+		return u.String(), true, nil
 	}
-	return u.String(), true, nil // an app's own scheme
+	return "", false, nil // javascript, intent, data and the like
 }
 
 // CancelInteraction drops the interaction and names the page to go to next (`returnTo`).

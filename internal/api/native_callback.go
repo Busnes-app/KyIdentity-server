@@ -8,6 +8,10 @@ import (
 
 const nativeAndroidCallbackPath = "/auth/android/callback"
 
+// nativeIOSCallbackPath is the iPhone apps' callback. Their sign-in sheet follows a redirect
+// there by itself, so only a cancelled sign-in, which leaves a page open, asks for a tap.
+const nativeIOSCallbackPath = "/auth/ios/callback"
+
 // isNativeAppLinkRedirectURI reports whether a client-registered redirect_uri is a native
 // Android App Link callback. Callers must validate redirectURI via ValidateRedirectURI first.
 func isNativeAppLinkRedirectURI(raw string) bool {
