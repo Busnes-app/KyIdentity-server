@@ -49,7 +49,7 @@ func TestLogoutTokenShapeAndSeparationFromLoginTokens(t *testing.T) {
 	u := testUser(t, db)
 	testClient(t, db, "app", "public", []string{"https://app/cb"}, []string{"openid"})
 
-	token, err := e.SignLogoutToken("app", u.ID, "sid-1", store.DefaultOrgID, "")
+	token, err := e.SignLogoutToken("app", u.ID, "sid-1", store.DefaultOrgID, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +72,9 @@ func TestLogoutTokenShapeAndSeparationFromLoginTokens(t *testing.T) {
 	}
 	if reason, ok := claims["ky_reason"]; ok {
 		t.Fatalf("a logout without a reason carries ky_reason %v", reason)
+	}
+	if restored, ok := claims["ky_restored"]; ok {
+		t.Fatalf("a logout that no restore caused carries ky_restored %v", restored)
 	}
 	if exp, _ := claims["exp"].(float64); exp-float64(time.Now().Unix()) > 5*60 {
 		t.Fatalf("logout token lives too long: %v", exp)
@@ -192,6 +195,67 @@ func TestBackchannelDeliveryCarriesTheReason(t *testing.T) {
 	claims, err := logoutClaims(e, rcv.last.Load().(interface{ Get(string) string }).Get("logout_token"))
 	if err != nil || claims["ky_reason"] != "org_not_active" {
 		t.Fatalf("posted token: %v %v", claims, err)
+	}
+}
+
+// The token says that a restore ended the login, at every attempt, until something else did.
+func TestBackchannelDeliverySaysRestored(t *testing.T) {
+	netguard.AllowPrivate, netguard.AllowLoopback = true, true
+	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	db, err := store.NewTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	e := NewEngine(db, loadTestRSAKey(t, filepath.Join(dir, "jwt.key")), "http://localhost:5867")
+	rcv := &receiver{status: http.StatusBadRequest}
+	srv := httptest.NewServer(rcv.handler(t))
+	defer srv.Close()
+	raw, err := store.OpenRawForTest(path + "?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	u, _ := queuedLogout(t, e, db, srv.URL+"/backchannel")
+	if _, err := raw.Exec(`DELETE FROM logout_deliveries`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE app_registry SET access_mode='all_active_users'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnsureClientSession("app", oauthSession(t, db, u.ID), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+		t.Fatal(err)
+	}
+	posted := func() jwt.MapClaims {
+		t.Helper()
+		if _, err := raw.Exec(`UPDATE logout_deliveries SET next_attempt_at='2020-01-01 00:00:00+00:00'`); err != nil {
+			t.Fatal(err)
+		}
+		if did, err := e.DeliverPendingLogout(context.Background()); err != nil || !did {
+			t.Fatalf("deliver: %v %v", did, err)
+		}
+		claims, err := logoutClaims(e, rcv.last.Load().(interface{ Get(string) string }).Get("logout_token"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return claims
+	}
+	for range 2 {
+		if c := posted(); c["ky_restored"] != true || c["ky_reason"] != store.LogoutSignInAgain {
+			t.Fatalf("posted token: %v", c)
+		}
+	}
+	if err := db.DefaultOrg().RevokeUserAccess(u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	c := posted()
+	if _, ok := c["ky_restored"]; ok || c["ky_reason"] != store.LogoutAccessRevoked {
+		t.Fatalf("token after a revocation: %v", c)
 	}
 }
 
