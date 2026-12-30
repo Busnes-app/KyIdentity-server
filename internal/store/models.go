@@ -414,6 +414,7 @@ type AuditEvent struct {
 type StepUpToken struct {
 	Operation    string     `json:"-"`
 	FactorMethod string     `json:"-"`
+	ProvedBy     string     `json:"-"` // the webauthn_credentials.id whose assertion it rests on, if any
 	ID           string     `json:"id"`
 	UserID       string     `json:"userId"`
 	SessionID    string     `json:"sessionId"`

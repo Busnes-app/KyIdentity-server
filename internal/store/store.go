@@ -2980,8 +2980,9 @@ func (s *Store) RecordWebAuthnUse(id string, signCount uint32, backupState, sign
 }
 
 // DeleteWebAuthnCredential removes one passkey. Ownership is in the predicate, so the
-// handler cannot be tricked into deleting a credential the caller does not hold.
-func (s *Store) DeleteWebAuthnCredential(id, userID string, audit *AuditEvent) (bool, error) {
+// handler cannot be tricked into deleting a credential the caller does not hold. It spends grant
+// in the same transaction, and a refused deletion leaves the grant as it was.
+func (s *Store) DeleteWebAuthnCredential(id, userID string, grant StepUpUse, audit *AuditEvent) (bool, error) {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return false, err
@@ -2990,7 +2991,20 @@ func (s *Store) DeleteWebAuthnCredential(id, userID string, audit *AuditEvent) (
 	if _, err = tx.Exec(`UPDATE users SET id=id WHERE id=?`, userID); err != nil {
 		return false, err
 	}
+	if ok, err := consumeStepUpTokenTx(tx, grant.TokenHash, userID, grant.SessionID, grant.Operation, ""); err != nil {
+		return false, err
+	} else if !ok {
+		return false, ErrStepUpGrant
+	}
+	var provedBy string
+	if err := tx.QueryRow(`SELECT proved_by FROM step_up_tokens WHERE token_hash=?`, grant.TokenHash).Scan(&provedBy); err != nil {
+		return false, err
+	}
 	wasCompliant, err := compliantEnrollmentTx(tx, userID)
+	if err != nil {
+		return false, err
+	}
+	readiness, err := recoveryStateTx(tx, userID)
 	if err != nil {
 		return false, err
 	}
@@ -3020,6 +3034,9 @@ func (s *Store) DeleteWebAuthnCredential(id, userID string, audit *AuditEvent) (
 	if lockedOut {
 		return false, ErrLastCompliantFactor
 	}
+	if err := checkPasskeyRemovalTx(tx, userID, provedBy, readiness); err != nil {
+		return false, err
+	}
 	return true, tx.Commit()
 }
 
@@ -3038,7 +3055,13 @@ func (s *Store) ReplaceRecoveryCodes(userID string, codes []RecoveryCode, audit 
 		return err
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO recovery_codes (id, user_id, code_hash, created_at) VALUES (?, ?, ?, ?)`)
+	// A new set starts unconfirmed (ConfirmRecoveryCodes).
+	if _, err := tx.Exec(`DELETE FROM recovery_code_confirmations WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	generation := uuid.NewString()
+
+	stmt, err := tx.Prepare(`INSERT INTO recovery_codes (id, user_id, code_hash, created_at, generation_id) VALUES (?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -3046,7 +3069,7 @@ func (s *Store) ReplaceRecoveryCodes(userID string, codes []RecoveryCode, audit 
 
 	now := time.Now().UTC()
 	for _, code := range codes {
-		if _, err := stmt.Exec(code.ID, userID, code.CodeHash, now); err != nil {
+		if _, err := stmt.Exec(code.ID, userID, code.CodeHash, now, generation); err != nil {
 			return err
 		}
 	}

@@ -18,6 +18,10 @@ func enrollmentError(w http.ResponseWriter, err error) {
 		http.Error(w, `{"error":"invalid_policy","error_description":"Choose permitted factors and a grace period from 0 to 90 days. All applicable policies must share a permitted factor."}`, 400)
 	case errors.Is(err, store.ErrLastCompliantFactor):
 		http.Error(w, `{"error":"required_factor","error_description":"Enroll another permitted factor before removing your last compliant factor."}`, 409)
+	case errors.Is(err, store.ErrOtherPasskeyRequired):
+		http.Error(w, `{"error":"other_passkey_required","error_description":"Confirm with a different passkey than the one you are removing. That shows the other one still works."}`, 409)
+	case errors.Is(err, store.ErrRecoveryNotReady):
+		http.Error(w, `{"error":"recovery_not_ready","error_description":"Without this passkey you would have only one way to sign in. Add another passkey first, then remove this one."}`, 409)
 	case errors.Is(err, store.ErrGroupTargetMissing):
 		http.Error(w, `{"error":"not_found","error_description":"Group or user no longer exists"}`, 404)
 	default:
@@ -150,6 +154,7 @@ func enrollmentRouteAllowed(method, path string) bool {
 	case "GET /api/auth/me", "POST /api/auth/logout", "GET /api/user/devices", "GET /api/user/passkeys",
 		"GET /api/auth/step-up/methods", "POST /api/auth/step-up/start", "POST /api/auth/step-up", "POST /api/auth/step-up/finish", "POST /api/auth/step-up/cancel",
 		"POST /api/user/devices/pairing-token", "POST /api/user/mfa/totp/setup", "POST /api/user/mfa/totp/enable",
+		"POST /api/user/recovery-codes/confirm", // the codes that enrolling an authenticator app shows
 		"POST /api/user/passkeys/register/begin", "POST /api/user/passkeys/register/finish":
 		return true
 	}

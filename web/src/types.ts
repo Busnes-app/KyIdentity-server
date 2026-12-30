@@ -15,6 +15,9 @@ export function canAdminister(a: Access | undefined): boolean {
 /** A deleted account that can still be restored; it is erased at eraseAfter. */
 export interface DeletedUser { id: string; username: string; displayName: string; email: string; role: 'admin' | 'user'; eraseAfter: string }
 
+export const RECOVERY_STATES = ['ready', 'codes', 'passkeys', 'passkey_limit', 'policy'] as const;
+export type RecoveryState = typeof RECOVERY_STATES[number];
+
 export interface User {
   access?: Access;
   /** UTC instant after which the account is ended; absent means never. */
@@ -37,6 +40,8 @@ export interface User {
   locallyDisabled?: boolean;
   mfaMethods?: string[];
   createdAt?: string;
+  /** Hosted customers only: 'ready', or what is missing to get back in after losing one sign-in method. */
+  recoveryReadiness?: RecoveryState;
   /** Unused recovery codes predate keyed hashing; regenerating replaces them. */
   recoveryCodesNeedRegeneration?: boolean;
   /** The password was given, not chosen: every session is limited to replacing it. */

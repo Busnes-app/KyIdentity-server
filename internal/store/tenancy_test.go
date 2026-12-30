@@ -19,7 +19,7 @@ var (
 		"suite_groups", "org_apps", "erase_notices", "logouts_given_up", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "keyring_transfer_ledger", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domains", "org_domain_overrides", "org_office_networks", "earlier_deletions"}
 	derivedTables = map[string]string{
 		"sessions": "users", "login_failures": "users", "native_devices": "users", "device_pairing_tokens": "users",
-		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users",
+		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users", "recovery_code_confirmations": "users",
 		"authorization_codes": "users", "issued_tokens": "users", "step_up_tokens": "users", "webauthn_credentials": "users",
 		"webauthn_challenges": "users", "step_up_challenges": "users", "app_user_assignments": "users",
 		"app_group_assignments": "directory_groups", "oidc_client_sessions": "sessions", "app_session_links": "users", "mail_users": "users", "password_resets": "users", "held_notices": "users", "account_tokens": "users",

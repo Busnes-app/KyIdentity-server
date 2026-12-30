@@ -238,6 +238,12 @@ func (e *Engine) GenerateRecoveryCodes(userID string, audit *store.AuditEvent) (
 	return plainCodes, nil
 }
 
+// ConfirmRecoveryCodes records that the user has the current set, proved by one unused code of it,
+// which is not spent.
+func (e *Engine) ConfirmRecoveryCodes(userID, code string, audit *store.AuditEvent) (bool, error) {
+	return e.store.ConfirmRecoveryCodes(userID, e.recoveryCodeHash(userID, normalizeRecoveryCode(code)), audit)
+}
+
 func normalizeRecoveryCode(code string) string {
 	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), "-", ""))
 }
