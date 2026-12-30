@@ -38,6 +38,7 @@ import type {
 } from './types';
 import type { BeginLogin, BeginRegistration } from './webauthn';
 import { names } from './brand';
+import { RECOVERY_STATES } from './types';
 
 function fail(what: string): never {
   throw new Error(`expected ${what}`);
@@ -138,6 +139,8 @@ export function parseUser(value: unknown): User {
     mfaMethods: strArray(o.mfaMethods),
     createdAt: optStr(o, 'createdAt'),
     recoveryCodesNeedRegeneration: o.recoveryCodesNeedRegeneration === true,
+    // An unknown state from a newer server shows nothing rather than a wrong notice.
+    recoveryReadiness: RECOVERY_STATES.find((s) => s === o.recoveryReadiness),
     passwordChangeRequired: o.passwordChangeRequired === true,
     mailboxAddress: optStr(o, 'mailboxAddress'),
     securityNotice: optStr(o, 'securityNotice'),

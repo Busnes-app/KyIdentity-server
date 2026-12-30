@@ -180,6 +180,14 @@ Hosted, an MFA reset is refused (`409 only_passkey`) for an account that has no 
 its passkey is all it signs in with. There is no reset for such an account, and the link above
 isn't sent to it either.
 
+**Getting back in after losing a phone (hosted).** The portal tells a customer when losing one
+sign-in method could lock them out, and what to do: save new recovery codes, add a second
+passkey, remove an unused one when the account holds ten, or ask the administrator when the
+organisation's policy allows none of these. Recovery codes count once the person has typed one of
+them back; the code stays unused. The notice never stops a sign-in. An account without a password
+removes a passkey only after confirming with a different one (`409 other_passkey_required`), and
+only if two are left (`409 recovery_not_ready`), so it needs three to remove one.
+
 On a hosted server the same link opens a form for the sign-in address and the recovery
 contact. A plan holder who signed up alone gets a 15-minute link to `/recover` by email, or a
 five-minute code by text or call; a passkey works too. Either leads to a new password within

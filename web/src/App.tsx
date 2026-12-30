@@ -11,6 +11,7 @@ import { UserDashboard } from './components/UserDashboard';
 import { SecondFactorSetup } from './components/SecondFactorSetup';
 import { useFirstSignIn } from './firstSignIn';
 import { Settings } from './components/Settings';
+import { RecoveryNotice } from './components/RecoveryNotice';
 import { ExportOnly } from './components/EraseAccount';
 import { SettingsSection, hashFor, tabFromHash } from './route';
 import { AdminAppRegistry } from './components/AdminAppRegistry';
@@ -201,6 +202,7 @@ export const App: React.FC = () => {
       <main className="ky-content">
         {logoutAlert}
         {currentUser.enrollment?.required && !currentUser.enrollment.enrolled && <div role="status" className="alert-box"><p>Enroll a permitted MFA factor by {new Date(currentUser.enrollment.deadline*1000).toLocaleString()}. <button className="secondary-btn" onClick={()=>setActiveTab('settings/account')}>Set up MFA</button></p></div>}
+        {activeTab !== 'settings/account' && <RecoveryNotice user={currentUser} onOpen={() => setActiveTab('settings/account')} />}
         {activeTab === 'dashboard' && (
           <UserDashboard
             user={currentUser}

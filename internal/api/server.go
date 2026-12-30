@@ -381,6 +381,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/user/mfa/totp/setup", authM(http.HandlerFunc(devH.SetupTOTP)))
 	mux.Handle("POST /api/user/mfa/totp/enable", authM(http.HandlerFunc(devH.EnableTOTP)))
 	mux.Handle("POST /api/user/recovery-codes", authM(http.HandlerFunc(devH.GenerateRecoveryCodes)))
+	mux.Handle("POST /api/user/recovery-codes/confirm", authM(http.HandlerFunc(devH.ConfirmRecoveryCodes)))
 	mux.Handle("POST /api/user/password/start", authM(http.HandlerFunc(onboardH.ChangePasswordStart(s.opaque))))
 	mux.Handle("POST /api/user/password", authM(s.requireStepUp(onboardH.ChangePassword(s.opaque))))
 	mux.Handle("GET /api/user/applications", authM(http.HandlerFunc(devH.ListApplications)))

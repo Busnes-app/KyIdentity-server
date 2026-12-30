@@ -102,8 +102,7 @@ var ErrOnlyPasskey = errors.New("store: the account signs in only with its passk
 
 func refuseOnlyPasskeyTx(tx *sql.Tx, userID string) error {
 	var only bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.hosted_passkey AND u.password_hash=''
- AND NOT EXISTS(SELECT 1 FROM opaque_records o WHERE o.org_id=u.org_id AND o.user_id=u.id)
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users u WHERE u.id=? AND `+passwordlessSQL+`
  AND EXISTS(SELECT 1 FROM webauthn_credentials c WHERE c.user_id=u.id))`, userID).Scan(&only)
 	if err == nil && only {
 		err = ErrOnlyPasskey

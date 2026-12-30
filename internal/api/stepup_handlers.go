@@ -377,7 +377,15 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 			}
 			ids := make([]string, 0, len(keys))
 			for _, key := range keys {
+				// Without a password, another passkey must prove a deletion (store.ErrOtherPasskeyRequired).
+				if hosted && op == "DELETE /api/user/passkeys/"+key.ID {
+					continue
+				}
 				ids = append(ids, key.CredentialID)
+			}
+			if len(ids) == 0 {
+				enrollmentError(w, store.ErrLastCompliantFactor)
+				return
 			}
 			response["passkey"] = beginLoginResponse{Challenge: c.Proof, RPID: wh.rpID, AllowCredentials: ids}
 		}
@@ -442,6 +450,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		http.Error(w, `{"error":"invalid_method"}`, 400)
 		return
 	}
+	provedBy := ""
 	switch c.Method {
 	case "push":
 		challenge, err := h.store.GetMFAChallenge(c.Proof)
@@ -467,7 +476,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 			return
 		}
 		defer att.settle()
-		if err := wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion, !user.HasPassword); err != nil {
+		if provedBy, err = wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion, !user.HasPassword); err != nil {
 			if err := h.store.FailStepUpChallenge(c.TokenHash); err != nil {
 				stepUpInternalError(w)
 				return
@@ -480,7 +489,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		http.Error(w, `{"error":"invalid_method"}`, 400)
 		return
 	}
-	grant := &store.StepUpToken{ID: uuid.NewString(), UserID: user.ID, SessionID: sess.ID, TokenHash: c.TokenHash, Operation: c.Operation, FactorMethod: c.Method, ExpiresAt: c.ExpiresAt}
+	grant := &store.StepUpToken{ID: uuid.NewString(), UserID: user.ID, SessionID: sess.ID, TokenHash: c.TokenHash, Operation: c.Operation, FactorMethod: c.Method, ProvedBy: provedBy, ExpiresAt: c.ExpiresAt}
 	event := h.audit.Prepare("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", stepUpAuditDetails(map[string]any{"method": c.Method}, op, targetOrg))
 	completed, err := h.store.CompleteStepUpChallenge(c, grant, event.Row)
 	if err != nil {
@@ -500,13 +509,14 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 	writeStepUpJSON(w, map[string]any{"kind": "grant", "stepUpToken": req.ChallengeToken, "expiresAt": c.ExpiresAt})
 }
 
-func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req finishLoginRequest, requireUV bool) error {
+// verifyStepUpAssertion returns the record ID of the passkey that proved itself.
+func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req finishLoginRequest, requireUV bool) (string, error) {
 	cred, err := h.store.GetWebAuthnCredential(userID, req.CredentialID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if cred == nil {
-		return errors.New("unknown credential")
+		return "", errors.New("unknown credential")
 	}
 	authData, e1 := base64.RawURLEncoding.DecodeString(req.AuthenticatorData)
 	clientData, e2 := base64.RawURLEncoding.DecodeString(req.ClientDataJSON)
@@ -514,16 +524,16 @@ func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req fi
 	key, e4 := base64.RawURLEncoding.DecodeString(cred.PublicKeySPKI)
 	credentialID, e5 := base64.RawURLEncoding.DecodeString(cred.CredentialID)
 	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil {
-		return errors.New("invalid assertion encoding")
+		return "", errors.New("invalid assertion encoding")
 	}
 	ad, err := webauthn.VerifyAssertion(webauthn.AssertionInput{CredentialID: credentialID, UserHandle: []byte(userID), AuthenticatorData: authData, ClientDataJSON: clientData, Signature: signature, PublicKeySPKI: key, Challenge: challenge, Origin: h.origin, RPID: h.rpID, StoredSignCount: cred.SignCount, BackupEligible: cred.BackupEligible})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if requireUV && !ad.UserVerified() {
-		return errors.New("passkey must verify the user")
+		return "", errors.New("passkey must verify the user")
 	}
-	return h.store.RecordWebAuthnUse(cred.ID, ad.SignCount, ad.BackupState(), false, time.Now().UTC())
+	return cred.ID, h.store.RecordWebAuthnUse(cred.ID, ad.SignCount, ad.BackupState(), false, time.Now().UTC())
 }
 
 func (h *AuthHandler) CancelStepUp(w http.ResponseWriter, r *http.Request) {

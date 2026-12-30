@@ -202,6 +202,38 @@ describe('setting up the first second factor', () => {
     expect(props.onReady).toHaveBeenCalledOnce();
   });
 
+  it('asks a hosted customer to type one saved code before it goes on', async () => {
+    start(['totp']);
+    props.user = { ...props.user, recoveryReadiness: 'codes' };
+    render();
+    const type = async (id: string, value: string) => {
+      (find(tree, el => el.props.id === id)!.props.onChange as (e: unknown) => void)({ target: { value } });
+      await settle();
+    };
+    const submit = async () => {
+      (find(tree, el => el.type === 'form')!.props.onSubmit as (e: unknown) => void)({ preventDefault: () => {} });
+      await settle();
+    };
+    await click('Use a code app');
+    await type('factor-code', '123456');
+    await submit();
+    expect(html()).toContain('code-one');
+    expect(find(tree, el => el.props.id === 'saved-code')!.props.value).toBe('');
+    expect(button('I’ve saved them, continue')).toBeUndefined();
+
+    mocks.apiJson.mockRejectedValueOnce(new Error('not one of your codes'));
+    await type('saved-code', 'wrong');
+    await submit();
+    expect(html()).toContain('not one of your codes');
+    expect(html()).toContain('code-one');
+    expect(props.onReady).not.toHaveBeenCalled();
+
+    await type('saved-code', ' code-two ');
+    await submit();
+    expect(went('/api/user/recovery-codes/confirm')[0]!.body).toEqual({ code: 'code-two' });
+    expect(props.onReady).toHaveBeenCalledOnce();
+  });
+
   it('stays on the last step when the server is not reached, and tries again', async () => {
     const onReady = vi.fn(async () => false);
     start(['webauthn'], { onReady });
