@@ -139,6 +139,12 @@ func (p *PlatformStore) IssueTerminationGrant(email, ip, ua string, allow func(s
 	return grant, nil
 }
 
+// expireTerminationGrantTx ends the holder's open code: it was mailed to an address they left.
+func expireTerminationGrantTx(tx *sql.Tx, org, holder string) error {
+	_, err := tx.Exec(`UPDATE termination_grants SET expires_at=0 WHERE org_id=? AND holder_id=? AND NOT consumed`, org, holder)
+	return err
+}
+
 func consumeTerminationGrantTx(tx *sql.Tx, now time.Time, org, raw string) error {
 	var holder, address string
 	var revision int64

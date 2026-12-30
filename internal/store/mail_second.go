@@ -34,11 +34,13 @@ func migrateMailSecondTries(tx *sql.Tx) error {
 }
 
 // secondUsableSQL: the code or link in the message works past the given time. Its arguments are
-// secondUsableArgs.
-const secondUsableSQL = `(EXISTS(SELECT 1 FROM account_tokens t WHERE t.token_hash=mail_second_tries.proof AND t.used_at IS NULL AND t.expires_at>?)
+// secondUsableArgs. A deletion code has to pass what consumeTerminationGrantTx asks, except for the
+// address: only its hash is stored, so expireTerminationGrantTx ends the code when that changes.
+var secondUsableSQL = `(EXISTS(SELECT 1 FROM account_tokens t WHERE t.token_hash=mail_second_tries.proof AND t.used_at IS NULL AND t.expires_at>?)
  OR EXISTS(SELECT 1 FROM recovery_proofs p WHERE p.proof=mail_second_tries.proof AND p.attempts<? AND p.expires_at>?
   AND (p.purpose='verify' OR EXISTS(SELECT 1 FROM recovery_contacts c WHERE c.id=p.contact_id AND c.user_id=p.user_id)))
- OR EXISTS(SELECT 1 FROM termination_grants g WHERE g.token_hash=mail_second_tries.proof AND NOT g.consumed AND g.expires_at>?))`
+ OR EXISTS(SELECT 1` + terminationHolderSQL + liveHolder("u") + ` AND EXISTS(SELECT 1 FROM termination_grants g WHERE g.org_id=o.id AND g.holder_id=u.id AND g.revision=o.revision
+  AND g.token_hash=mail_second_tries.proof AND NOT g.consumed AND g.expires_at>?)))`
 
 func secondUsableArgs(until time.Time) []any {
 	return []any{until, RecoveryMaxAttempts, until.Unix(), until.Unix()}

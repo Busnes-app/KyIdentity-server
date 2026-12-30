@@ -8,7 +8,6 @@ import (
 	"log"
 	netmail "net/mail"
 	"strings"
-	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
@@ -64,7 +63,6 @@ func (t *TwilioEmail) Second(key []byte) *Second {
 // kept is a message as Seal keeps it.
 type kept struct {
 	To, Subject, Body string
-	At                time.Time
 }
 
 // Seal is the message as it is kept until its result is known. proof is the hash the database holds
@@ -73,7 +71,7 @@ func (s *Second) Seal(operation, proof string, d Delivery) *store.SecondMail {
 	if s == nil || proof == "" || operation == "" {
 		return nil
 	}
-	raw, err := json.Marshal(kept{d.To, d.Subject, d.Body, time.Now().UTC()})
+	raw, err := json.Marshal(kept{d.To, d.Subject, d.Body})
 	if err == nil {
 		var sealed string
 		if sealed, err = crypto.Seal(s.key, store.SealSecondMail, operation, raw); err == nil {
@@ -94,6 +92,6 @@ func (s *Second) Send(operation, sealed string) error {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return err
 	}
-	return s.smtp.Send("", d.To, d.Subject, "The first mail with this message did not arrive, so this is a second try. Any time limit below counts from "+
-		d.At.Format("15:04 UTC on 2 January 2006")+".\r\n\r\n"+d.Body)
+	return s.smtp.Send("", d.To, d.Subject, "The first mail with this message did not arrive, so this is a second try. "+
+		"The code or link is the same and gets no extra time: any time limit below began when it was made.\r\n\r\n"+d.Body)
 }

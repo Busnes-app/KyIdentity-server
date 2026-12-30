@@ -215,7 +215,8 @@ a message once more over SMTP when all of this holds:
 - The message has a code or link: sign-up code, recovery link, password reset, invitation or
   deletion code. Notices are not repeated.
 - The code or link still works for at least 3 minutes. It is the same one with the same expiry,
-  and the message says from when the time counts.
+  and the message says that there is no extra time. A deletion code also ends when its organisation,
+  account holder or their address changes.
 - The day's limit for mail is not used up; a second try counts towards it.
 
 One replica gets the message from the database, and only once: if it stops in the middle, or
@@ -224,7 +225,7 @@ sent again.
 
 Until then the table `mail_second_tries` keeps the message encrypted, address included, with the
 hash of its code or link. Both are deleted when the message arrived, was sent again, or stays
-without a result, and within a minute after its code or link was used, replaced or expired. A
+without a result, and within a minute after its code or link was used or replaced, or stopped working. A
 restore deletes them too. The row itself goes after 7 days with the result.
 
 Twilio's current settings documentation describes bounce and spam-report forwarding

@@ -86,7 +86,7 @@ func TestSecondTryOverSMTP(t *testing.T) {
 		if !strings.EqualFold(f.hello, "EHLO sender.example.test") || !strings.HasPrefix(f.from, "MAIL FROM:<no-reply@sender.example.test>") || f.to != "RCPT TO:<to@elsewhere.test>" || f.auth == "" {
 			t.Errorf("%s: %q %q %q auth %v", security, f.hello, f.from, f.to, f.auth != "")
 		}
-		for _, want := range []string{"From: \"Krotri\" <no-reply@sender.example.test>\r\n", "Subject: Your verification code\r\n", "@sender.example.test>\r\n", "Message-ID: <", "did not arrive", "code is 123456."} {
+		for _, want := range []string{"From: \"Krotri\" <no-reply@sender.example.test>\r\n", "Subject: Your verification code\r\n", "@sender.example.test>\r\n", "Message-ID: <", "did not arrive", "gets no extra time", "code is 123456."} {
 			if !strings.Contains(f.data, want) {
 				t.Errorf("%s: no %q in %q", security, want, f.data)
 			}
