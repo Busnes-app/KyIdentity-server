@@ -36,7 +36,7 @@ type mailChecks struct {
 	mu      sync.Mutex
 	refused bool
 	since   time.Time // the first failure since Twilio last answered; zero after an answer
-	until   time.Time // no reads before this
+	until   time.Time // no reads by this server before this
 }
 
 func (c *mailChecks) run(ctx context.Context) {
@@ -81,9 +81,14 @@ func (c *mailChecks) pass(ctx context.Context) {
 		}
 		answered := c.note(err)
 		result := op.Result()
+		wait := toldToWait(err)
+		if wait > 0 {
+			if err := c.store.PauseMailResults(operation, wait); err != nil {
+				log.Print("email results: cannot record how long to wait")
+			}
+		}
 		// Asked for long enough. Being told to wait is no answer, so that one stays open.
-		var read *mail.ReadError
-		if result == "" && age >= store.MailResultWait && !(errors.As(err, &read) && read.Status == http.StatusTooManyRequests) {
+		if result == "" && age >= store.MailResultWait && wait == 0 {
 			result = store.MailUnknown
 		}
 		if result != "" {
@@ -117,6 +122,18 @@ func (c *mailChecks) sendAgain(operation, sealed string) {
 	}
 }
 
+// toldToWait is how long a 429 keeps every server from asking; 0 for any other answer.
+func toldToWait(err error) time.Duration {
+	var read *mail.ReadError
+	if !errors.As(err, &read) || read.Status != http.StatusTooManyRequests {
+		return 0
+	}
+	if read.RetryAfter > 0 {
+		return read.RetryAfter
+	}
+	return mailCheckPause
+}
+
 // note keeps the state for the metric and reports whether Twilio answered. An operation it doesn't
 // know is an answer.
 func (c *mailChecks) note(err error) bool {
@@ -136,11 +153,8 @@ func (c *mailChecks) note(err error) bool {
 		}
 		c.refused, c.until = true, c.now().Add(mailCheckPause)
 	}
-	if read != nil && read.Status == http.StatusTooManyRequests {
-		c.until = c.now().Add(mailCheckPause)
-		if read.RetryAfter > 0 {
-			c.until = c.now().Add(read.RetryAfter)
-		}
+	if wait := toldToWait(err); wait > 0 {
+		c.until = c.now().Add(wait)
 	}
 	return false
 }

@@ -186,15 +186,16 @@ adapter's fixed errors contain no provider body or credentials.
 
 KyIdentity asks Twilio what became of each accepted message: 20 and 40 seconds after sending,
 then after 1, 2, 5 and 15 minutes, then hourly, until there is a result or 24 hours have
-passed. Every replica does this; the database hands each message to one of them. Only the
+passed. Every replica does this; the database hands each message to one of them. If Twilio
+answers 429, no replica asks again before the time it names, or for 5 minutes. Only the
 counters decide: `undelivered` or `failed` above zero is **undelivered**, otherwise
 `delivered` above zero is **delivered**. `opened`, which exists only with open tracking,
 counts as delivered when the other three are zero. Neither the status `COMPLETED` nor the counter `sent`
 says that a message arrived. Without a result after 24 hours it is **unknown**, and so is
 every message still open when a backup is restored.
 
-The table `mail_results` keeps the operation ID, the kind of message, the times and the
-result for 7 days. It holds no address, name, subject, organisation or account. The results
+The table `mail_results` keeps the operation ID, the kind of message, the times (also how
+long Twilio asked to wait) and the result for 7 days. It holds no address, name, subject, organisation or account. The results
 show up in three places:
 
 - the [metrics](RUNNING.md#postgresql-connection-budget);
