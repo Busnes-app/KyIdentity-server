@@ -22,7 +22,7 @@ const challengeTTL = 3 * time.Minute
 
 // maxPasskeysPerUser caps enrolment. Unbounded credentials per account is a place for an
 // attacker with one borrowed session to leave many durable factors behind.
-const maxPasskeysPerUser = 10
+const maxPasskeysPerUser = store.MaxPasskeysPerUser
 
 type WebAuthnHandler struct {
 	store      *store.Store
@@ -457,28 +457,32 @@ func (h *WebAuthnHandler) ListPasskeys(w http.ResponseWriter, r *http.Request) {
 
 // DeletePasskey removes one of the caller's passkeys. Removing a factor is destructive, so
 // it costs a step-up grant: a borrowed session must not be able to strip the account back
-// down to a single factor.
+// down to a single factor. The store spends the grant and deletes in one transaction.
 func (h *WebAuthnHandler) DeletePasskey(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
 	if user == nil {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
-	if err := consumeStepUp(h.store, r); err != nil {
-		writeStepUpError(w, err)
-		return
-	}
 
 	id := r.PathValue("id")
 	removed := h.audit.Prepare("mfa.passkey_removed", user.ID, user.Username, user.ID, "user",
 		h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"credentialRecordId": id})
-	deleted, err := h.store.DeleteWebAuthnCredential(id, user.ID, removed.Row)
-	if err != nil {
-		if errors.Is(err, store.ErrLastCompliantFactor) {
-			enrollmentError(w, err)
-			return
+	var deleted bool
+	err := useStepUp(func(hash, userID, sessionID, operation string) (bool, error) {
+		var err error
+		deleted, err = h.store.DeleteWebAuthnCredential(id, userID, store.StepUpUse{TokenHash: hash, SessionID: sessionID, Operation: operation}, removed.Row)
+		if errors.Is(err, store.ErrStepUpGrant) {
+			return false, nil
 		}
-		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return true, err
+	}, r)
+	switch {
+	case errors.Is(err, store.ErrLastCompliantFactor), errors.Is(err, store.ErrOtherPasskeyRequired), errors.Is(err, store.ErrRecoveryNotReady):
+		enrollmentError(w, err)
+		return
+	case err != nil:
+		writeStepUpError(w, err)
 		return
 	}
 	if !deleted {

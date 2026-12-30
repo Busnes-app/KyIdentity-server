@@ -185,6 +185,9 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		args []any
 	}{
 		{`UPDATE reserved_name_policy SET revision=7`, nil},
+		{`UPDATE recovery_codes SET generation_id='copy-set' WHERE user_id=?`, []any{userID}},
+		{`UPDATE step_up_tokens SET proved_by='copy-key' WHERE user_id=?`, []any{userID}},
+		{`INSERT INTO recovery_code_confirmations (user_id,generation_id,confirmed_at) VALUES(?,'copy-set',?)`, []any{userID, time.Now().UTC()}},
 		{`INSERT INTO reserved_name_rules (org_id,shared,id,value) VALUES(?,FALSE,'copy-rule','Fixture Name')`, []any{DefaultOrgID}},
 		{`INSERT INTO reserved_name_exceptions (id,org_id,provisional,target,field,value_hash,rules,expires_at) VALUES('copy-grant',?,FALSE,?,'display_name','value-hash','addition:copy-rule',?)`, []any{DefaultOrgID, userID, time.Now().Add(time.Hour).Unix()}},
 		{`INSERT INTO org_domains (id,org_id,domain,state,token,created_at,expires_at,checked_at,verified_at,rotation_id,rotation_at,rotation_revision,rotation_outcome,rotation_ended_at) VALUES('copy-domain',?,'copy.example.net','verified','copytoken',1700000000,1700000000,1700000100,1700000050,'copy-request',1700000060,3,'started',1700000070)`, []any{DefaultOrgID}},

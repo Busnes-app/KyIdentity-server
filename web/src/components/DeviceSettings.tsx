@@ -20,6 +20,7 @@ import { opaqueRegister } from '../opaque';
 import { passwordProblem } from '../passwordPolicy';
 import { Modal } from './Modal';
 import { SessionList } from './SessionList';
+import { RecoveryNotice } from './RecoveryNotice';
 import {
   Smartphone,
   ScanFace,
@@ -83,6 +84,9 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
   // Recovery Codes Modal
   const [showRecoveryModal, setShowRecoveryModal] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [savedCode, setSavedCode] = useState('');
+  const [savedError, setSavedError] = useState('');
+  const [savedBusy, setSavedBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const { requestGrant, stepUpPrompt } = useStepUp();
@@ -407,6 +411,28 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
     }
   };
 
+  const closeRecoveryModal = () => {
+    setShowRecoveryModal(false);
+    setRecoveryCodes([]);
+    setSavedCode('');
+    setSavedError('');
+  };
+
+  const confirmRecoveryCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavedBusy(true);
+    setSavedError('');
+    try {
+      await apiJson('/api/user/recovery-codes/confirm', parseSuccess, { method: 'POST', body: JSON.stringify({ code: savedCode.trim() }) });
+      closeRecoveryModal();
+      onUserUpdate();
+    } catch (err) {
+      setSavedError(errorMessage(err, 'Could not check the code'));
+    } finally {
+      setSavedBusy(false);
+    }
+  };
+
   const copyRecoveryCodes = () => {
     navigator.clipboard.writeText(recoveryCodes.join('\n'));
     setCopied(true);
@@ -616,6 +642,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
             <span>Your recovery codes use an older format. They still work, but select <strong>Generate new codes</strong> to replace them, then store the new set.</span>
           </div>
         )}
+        <RecoveryNotice user={user} />
       </div>
 
       <div className="settings-section">
@@ -736,7 +763,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
       )}
 
       {showRecoveryModal && (
-        <Modal title="Backup recovery codes" onClose={() => setShowRecoveryModal(false)}>
+        <Modal title="Backup recovery codes" onClose={closeRecoveryModal}>
           <div className="modal-body">
             <div className="alert-box warn">
               <ShieldAlert size={16} />
@@ -750,15 +777,23 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
                 </div>
               ))}
             </div>
+            {user.recoveryReadiness && (
+              <form id="saved-codes" className="form-group mt-3" onSubmit={confirmRecoveryCodes}>
+                {savedError && <div className="alert-box error" role="alert">{savedError}</div>}
+                <p className="text-sm">Keep them somewhere you can reach without this phone.</p>
+                <label className="form-label" htmlFor="saved-code">Type one of the codes from where you saved them. It stays unused.</label>
+                <input id="saved-code" className="form-input" autoComplete="off" autoCapitalize="none" spellCheck={false} value={savedCode} onChange={(e) => setSavedCode(e.target.value)} disabled={savedBusy} required />
+              </form>
+            )}
           </div>
           <div className="modal-footer">
             <button type="button" className="secondary-btn" onClick={copyRecoveryCodes}>
               {copied ? <Check size={14} /> : <Copy size={14} />}
               <span>{copied ? 'Copied' : 'Copy all'}</span>
             </button>
-            <button type="button" className="primary-btn" onClick={() => setShowRecoveryModal(false)}>
-              I have saved them
-            </button>
+            {user.recoveryReadiness
+              ? <button type="submit" form="saved-codes" className="primary-btn" disabled={savedBusy}>Confirm</button>
+              : <button type="button" className="primary-btn" onClick={closeRecoveryModal}>I have saved them</button>}
           </div>
         </Modal>
       )}

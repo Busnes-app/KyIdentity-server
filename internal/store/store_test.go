@@ -465,7 +465,8 @@ func TestWebAuthnCredentialLifecycle(t *testing.T) {
 		t.Fatalf("ListUserWebAuthnCredentials = %d creds, %v", len(list), err)
 	}
 
-	deleted, err := s.DeleteWebAuthnCredential(cred.ID, "some-other-user", nil)
+	stranger := testOrgUser(t, s.DefaultOrg(), "user")
+	deleted, err := s.DeleteWebAuthnCredential(cred.ID, stranger.ID, passkeyGrant(t, s, stranger.ID, cred.ID, ""), nil)
 	if err != nil {
 		t.Fatalf("DeleteWebAuthnCredential: %v", err)
 	}
@@ -473,7 +474,7 @@ func TestWebAuthnCredentialLifecycle(t *testing.T) {
 		t.Fatal("a credential must not be deletable by a user who does not own it")
 	}
 
-	deleted, err = s.DeleteWebAuthnCredential(cred.ID, user.ID, nil)
+	deleted, err = s.DeleteWebAuthnCredential(cred.ID, user.ID, passkeyGrant(t, s, user.ID, cred.ID, ""), nil)
 	if err != nil || !deleted {
 		t.Fatalf("owner delete: deleted=%v err=%v", deleted, err)
 	}

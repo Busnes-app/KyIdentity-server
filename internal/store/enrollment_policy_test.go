@@ -212,7 +212,7 @@ func TestEnrollmentLastFactorRemovalAndReset(t *testing.T) {
 	if err := s.CreateWebAuthnCredential(&WebAuthnCredential{ID: "key", UserID: u.ID, CredentialID: "key", PublicKeySPKI: "test", Name: "key"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if deleted, err := s.DeleteWebAuthnCredential("key", u.ID, nil); err != nil || !deleted {
+	if deleted, err := s.DeleteWebAuthnCredential("key", u.ID, passkeyGrant(t, s, u.ID, "key", ""), nil); err != nil || !deleted {
 		t.Fatal("alternative factor did not permit removal", err)
 	}
 	if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
@@ -350,7 +350,8 @@ func TestEnrollmentLastPushApproverAndConcurrentPasskeys(t *testing.T) {
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	for _, id := range []string{"one", "two"} {
-		go func(id string) { <-start; _, err := s.DeleteWebAuthnCredential(id, u.ID, nil); results <- err }(id)
+		grant := passkeyGrant(t, s, u.ID, id, "")
+		go func() { <-start; _, err := s.DeleteWebAuthnCredential(id, u.ID, grant, nil); results <- err }()
 	}
 	close(start)
 	failed := 0

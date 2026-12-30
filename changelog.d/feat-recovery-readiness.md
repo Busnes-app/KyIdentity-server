@@ -1,0 +1,3 @@
+Security
+
+- **Customers learn in time how to get back in without their phone (hosted; schema version 82).** The portal says when losing one sign-in method could lock somebody out, and what to add. New recovery codes count once their owner has typed one back; it stays unused. An account without a password removes a passkey only after confirming with a different one, and keeps at least two. Nothing here stops a sign-in, and self-hosted servers behave as before. While servers of two versions run side by side, the newer one refuses to remove a passkey of such an account if the older one took the confirmation; doing it again works.

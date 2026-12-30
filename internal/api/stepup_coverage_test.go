@@ -113,8 +113,14 @@ func TestStepUpFinishRechecksState(t *testing.T) {
 	if err != nil || len(keys) != 1 {
 		t.Fatalf("keys: %v %v", keys, err)
 	}
-	if _, err := f.store.DeleteWebAuthnCredential(keys[0].ID, f.user.ID, nil); err != nil {
-		t.Fatal(err)
+	op := "DELETE /api/user/passkeys/" + keys[0].ID
+	sess, err := f.store.GetSessionByTokenHash(crypto.HashSHA256(f.cookie.Value), time.Hour)
+	if err != nil || sess == nil {
+		t.Fatal(sess, err)
+	}
+	grant := store.StepUpUse{TokenHash: crypto.HashSHA256(mintStepUp(t, f.srv, f.cookie.Value, op)), SessionID: sess.ID, Operation: op}
+	if ok, err := f.store.DeleteWebAuthnCredential(keys[0].ID, f.user.ID, grant, nil); err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 	covRefused(t, f.post(t, "/api/auth/step-up/finish", map[string]string{"challengeToken": c.ChallengeToken}, ""), 400, "invalid_method")
 	if n := countAudit(t, f.store, "auth.step_up"); n != 0 {
