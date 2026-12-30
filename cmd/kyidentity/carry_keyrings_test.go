@@ -104,18 +104,29 @@ func TestCarryKeyringsCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = hosted.Close() })
-	if err := hosted.SetSetting(store.TenancySetting, "multi"); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := store.CreateOrgForTest(hosted, "customer"); err != nil {
 		t.Fatal(err)
 	}
+	// This build starts single-tenant only, so the database turns multi-tenant once the command
+	// has compared the two.
+	tenancy := func(mode string) {
+		t.Helper()
+		if err := hosted.SetSetting(store.TenancySetting, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, again := range [][]string{nil, {"--again"}} {
+		otherSessions = func(*store.Store, string) (int, error) { tenancy("multi"); return 0, nil }
 		if out, err := fence(t, append(again, confirm...)...); err != nil || !strings.Contains(out, "carry-keyrings") {
 			t.Fatal(out, err)
 		}
+		tenancy("single")
 	}
-	exec(restoredURL, `DELETE FROM system_settings WHERE key=?`, store.TenancySetting)
+	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
+	var noted int
+	if err := raw[restoredURL].QueryRow(`SELECT count(*) FROM audit_events WHERE action='org.restore_reconciliation_required'`).Scan(&noted); err != nil || noted != 2 {
+		t.Fatalf("the fence noted %d organisations: %v", noted, err)
+	}
 	refused("another host", "this is localhost", "--confirm", "id.example.test", "--reason", "restore")
 	refused("no reason", "needs --reason", "--confirm", "localhost")
 	refused("an address in the reason", "needs --reason", "--confirm", "localhost", "--reason", "for a@example.test")
