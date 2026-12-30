@@ -55,9 +55,17 @@ func TestSuiteStanding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bare, err := store.CreateOrgForTest(db, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
 	person(staff, "s-admin", "admin")
 	person(staff, "s-user", "user")
 	if err := store.EnableOrgAppForTest(db, staff, suiteAppRecord(t, db, "kycalendar"), `{}`); err != nil {
+		t.Fatal(err)
+	}
+	person(bare, "c-user", "user")
+	if err := store.EnableOrgAppForTest(db, bare, suiteAppRecord(t, db, "kycalendar"), `{}`); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
@@ -82,6 +90,16 @@ func TestSuiteStanding(t *testing.T) {
 	noApp := standingJSON(true, false, true, false, false)
 
 	is("a member", a, me.ID, member)
+	// The app's own administrator role is no administrator of the organisation.
+	role, err := db.CreateAppRole(app, "kycalendar.admin", "Calendar administrator", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Org(orgA).SetAppRoleAssignment(app, role.ID, "users", me.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	is("a member with the app's administrator role", a, me.ID, member)
+	is("a member of an organisation without a holder", bare.String(), "c-user", member)
 	is("an administrator", a, "a-admin", admin)
 	is("somebody unknown", a, "nobody", nobody)
 	is("somebody of another organisation", a, stranger.ID, nobody)
@@ -103,10 +121,22 @@ func TestSuiteStanding(t *testing.T) {
 	holder(orgA, me.ID)
 	is("a removed administrator", a, "a-admin", member)
 	is("the new one", a, me.ID, admin)
+	// A holder can't be disabled; one who hasn't activated the account is stored disabled.
+	exec(`UPDATE users SET status='disabled',pending=TRUE WHERE id='` + me.ID + `'`)
+	is("a disabled holder", a, me.ID, nobody)
+	exec(`UPDATE users SET status='active',pending=FALSE WHERE id='` + me.ID + `'`)
+	is("the holder, active again", a, me.ID, admin)
+	// The staff's own account holder is no administrator without the role.
+	holder(staff, "s-user")
+	is("a staff account holder without the role", staff.String(), "s-user", member)
 	exec(`UPDATE users SET status='disabled' WHERE id='a-admin'`)
 	is("a disabled person who was an administrator", a, "a-admin", nobody)
 	exec(`UPDATE users SET status='active',ends_at=1000000000 WHERE id='a-admin'`)
 	is("a person whose account has ended", a, "a-admin", nobody)
+	exec(`UPDATE users SET ends_at=1000000000 WHERE id='s-admin'`)
+	is("a staff administrator whose account has ended", staff.String(), "s-admin", nobody)
+	exec(`UPDATE users SET ends_at=NULL WHERE id='s-admin'`)
+	is("a staff administrator again", staff.String(), "s-admin", admin)
 	exec(`UPDATE users SET status='disabled' WHERE id='s-admin'`)
 	is("a disabled staff administrator", staff.String(), "s-admin", nobody)
 
