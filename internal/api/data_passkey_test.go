@@ -318,7 +318,7 @@ func TestRestrictedSessionRegistersNoDataPasskey(t *testing.T) {
 	t.Parallel()
 	b := newDataPasskeyBrowser(t, true)
 	a := newTestAuthenticator(t, "ZGF0YS1yZXN0cmljdGVk")
-	b.exec(`UPDATE enrollment_policies SET required=1, allowed_mask=7, grace_seconds=0, revision=revision+1 WHERE scope='organization'`)
+	b.exec(`UPDATE enrollment_policies SET required=TRUE, allowed_mask=7, grace_seconds=0, revision=revision+1 WHERE scope='organization'`)
 	b.exec(`UPDATE sessions SET enrollment_only=? WHERE user_id=?`, true, b.f.user.ID)
 	b.want("the keyring", b.do("GET", keyringPath, nil), 403, "enrollment_required")
 	b.want("with a wrapper", b.register(a, userVerified, b.keyring(a), b.grant("POST "+registerPath)), 403, "keyring_access_denied")
