@@ -677,7 +677,10 @@ func TestHostedStaffTokenLookupsAreBounded(t *testing.T) {
 			m.allowSecondFactor(r, "mfa", 10, 0.2)
 		}
 	}
-	send(`{}`) // no token: nothing to look up, and nothing spent
+	send(`{}`)
+	if lookups != 0 {
+		t.Fatalf("%d lookups without a token", lookups)
+	}
 	send(`{"mfaToken":"x"}`)
 	if lookups != officeBudget {
 		t.Fatalf("%d lookups, want %d", lookups, officeBudget)
