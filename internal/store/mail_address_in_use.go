@@ -118,8 +118,8 @@ var addressKeepers = map[string]error{"kycalendar": ErrCalendarAddressInUse, "ky
 // checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail or one of
 // addressKeepers was told of them, by its connector or by a sign-in: Calendar's ID token names
 // the address, also where no connector is paired. A connector keeps its record when the account
-// loses the app or is disabled; except for Mail, a deleted one takes the record with it, and
-// then only the sign-ins are left (AppSessionLinkRetention after the login ended). An
+// loses the app or is disabled; except for Mail, one that is deleted or unlinked from the app
+// takes the record with it, and then only the sign-ins are left (AppSessionLinkRetention after the login ended). An
 // address changed before this rule is settled by hand (docs/RUNBOOKS.md, "Mailbox addresses
 // that stay unavailable"): nothing here says which one Mail was told first.
 func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {

@@ -633,7 +633,9 @@ second `emails` entry:
   the app, or the member has signed in to the app (kept for 33 days after that login ended), a
   change gets `409 calendar_address_in_use` or `409 vault_address_in_use`. With
   several apps the answer names one: Mail, then Calendar, then Vault. Setting the first address
-  is never refused for this.
+  is never refused for this. A connector that is deleted or unlinked from the app takes its
+  records with it; the runbook says what staff must do then, and to pair both apps before the
+  first sign-in.
 - KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
   its connector has a record of the account, a new email is refused with `mail_address_in_use`
   until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
