@@ -118,6 +118,11 @@ func TestSuiteStanding(t *testing.T) {
 	is("the app is given to the person", a, me.ID, member)
 	exec(`UPDATE org_apps SET access_mode=NULL WHERE org_id='` + a + `'`)
 
+	exec(`UPDATE users SET password_change_required=TRUE WHERE id='` + me.ID + `'`)
+	is("somebody who must choose a new password first", a, me.ID, noApp)
+	exec(`UPDATE users SET password_change_required=FALSE WHERE id='` + me.ID + `'`)
+	is("after choosing it", a, me.ID, member)
+
 	holder(orgA, me.ID)
 	is("a removed administrator", a, "a-admin", member)
 	is("the new one", a, me.ID, admin)
