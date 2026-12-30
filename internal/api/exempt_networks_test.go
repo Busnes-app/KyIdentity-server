@@ -646,11 +646,14 @@ func TestHostedExemptNetworkNeedsAStaffToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	if _, err := raw.Exec(`UPDATE users SET status='disabled' WHERE id='` + staff.ID + `'`); err != nil {
-		t.Fatal(err)
-	}
-	if n := through("/api/auth/mfa/webauthn/begin", staffToken, 30); n != 10 {
-		t.Errorf("a disabled staff account was admitted %d times, want 10", n)
+	// An end date counts at once, before the follow-up has disabled the account.
+	for name, set := range map[string]string{"ended": `status='active', ends_at=1`, "disabled": `status='disabled', ends_at=NULL`} {
+		if _, err := raw.Exec(`UPDATE users SET ` + set + ` WHERE id='` + staff.ID + `'`); err != nil {
+			t.Fatal(err)
+		}
+		if n := through("/api/auth/mfa/webauthn/begin", staffToken, 30); n != 10 {
+			t.Errorf("the %s staff account was admitted %d times, want 10", name, n)
+		}
 	}
 }
 
