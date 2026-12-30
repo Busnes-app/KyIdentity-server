@@ -276,7 +276,10 @@ func TestCarryKeyringsOfSeveralOrganisations(t *testing.T) {
 				people = append(people, u)
 			}
 		}
-		if status != "active" {
+		if status == "deleted" { // only from a deletion whose date has passed
+			carryExec(t, before, `UPDATE orgs SET status='deletion_scheduled',delete_after=1 WHERE id=?`, org.id)
+			carryExec(t, before, `UPDATE orgs SET status='deleted',name='' WHERE id=?`, org.id)
+		} else if status != "active" {
 			carryExec(t, before, `UPDATE orgs SET status=? WHERE id=?`, status, org.id)
 		}
 	}
