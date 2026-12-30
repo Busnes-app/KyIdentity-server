@@ -34,6 +34,8 @@ type Settings struct {
 	tlsConfig *tls.Config
 	// email replaces SMTP for the deployment's Twilio Email sender.
 	email DeliverySender
+	// results keeps the operations of messages email accepted; nil keeps none.
+	results resultRecorder
 }
 
 // View is what the browser sees: everything but the password, plus whether one is set.
@@ -127,15 +129,24 @@ func Clear(s store.Settings) error { return s.DeleteSetting(settingKey) }
 
 const dialTimeout = 10 * time.Second
 
+// For is Send for messages of one kind.
+func (s *Settings) For(kind Kind) func(to, subject, body string) error {
+	return func(to, subject, body string) error { return s.Send(kind, to, subject, body) }
+}
+
 // Send delivers one plain-text message. The transport is always TLS: implicit for
 // "tls", negotiated for "starttls", and a server without STARTTLS is refused rather than
 // talked to in the clear.
-func (s *Settings) Send(to, subject, body string) error {
+func (s *Settings) Send(kind Kind, to, subject, body string) error {
 	if s == nil {
 		return ErrNotConfigured
 	}
 	if s.email != nil {
-		return submitOnce(s.email, to, subject, body)
+		operation, err := submitOnce(s.email, to, subject, body)
+		if err == nil {
+			s.record(kind, operation)
+		}
+		return err
 	}
 	if _, err := netmail.ParseAddress(to); err != nil || strings.ContainsAny(to, "\r\n") {
 		return errors.New("invalid recipient")

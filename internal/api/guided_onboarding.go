@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/Busnes-app/kyidentity-server/internal/webauthn"
@@ -48,6 +49,7 @@ func (s *Server) addGuidedRoutes(mux *http.ServeMux, wh *WebAuthnHandler) {
 		writePlatformJSON(w, http.StatusOK, out)
 	})
 	mux.Handle("GET /api/onboarding/status", s.middleware.RateLimit("guided_status", 30, 0.5)(http.HandlerFunc(g.status)))
+	mux.Handle("GET /api/onboarding/recovery/mail", s.middleware.RateLimit("guided_mail", 30, 0.5)(http.HandlerFunc(g.recoveryMail)))
 	step := s.middleware.RateLimit("guided_step", 30, 0.5)
 	for path, fn := range map[string]func(http.ResponseWriter, *http.Request, string, *store.GuidedState){
 		"recovery/start":  g.recoveryOpen(g.recoveryStart),
@@ -328,7 +330,7 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 		return
 	}
 	expires := time.Now().UTC().Add(ttl)
-	m, err := g.s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: "Your verification code", Code: code, ProofID: id,
+	m, err := g.s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: "Your verification code", Code: code, ProofID: id, Kind: mail.SignupCode,
 		Body: "Your verification code is " + code + ". It expires in " + map[bool]string{true: "5", false: "15"}[req.Kind == "sms"] + " minutes. Never share it."}, expires)
 	m.Voice = req.Kind == "sms" && req.Delivery == "call"
 	if err != nil {
@@ -342,6 +344,33 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 		return g.s.store.StartGuidedRecoveryTx(tx, now, p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source, Country: sms.Country(to)}, m)
 	}, map[string]any{"sent": true, "call": req.Kind == "sms" && g.s.recoveryCallAllowed(to)})
 	g.s.deliverRecoverySoon(r)
+}
+
+// recoveryMail says what became of the mail with the holder's code: delivered, undelivered or
+// nothing yet. The page asks while it waits for the code, so this neither extends the setup nor
+// sets its cookie, which a step may be changing at that moment.
+func (g guidedHandler) recoveryMail(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	cookie, err := r.Cookie(guidedCookie)
+	if err != nil {
+		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
+		return
+	}
+	st, err := g.s.store.GuidedSetupState(r.Context(), cookie.Value)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if st == nil {
+		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
+		return
+	}
+	result, err := g.s.store.SignupCodeResult(st.UserID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	writePlatformJSON(w, http.StatusOK, map[string]any{"result": result})
 }
 
 func (g guidedHandler) recoveryVerify(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {

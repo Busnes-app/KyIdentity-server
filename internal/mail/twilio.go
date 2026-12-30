@@ -32,7 +32,7 @@ func (s SMTPDelivery) Submit(ctx context.Context, d Delivery) (Submission, error
 	if err := ctx.Err(); err != nil {
 		return Submission{}, err
 	}
-	return Submission{}, s.Settings.Send(d.To, d.Subject, d.Body)
+	return Submission{}, s.Settings.Send("", d.To, d.Subject, d.Body)
 }
 
 var ErrEmailUncertain = errors.New("email: submission outcome unknown; do not resubmit")
@@ -43,18 +43,18 @@ var emailKeyID = regexp.MustCompile(`^SK[a-fA-F0-9]{32}$`)
 
 // submitOnce sends one message under a fresh delivery ID, the only submission it ever gets.
 // The log names the delivery and the operation, never a contact.
-func submitOnce(d DeliverySender, to, subject, body string) error {
+func submitOnce(d DeliverySender, to, subject, body string) (operation string, err error) {
 	id, err := crypto.GenerateRandomHex(16)
 	if err != nil {
-		return err
+		return "", err
 	}
 	sub, err := d.Submit(context.Background(), Delivery{ID: id, To: to, Subject: subject, Body: body})
 	if err != nil {
 		log.Printf("email: delivery %s: %v", id, err)
-		return err
+		return "", err
 	}
 	log.Printf("email: delivery %s accepted as %s", id, sub.OperationID)
-	return nil
+	return sub.OperationID, nil
 }
 
 // TwilioEmail is the native REST boundary, not SendGrid or SMTP. It has no send retry loop.
@@ -104,7 +104,7 @@ func (t *TwilioEmail) Submit(ctx context.Context, d Delivery) (Submission, error
 	if err != nil {
 		return Submission{}, ErrEmailRefused
 	}
-	response, status, err := t.request(ctx, http.MethodPost, "/Emails", string(raw))
+	response, status, _, err := t.request(ctx, http.MethodPost, "/Emails", string(raw))
 	if err != nil {
 		return Submission{}, ErrEmailUncertain
 	}
@@ -135,16 +135,21 @@ type EmailOperationStats struct {
 	Delivered   int `json:"delivered"`
 	Undelivered int `json:"undelivered"`
 	Failed      int `json:"failed"`
+	Opened      int `json:"opened"`
 }
 
 // Poll uses a locally retained ID and pinned host. Provider-returned URLs are never followed.
+// Any other answer than the operation is a *ReadError.
 func (t *TwilioEmail) Poll(ctx context.Context, id string) (EmailOperation, error) {
 	if !emailOperationID.MatchString(id) {
 		return EmailOperation{}, ErrEmailRefused
 	}
-	raw, status, err := t.request(ctx, http.MethodGet, "/Emails/Operations/"+id, "")
-	if err != nil || status != http.StatusOK {
+	raw, status, header, err := t.request(ctx, http.MethodGet, "/Emails/Operations/"+id, "")
+	if err != nil {
 		return EmailOperation{}, errors.New("email: cannot read operation")
+	}
+	if status != http.StatusOK {
+		return EmailOperation{}, &ReadError{Status: status, RetryAfter: retryAfter(header.Get("Retry-After"))}
 	}
 	var out EmailOperation
 	if json.Unmarshal(raw, &out) != nil || out.ID != id || out.Stats == nil {
@@ -155,28 +160,28 @@ func (t *TwilioEmail) Poll(ctx context.Context, id string) (EmailOperation, erro
 	default:
 		return EmailOperation{}, errors.New("email: unknown operation state")
 	}
-	if out.Stats.Total < 0 || out.Stats.Recipients < 0 || out.Stats.Delivered < 0 || out.Stats.Undelivered < 0 || out.Stats.Failed < 0 {
+	if out.Stats.Total < 0 || out.Stats.Recipients < 0 || out.Stats.Delivered < 0 || out.Stats.Undelivered < 0 || out.Stats.Failed < 0 || out.Stats.Opened < 0 {
 		return EmailOperation{}, errors.New("email: invalid operation counters")
 	}
 	return out, nil
 }
 
-func (t *TwilioEmail) request(ctx context.Context, method, path, body string) ([]byte, int, error) {
+func (t *TwilioEmail) request(ctx context.Context, method, path, body string) ([]byte, int, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "https://comms.twilio.com/v1"+path, strings.NewReader(body))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	req.GetBody = nil
 	req.SetBasicAuth(t.key, t.secret)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (32<<10)+1))
 	if err != nil || len(raw) > 32<<10 {
-		return nil, resp.StatusCode, errors.New("email: unreadable provider response")
+		return nil, resp.StatusCode, nil, errors.New("email: unreadable provider response")
 	}
-	return raw, resp.StatusCode, nil
+	return raw, resp.StatusCode, resp.Header, nil
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -91,5 +92,5 @@ func (h *OnboardingHandler) loadTerminationMailer() func(to, subject, body strin
 	if err != nil || settings == nil {
 		return nil
 	}
-	return settings.Send
+	return settings.For(mail.DeletionCode)
 }

@@ -375,8 +375,8 @@ notices, security and erasure notices) through Twilio Email, never SMTP. Mount t
 Secret files and name them in `KYIDENTITY_EMAIL_KEY_SID_FILE` (the `SK…` API key SID),
 `KYIDENTITY_EMAIL_KEY_SECRET_FILE` (its secret) and `KYIDENTITY_EMAIL_FROM_FILE` (a sender
 with a display name, such as `Krotri <no-reply@krotri.app>`). Each file is `0400` or `0440`,
-at most 512 bytes. Set all three or none; they are multi-tenant only. Use the restricted,
-send-only Email API key shared with billing (owner, 5 Dec): a key SID or secret equal to the
+at most 512 bytes. Set all three or none; they are multi-tenant only. Use the restricted
+Email API key shared with billing, which can send and read email operations and nothing else (owner, 5 and 30 Dec): a key SID or secret equal to the
 Verify key's is refused. A hosted build refuses to start without the three files, and
 refuses `KYIDENTITY_HOSTED_SMTP_FILE` beside them. Other
 multi-tenant builds take either, never both. Use the same files on
@@ -388,8 +388,9 @@ from elsewhere and links only to addresses under `KYIDENTITY_ISSUER_URL`.
 Each message is posted once, with no retry. A queued recovery email is marked attempted
 before the post: a refusal returns it to the queue, an unknown outcome stays held and raises
 the recovery outage alert, and an accepted one keeps its Twilio operation ID. Other mail is
-sent on request, and the log names only the delivery and operation IDs. KyIdentity does not read
-Twilio's bounce and spam reports; an operator handles them, see [Native Twilio Email](VERIFY-RECOVERY.md#native-twilio-email-transport-boundary-not-rollout-approval).
+sent on request, and the log names only the delivery and operation IDs. KyIdentity then
+looks up [what became of each message](VERIFY-RECOVERY.md#what-became-of-a-message). It does not read
+Twilio's spam reports; an operator handles them, see [Native Twilio Email](VERIFY-RECOVERY.md#native-twilio-email-transport-boundary-not-rollout-approval).
 
 ### Erasure signing keys (hosted)
 
@@ -642,6 +643,20 @@ connector definitively refused (an operator task, [Runbooks](RUNBOOKS.md)); aler
 value above zero. `kyidentity_alert_recipients` is the number of accounts that get
 [alert mail](AUDIT-AND-ALERTS.md) right now; alert on zero, because then nobody is mailed
 about anything, a held connector included.
+
+With [Twilio Email](#hosted-twilio-email) it also reports
+[what became of the mail](VERIFY-RECOVERY.md#what-became-of-a-message) sent in the last 24
+hours. All are gauges read from the database, so every replica reports the same numbers,
+except the last one:
+
+- `kyidentity_mail_results{kind,result}`: messages by kind (`signup_code`, `recovery`,
+  `password_reset`, `invitation`, `deletion_code`, `access_request`, `notice`, `alert`,
+  `test`) and result (`delivered`, `undelivered`, `unknown`, `pending`).
+- `kyidentity_mail_results_within{kind,result,seconds}`: how many of the delivered and
+  undelivered ones had that result within 60, 120, 300, 900 and 3600 seconds after sending.
+  It shows when KyIdentity learned of it, which is at one of its checks.
+- `kyidentity_mail_result_checks_failing`: 1 while this replica can't look results up,
+  because Twilio refuses the key or hasn't answered for 15 minutes.
 
 ### Backups on Postgres
 

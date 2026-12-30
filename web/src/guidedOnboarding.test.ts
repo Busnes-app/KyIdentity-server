@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { countryList } from './components/GuidedOnboarding';
-import { checkGuidedSetup, guided, onSetupOver, sealCheckedRecovery, setupOver, signupURL } from './guidedAPI';
+import { checkGuidedSetup, guided, onMailRefused, onSetupOver, sealCheckedRecovery, setupOver, signupURL } from './guidedAPI';
 import { formatRecoveryKey, importKeyringSecret, newKeyringSecret, parseRecoveryKey, unwrapRoot } from './keyringCrypto';
 
 const strip = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
@@ -106,6 +106,46 @@ describe('guided steps', () => {
     expect(await checkGuidedSetup()).toEqual({ confirm: 'passkey' });
     expect(await checkGuidedSetup()).toEqual({ confirm: 'kyauth' });
     expect(await checkGuidedSetup()).toBe('unavailable');
+  });
+
+  it('tells once when the mail with the code was refused, and stops asking', async () => {
+    vi.useFakeTimers();
+    try {
+      const answer = (result: string) => Response.json({ result });
+      const request = vi.fn<typeof fetch>().mockResolvedValueOnce(answer('')).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(answer('undelivered'));
+      vi.stubGlobal('fetch', request);
+      const refused = vi.fn();
+      onMailRefused(refused);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(refused).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refused).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request.mock.calls[0][0]).toBe('/api/onboarding/recovery/mail');
+
+      // One that arrived ends it quietly, and so does leaving the page, also during a request.
+      request.mockResolvedValueOnce(answer('delivered'));
+      onMailRefused(refused);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(request).toHaveBeenCalledTimes(4);
+      let reply = (_: Response) => {};
+      request.mockReturnValueOnce(new Promise((r) => { reply = r; }));
+      const stop = onMailRefused(refused);
+      await vi.advanceTimersByTimeAsync(10_000);
+      stop();
+      reply(answer('undelivered'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refused).toHaveBeenCalledTimes(1);
+
+      // Without a result it ends after 15 minutes.
+      request.mockClear();
+      request.mockImplementation(async () => answer(''));
+      onMailRefused(refused);
+      await vi.advanceTimersByTimeAsync(3600_000);
+      expect(request).toHaveBeenCalledTimes(90);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('binds Voice fallback to the same recovery number and exposes the privacy cost', async () => {

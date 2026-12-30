@@ -27,7 +27,7 @@ func TestSendVerifiesTheRelayCertificateByDefault(t *testing.T) {
 	f, pool := startFake(t, true, true)
 	s := settingsFor(f, pool, "tls")
 	s.tlsConfig = nil
-	err := s.Send("ada@example.test", "x", "y")
+	err := s.Send(Test, "ada@example.test", "x", "y")
 	if err == nil || !strings.Contains(err.Error(), "certificate") {
 		t.Fatalf("self-signed relay accepted: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestSendReportsAnUnreachableRelay(t *testing.T) {
 	addr := ln.Addr().(*net.TCPAddr)
 	ln.Close()
 	s := &Settings{Host: "127.0.0.1", Port: addr.Port, From: "id@example.test", Security: "starttls"}
-	if err := s.Send("ada@example.test", "x", "y"); err == nil {
+	if err := s.Send(Test, "ada@example.test", "x", "y"); err == nil {
 		t.Fatal("send to a closed port succeeded")
 	}
 }
@@ -69,7 +69,7 @@ func TestSendRefusesANonSMTPGreeting(t *testing.T) {
 		_, _ = bufio.NewReader(conn).ReadString('\n')
 	}()
 	s := &Settings{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "id@example.test", Security: "starttls"}
-	if err := s.Send("ada@example.test", "x", "y"); err == nil {
+	if err := s.Send(Test, "ada@example.test", "x", "y"); err == nil {
 		t.Fatal("a non-SMTP greeting was accepted")
 	}
 }
@@ -235,7 +235,7 @@ func TestSendSurfacesEveryRelayRefusal(t *testing.T) {
 	for _, step := range []string{"AUTH", "MAIL FROM", "RCPT TO", "DATA", "."} {
 		t.Run(step, func(t *testing.T) {
 			s, dataSent := rejectingRelay(t, step)
-			err := s.Send("ada@example.test", "Your link", "https://id.example/activate?token=abc")
+			err := s.Send(Test, "ada@example.test", "Your link", "https://id.example/activate?token=abc")
 			if err == nil || !strings.Contains(err.Error(), "refused") {
 				t.Fatalf("relay refused %s but Send returned %v", step, err)
 			}
@@ -247,7 +247,7 @@ func TestSendSurfacesEveryRelayRefusal(t *testing.T) {
 	// An unparsable sender is refused after the transport is up, before MAIL FROM.
 	s, dataSent := rejectingRelay(t, "")
 	s.From = "not an address"
-	if err := s.Send("ada@example.test", "x", "y"); err == nil || dataSent() {
+	if err := s.Send(Test, "ada@example.test", "x", "y"); err == nil || dataSent() {
 		t.Fatalf("invalid sender: err=%v", err)
 	}
 }

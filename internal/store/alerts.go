@@ -642,6 +642,9 @@ func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipien
 	return nil
 }
 
+// Messages that did not arrive, of the last 24 hours.
+const undeliveredMailSQL = `result='` + MailUndelivered + `' AND sent_at>unixepoch()-86400`
+
 // evaluateOutages keeps one alert per outage, resolves it when that is over, and opens a fresh one
 // if it comes back later, so an acknowledged outage never hides a new one. While it lasts, its text
 // follows the numbers in it, without another mail. A connector's outage opens and ends with a delay
@@ -671,10 +674,10 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	}
 	untried, refusedSince := logoutNow.Add(-logoutUntried), logoutNow.Add(-logoutOutageAfter)
 	// No outage and none open: nothing to write. The transaction below decides.
-	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage') AND status<>'resolved')
+	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage','mail_undelivered') AND status<>'resolved')
  OR EXISTS(SELECT 1 FROM logout_deliveries WHERE `+logoutOutageSQL+`)
  OR EXISTS(SELECT 1 FROM paired_systems WHERE failing_since IS NOT NULL)
- OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, slices.Concat([]any{untried, refusedSince}, outageArgs, []any{textAlertAt, countryAlertAt})...); err != nil || !work {
+ OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`) OR EXISTS(SELECT 1 FROM mail_results WHERE `+undeliveredMailSQL+`)`, slices.Concat([]any{untried, refusedSince}, outageArgs, []any{textAlertAt, countryAlertAt})...); err != nil || !work {
 		return err
 	}
 	tx, err := s.db.BeginTx(alertScope, nil)
@@ -742,6 +745,13 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	if recoveryProblem {
 		live = append(live, outage{"recovery_outage", "install", "Recovery delivery needs attention", fmt.Sprintf("Recovery delivery failed, has an unknown outcome, has a backlog, or has used %d of today's %d SMS/Voice reservations, or %d of the %d one country gets. Check provider billing and delivery; do not resend unknown outcomes.", textAlertAt, textLimit, countryAlertAt, countryLimit)})
 	}
+	var undelivered int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM mail_results WHERE ` + undeliveredMailSQL).Scan(&undelivered); err != nil {
+		return err
+	}
+	if undelivered > 0 {
+		live = append(live, outage{"mail_undelivered", "install", "Mail didn't arrive", fmt.Sprintf("Messages of the last 24 hours that were not delivered: %d. The log names their Twilio operations; Twilio's Console says why.", undelivered)})
+	}
 	keep := map[string]bool{}
 	for id := range failing {
 		keep["provisioning_outage/"+id] = true
@@ -754,11 +764,19 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			id = uuid.NewString()
-			if _, err := tx.Exec(`INSERT INTO alerts(org_id,id,rule,key,severity,title,summary,status,count,first_seen,last_seen) VALUES(NULL,?,?,?,'critical',?,?,'open',1,?,?)`, id, o.rule, o.key, o.title, o.summary, now, now); err != nil {
+			// On the page only: a mail about mail that doesn't arrive helps nobody.
+			quiet := o.rule == "mail_undelivered"
+			severity := "critical"
+			if quiet {
+				severity = "warning"
+			}
+			if _, err := tx.Exec(`INSERT INTO alerts(org_id,id,rule,key,severity,title,summary,status,count,first_seen,last_seen) VALUES(NULL,?,?,?,?,?,?,'open',1,?,?)`, id, o.rule, o.key, severity, o.title, o.summary, now, now); err != nil {
 				return err
 			}
-			if err := queueDeliveriesTx(tx, now, id, "opened", settings.Recipients); err != nil {
-				return err
+			if !quiet {
+				if err := queueDeliveriesTx(tx, now, id, "opened", settings.Recipients); err != nil {
+					return err
+				}
 			}
 		case err != nil:
 			return err
@@ -768,7 +786,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 			}
 		}
 	}
-	rows, err = tx.Query(`SELECT id, rule, key FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage') AND status<>'resolved'`)
+	rows, err = tx.Query(`SELECT id, rule, key FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage','mail_undelivered') AND status<>'resolved'`)
 	if err != nil {
 		return err
 	}

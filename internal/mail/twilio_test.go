@@ -15,6 +15,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 type emailTestTransport struct{ target *url.URL }
@@ -157,7 +160,7 @@ func TestRuntimeSourceSendsThroughTwilioEmail(t *testing.T) {
 		want   error
 	}{{http.StatusAccepted, nil}, {http.StatusInternalServerError, ErrEmailUncertain}, {http.StatusBadRequest, ErrEmailRefused}} {
 		status.Store(int32(tc.status))
-		if err := settings.Send("contact@elsewhere.test", "subject", "body"); !errors.Is(err, tc.want) {
+		if err := settings.Send(Test, "contact@elsewhere.test", "subject", "body"); !errors.Is(err, tc.want) {
 			t.Errorf("status %d: err %v, want %v", tc.status, err, tc.want)
 		}
 	}
@@ -239,5 +242,122 @@ func TestTwilioEmailContentTemplatesHaveDefaults(t *testing.T) {
 				t.Errorf("content[%q] template occurrence %q does not reference a populated recipient variable", field, m[0])
 			}
 		}
+	}
+}
+
+func TestOperationResultUsesOnlyTheCounters(t *testing.T) {
+	for _, tc := range []struct{ answer, want string }{
+		// A refused message, as Twilio answers it: completed, sent, and no recipients.
+		{`"status":"COMPLETED","stats":{"total":1,"recipients":0,"sent":1,"undelivered":1,"delivered":0,"failed":0,"attempts":0,"canceled":0,"opened":0,"queued":0,"scheduled":0}`, "undelivered"},
+		{`"status":"COMPLETED","stats":{"total":1,"sent":1,"failed":1}`, "undelivered"},
+		{`"status":"PROCESSING","stats":{"total":1,"sent":1,"delivered":1}`, "delivered"},
+		{`"status":"COMPLETED","stats":{"total":1,"sent":1,"opened":1}`, "delivered"},
+		{`"status":"COMPLETED","stats":{"total":1,"sent":1,"undelivered":1,"opened":1}`, "undelivered"},
+		{`"status":"COMPLETED","stats":{"total":1,"canceled":1}`, ""},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"id":%q,%s}`, operationForTest, tc.answer)
+		}))
+		op, err := pollForTest(t, server)
+		server.Close()
+		if err != nil || op.Result() != tc.want {
+			t.Errorf("%s: %q %v, want %q", tc.answer, op.Result(), err, tc.want)
+		}
+	}
+}
+
+func pollForTest(t *testing.T, server *httptest.Server) (EmailOperation, error) {
+	t.Helper()
+	target, _ := url.Parse(server.URL)
+	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", "https://id.example.test", emailTestTransport{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sender.Poll(t.Context(), operationForTest)
+}
+
+// The date form counts from now, and the longest wait is the one the results are asked for.
+func TestRetryAfterReadsADate(t *testing.T) {
+	at := func(d time.Duration) time.Duration {
+		return retryAfter(time.Now().Add(d).UTC().Format(http.TimeFormat))
+	}
+	if got := at(2 * time.Hour); got < 2*time.Hour-5*time.Second || got > 2*time.Hour {
+		t.Errorf("in two hours: %v", got)
+	}
+	if got := at(-time.Hour); got != 0 {
+		t.Errorf("an hour ago: %v", got)
+	}
+	if got := at(1000 * time.Hour); got != 24*time.Hour {
+		t.Errorf("far away: %v", got)
+	}
+}
+
+func TestPollNamesARefusedRead(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		after   string
+		wait    time.Duration
+		refused bool
+	}{
+		{401, "", 0, true}, {403, "", 0, true}, {404, "", 0, false}, {500, "", 0, false},
+		{429, "120", 2 * time.Minute, false}, {429, "7200", 2 * time.Hour, false}, {429, "99999999999999999999", 0, false}, {429, "999999999", 24 * time.Hour, false}, {429, "-5", 0, false}, {429, "soon", 0, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", tc.after)
+			w.WriteHeader(tc.status)
+		}))
+		_, err := pollForTest(t, server)
+		server.Close()
+		var read *ReadError
+		if !errors.As(err, &read) || read.Status != tc.status || read.RetryAfter != tc.wait || read.Refused() != tc.refused {
+			t.Errorf("%d %q: %+v", tc.status, tc.after, err)
+		}
+	}
+}
+
+type resultsForTest struct {
+	store.Settings
+	got []string
+}
+
+func (r *resultsForTest) RecordMailResult(kind, operation string) error {
+	r.got = append(r.got, kind+" "+operation)
+	return errors.New("the store is down")
+}
+
+// Accepted mail is recorded by kind; mail that was refused, or whose fate isn't known, isn't. A
+// failure to record it is no failure to send.
+func TestAcceptedMailIsRecordedByKind(t *testing.T) {
+	status := http.StatusAccepted
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"operationId":%q}`, operationForTest)
+	}))
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", "https://id.example.test", emailTestTransport{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &resultsForTest{}
+	settings, err := RuntimeSource(rec, nil, true, "", sender)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range Kinds {
+		if err := settings.For(kind)("to@elsewhere.test", "subject", "body"); err != nil {
+			t.Fatal(kind, err)
+		}
+		if got := rec.got[len(rec.got)-1]; got != string(kind)+" "+operationForTest {
+			t.Fatalf("%s recorded as %q", kind, got)
+		}
+	}
+	for _, status = range []int{http.StatusBadRequest, http.StatusBadGateway} {
+		if err := settings.Send(Notice, "to@elsewhere.test", "subject", "body"); err == nil {
+			t.Fatal("sent with", status)
+		}
+	}
+	if len(rec.got) != len(Kinds) {
+		t.Fatalf("recorded %q", rec.got)
 	}
 }

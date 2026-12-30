@@ -229,8 +229,8 @@ func (s *Store) BeginEmailAttempt(id string) error {
 }
 
 // FinishEmailAttempt records the outcome: an operation ID clears the message and is kept
-// for polling, a refusal requeues it, and anything else leaves it held.
-func (s *Store) FinishEmailAttempt(id, operation string, refused bool) error {
+// to look its result up, a refusal requeues it, and anything else leaves it held.
+func (s *Store) FinishEmailAttempt(id, operation, kind string, refused bool) error {
 	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
 		outcome := "uncertain"
 		if refused {
@@ -244,7 +244,9 @@ func (s *Store) FinishEmailAttempt(id, operation string, refused bool) error {
 		var err error
 		switch outcome {
 		case "accepted":
-			_, err = tx.Exec(`DELETE FROM recovery_outbox WHERE id=? AND attempted`, id)
+			if _, err = tx.Exec(`DELETE FROM recovery_outbox WHERE id=? AND attempted`, id); err == nil {
+				err = recordMailResult(tx, kind, operation)
+			}
 		case "refused":
 			_, err = tx.Exec(`UPDATE recovery_outbox SET attempted=FALSE,next_at=? WHERE id=? AND attempted`, now.Add(time.Minute).Unix(), id)
 		}

@@ -13,10 +13,12 @@ import (
 // Source returns the SMTP settings used for a delivery or a settings read.
 type Source func() (*Settings, error)
 
-// A non-nil email serves every message, whatever the other arguments say.
+// A non-nil email serves every message, whatever the other arguments say. The operations it answers
+// with are kept in s, when s is the store.
 func RuntimeSource(s store.Settings, key []byte, hosted bool, deployment string, email *TwilioEmail) Source {
 	if email != nil {
 		settings := &Settings{From: email.from.String(), email: email}
+		settings.results, _ = s.(resultRecorder)
 		return func() (*Settings, error) { return settings, nil }
 	}
 	if hosted {
