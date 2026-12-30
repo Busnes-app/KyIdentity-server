@@ -392,6 +392,84 @@ func TestFullResyncReachesASwitchedOffApp(t *testing.T) {
 	}
 }
 
+// An erasure a disabled connector was not told of goes out once it is enabled, however long ago
+// the person had been removed.
+func TestErasureWhileTheConnectorIsDisabled(t *testing.T) {
+	t.Run("removed before", func(t *testing.T) { testErasureWhileDisabled(t, true) })
+	t.Run("active until then", func(t *testing.T) { testErasureWhileDisabled(t, false) })
+}
+
+func testErasureWhileDisabled(t *testing.T, removed bool) {
+	f := replayFixture(t)
+	if removed {
+		f.disable()
+		f.deliverAll()
+		f.set("removed_at", daysAgo(60))
+		f.set("offboarded_at", daysAgo(60))
+	}
+	tenancyExec(t, f.s, `UPDATE paired_systems SET status='disabled' WHERE id='sys-app'`)
+	tx, err := f.s.db.Begin()
+	f.ok(err)
+	defer tx.Rollback()
+	u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, f.member.ID))
+	f.ok(err)
+	f.ok(f.s.eraseUsersTx(tx, f.org.ID, []*User{u}, nil, true, nil, time.Now().UTC()))
+	f.ok(tx.Commit())
+	if at := f.removedAt(); removed && time.Since(at) > time.Minute {
+		t.Errorf("erased now, but the date is %v", at)
+	}
+	tenancyExec(t, f.s, `UPDATE paired_systems SET status='active' WHERE id='sys-app'`)
+	f.ok(f.s.ReconcileProvisioning())
+	if run := f.replay(); removed && run.Accounts != (ResyncCounts{Erased: 1}) {
+		t.Fatalf("%+v", run)
+	}
+	if told := f.deliverAll(); !slices.Equal(told, []string{f.member.ID}) {
+		t.Fatalf("told of %v", told)
+	}
+}
+
+// A repeat the app keeps failing on does not stop the others, but no run finishes before it is
+// answered, so the age of the last finished one grows.
+func TestReplayUnansweredIsNotFinished(t *testing.T) {
+	f := replayFixture(t)
+	other := testOrgUser(t, f.o, "user")
+	f.ok(f.s.ReconcileProvisioning())
+	f.deliverAll()
+	f.disable()
+	f.deliverAll()
+	f.set("offboarded_at", daysAgo(2))
+	if run := f.replay(); run.Accounts.Inactive != 1 {
+		t.Fatalf("%+v", run)
+	}
+	_, err := f.o.EditUser(other.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil })
+	f.ok(err)
+	_, err = f.s.db.Exec(`UPDATE account_sync_events SET attempts=?,next_attempt_at=? WHERE replay`, SyncAttemptBudget, time.Now().UTC().Add(time.Hour))
+	f.ok(err)
+	f.deliverAll()
+	_, err = f.s.db.Exec(`UPDATE sync_resource_state SET offboarded_at=? WHERE resource_id=? AND system_id='sys-app'`, daysAgo(2), other.ID)
+	f.ok(err)
+	finished := func() string {
+		t.Helper()
+		var at string
+		f.ok(f.s.db.QueryRow(`SELECT value FROM system_settings WHERE key='removals_replayed:sys-app'`).Scan(&at))
+		return at
+	}
+	tenancyExec(t, f.s, `UPDATE system_settings SET value='5' WHERE key='removals_replayed:sys-app'`)
+	if run := f.replay(); run.Skipped || run.Accounts.Inactive != 1 || finished() != "5" {
+		t.Fatalf("%+v, finished %s", run, finished())
+	}
+	f.deliverAll()
+	if run := f.replay(); run.Skipped || run.Accounts != (ResyncCounts{}) || finished() != "5" {
+		t.Fatalf("nothing new: %+v, finished %s", run, finished())
+	}
+	_, err = f.s.db.Exec(`UPDATE account_sync_events SET next_attempt_at=? WHERE replay AND status='pending'`, time.Now().UTC().Add(-time.Minute))
+	f.ok(err)
+	f.deliverAll()
+	if run := f.replay(); run.Skipped || finished() == "5" {
+		t.Fatalf("answered: %+v, finished %s", run, finished())
+	}
+}
+
 // A run that could not finish leaves the time of the last one, so its age grows.
 func TestReplayTimes(t *testing.T) {
 	f := replayFixture(t)

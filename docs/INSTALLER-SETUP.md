@@ -468,14 +468,16 @@ removal. It says nothing of active people or groups, so nobody is signed out by 
 hour per connector:
 
 - A removal the app never confirmed goes out with the next run. Any other is repeated once a day,
-  for 45 days after the person was removed, deleted or erased.
+  for 45 days after the person was removed, deleted or erased. Somebody erased while the connector
+  was disabled is named in the first run after it is enabled.
 - One run names at most 500 people, those whose confirmation is missing or oldest first. Changes
   that happen meanwhile go out before the repeats.
 - People who are out only because the app is switched off, for their organisation or for everybody,
   are left out.
 - It is safe to run on several servers at once. While the last run's removals are on their way the
-  next one is `skipped`; with `blocked` it exits 1. Watch the time of the last finished run
-  ([metrics](RUNNING.md#running-more-than-one-replica)).
+  next one is `skipped`; with `blocked` it exits 1. A removal the app fails on again and again
+  doesn't stop the others, but no run counts as finished until the app has answered it. Watch the
+  time of the last finished run ([metrics](RUNNING.md#running-more-than-one-replica)).
 
 It doesn't replace the full resync after you restore an app's database: see
 [Runbooks](RUNBOOKS.md#before-you-resync-a-suite-app).
