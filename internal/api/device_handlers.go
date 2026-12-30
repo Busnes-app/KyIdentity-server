@@ -546,6 +546,40 @@ func (h *DeviceHandler) GenerateRecoveryCodes(w http.ResponseWriter, r *http.Req
 	})
 }
 
+// ConfirmRecoveryCodes records that a hosted customer has saved the current recovery codes: they
+// type one of them, which stays unused. It takes no step-up, because it opens nothing, and is
+// limited per account so that it is no place to guess codes.
+func (h *DeviceHandler) ConfirmRecoveryCodes(w http.ResponseWriter, r *http.Request) {
+	user := GetUserFromContext(r.Context())
+	if !h.multiTenant {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return
+	}
+	if !h.middleware.allowRateLimit("recovery_confirm:"+user.ID, 10, 0.05) {
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many requests")
+		return
+	}
+	confirmed := h.audit.Prepare("mfa.recovery_codes_confirmed", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
+	ok, err := h.mfaEngine.ConfirmRecoveryCodes(user.ID, req.Code, confirmed.Row)
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "invalid_code", "That is not one of your current recovery codes.")
+		return
+	}
+	confirmed.Committed()
+	writeGroupJSON(w, map[string]bool{"success": true})
+}
+
 // ssoLoginPaths maps a suite client to the endpoint that starts its SSO handshake, so the
 // launcher lands the user signed in rather than on a login form. Anything not listed opens
 // at its origin.

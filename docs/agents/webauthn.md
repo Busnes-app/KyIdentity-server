@@ -9,12 +9,24 @@ that fails to advance; the package refuses it unless the credential is backup-el
 
 **Current behaviour:** KyIdentity records whether a passkey is backup-eligible but never rejects one for it. No provider rule is enforced anywhere today. The older rule that KyAuth kept the KyIdentity login passkey in its device-local vault ended when KyAuth removed its passkey provider (KyAuth-android `df9cdf2`; its `docs/agents/product-contract.md` "KyAuth offers no passkey").
 
-**Not implemented yet.** The hosted launch policy, decided by the owner on 15 Dec 2026, is specified in [the fast mobile re-sign-in spec §9.2](../superpowers/specs/2026-12-11-fast-mobile-signin-design.md#92-passkey-providers-and-the-launch-passkey-policy-owner-q4-15-dec-2026):
+**Launch policy.** The hosted launch policy, decided by the owner on 15 Dec 2026, is specified in [the fast mobile re-sign-in spec §9.2](../superpowers/specs/2026-12-11-fast-mobile-signin-design.md#92-passkey-providers-and-the-launch-passkey-policy-owner-q4-15-dec-2026):
 - Krotri Auth's device-bound passkey is recommended, never required.
 - Synced passkeys stay accepted.
-- AAGUID and provider labels are advisory copy only.
+- AAGUID and provider labels are advisory copy only (no label is shown yet).
 - A label-free recovery-readiness guard refuses deletions that would leave an account unable to recover, and never blocks sign-in.
-Update this section when that code ships.
+
+The guard is `internal/store/recovery_readiness.go` (schema version 82), hosted customers only. `recoveryStateTx`
+answers `ready`, or what is missing: `codes`, `passkeys`, `passkey_limit`, `policy`. `/me` carries it as
+`recoveryReadiness`; the key is absent for staff and self-hosted. No sign-in path reads it. Codes count only once
+their holder typed one (`POST /api/user/recovery-codes/confirm`, which leaves the code unused); a new set, or codes
+an earlier release wrote, count as unconfirmed. A step-up grant names the passkey that proved it
+(`step_up_tokens.proved_by`). `DeleteWebAuthnCredential` spends that grant and deletes in one transaction under
+the account's write lock, and `checkPasskeyRemovalTx` reads after the delete: an account without a password needs a
+proving passkey that is still enrolled (so never the deleted one), whether or not it was ready, and an account
+that was ready must stay ready. A grant that names no passkey never deletes one there. An older release has none of
+this, so hosted servers don't roll into it: `docs/RUNNING.md`.
+`TestRecoveryReadiness`, `TestConfirmRecoveryCodes`, `TestPasskeyRemovalNeedsAnother`, `TestPasskeyRemovalRaces`,
+`TestRecoveryReadinessUpgrade`, `TestPasswordlessPasskeyDeletion`.
 
 Hosted passkey signup (multi-tenant only) uses the platform's
 `POST /platform/v1/orgs/passkey` with a browser-generated grant digest. The pending

@@ -1,0 +1,3 @@
+Security
+
+- **Customers learn in time how to get back in without their phone (hosted; schema version 82).** The portal says when losing one sign-in method could lock somebody out, and what to add. New recovery codes count once their owner has typed one back; it stays unused. An account without a password removes a passkey only after confirming with a different one, and keeps at least two. Nothing here stops a sign-in, and self-hosted servers behave as before. **Hosted: stop every old server before the first new one starts**, because an old one removes passkeys without these checks. To go back, stop every new server, then restore the backup; see [RUNNING.md](docs/RUNNING.md).

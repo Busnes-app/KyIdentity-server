@@ -13,6 +13,9 @@ type StepUpChallenge struct {
 	Attempts                                               int
 }
 
+// StepUpUse names the grant a change spends in its own transaction.
+type StepUpUse struct{ TokenHash, SessionID, Operation string }
+
 func (s *Store) migrateStepUpChallenges() error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -45,11 +48,11 @@ func (s *Store) migrateStepUpChallenges() error {
 
 func createStepUpTokenTx(tx *sql.Tx, t *StepUpToken, audit *AuditEvent) error {
 	t.CreatedAt = time.Now().UTC()
-	res, err := tx.Exec(`INSERT INTO step_up_tokens (id,user_id,session_id,token_hash,expires_at,created_at,operation,factor_method)
- SELECT ?,?,?,?,?,?,?,? WHERE ? <> '' AND EXISTS
+	res, err := tx.Exec(`INSERT INTO step_up_tokens (id,user_id,session_id,token_hash,expires_at,created_at,operation,factor_method,proved_by)
+ SELECT ?,?,?,?,?,?,?,?,? WHERE ? <> '' AND EXISTS
  (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id
  WHERE sessions.id = ? AND sessions.user_id = ? AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`,
-		t.ID, t.UserID, t.SessionID, t.TokenHash, t.ExpiresAt, t.CreatedAt, t.Operation, t.FactorMethod, t.Operation, t.SessionID, t.UserID, t.CreatedAt)
+		t.ID, t.UserID, t.SessionID, t.TokenHash, t.ExpiresAt, t.CreatedAt, t.Operation, t.FactorMethod, t.ProvedBy, t.Operation, t.SessionID, t.UserID, t.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -198,6 +201,13 @@ func (s *Store) consumeStepUpToken(hash, userID, sessionID, operation, factor st
 		return false, err
 	}
 	defer tx.Rollback()
+	if ok, err := consumeStepUpTokenTx(tx, hash, userID, sessionID, operation, factor); err != nil || !ok {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+func consumeStepUpTokenTx(tx *sql.Tx, hash, userID, sessionID, operation, factor string) (bool, error) {
 	now := time.Now().UTC()
 	res, err := tx.Exec(`UPDATE step_up_tokens SET used_at = ? WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
  AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`) AND `+grantHasFactorSQL+factor, now, hash, userID, sessionID, operation, now, now)
@@ -205,10 +215,7 @@ func (s *Store) consumeStepUpToken(hash, userID, sessionID, operation, factor st
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	if err != nil || n != 1 {
-		return false, err
-	}
-	return true, tx.Commit()
+	return n == 1, err
 }
 
 func (s *Store) HasValidStepUpToken(hash, userID, sessionID, operation string) (bool, error) {

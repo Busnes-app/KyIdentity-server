@@ -121,8 +121,14 @@ export const SecondFactorSetup: React.FC<{
     const codes = await apiJson('/api/user/mfa/totp/enable', parseRecoveryCodes, {
       method: 'POST', stepUpToken: grant, body: JSON.stringify({ secret: setup.secret, code: code.trim() }),
     });
+    setCode('');
     setView({ at: 'codes', codes });
   }, 'That code did not work.');
+
+  const confirmCodes = () => run(async () => {
+    await apiJson('/api/user/recovery-codes/confirm', parseSuccess, { method: 'POST', body: JSON.stringify({ code: code.trim() }) });
+    await finish();
+  }, 'Could not check the code.');
 
   // The phone tells the server, not this page: ask until it has paired or the code runs out.
   useEffect(() => {
@@ -211,7 +217,17 @@ export const SecondFactorSetup: React.FC<{
           <p className="ky-auth-note">Each code signs you in once if you lose your code app. They are shown only now.</p>
           <div className="recovery-codes-grid">{view.codes.map((c) => <div key={c} className="recovery-code-item"><code>{c}</code></div>)}</div>
           <button type="button" className="secondary-btn" onClick={() => void copyPairingValue(view.codes.join('\n')).then(setCopied)}>{copied ? 'Copied' : 'Copy all'}</button>
-          <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void run(finish, 'Could not continue.')}>I’ve saved them, continue</button>
+          {user.recoveryReadiness ? (
+            <form className="ky-auth-step" onSubmit={(e) => { e.preventDefault(); void confirmCodes(); }}>
+              <p className="ky-auth-note">Keep them somewhere you can reach without this phone.</p>
+              <div className="ky-auth-field">
+                <label htmlFor="saved-code">Type one of the codes from where you saved them. It stays unused.</label>
+                <input id="saved-code" autoComplete="off" autoCapitalize="none" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} required />
+              </div>
+              <button type="submit" className="ky-auth-submit" disabled={busy}>Confirm and continue</button>
+              <button type="button" className="ky-auth-link" disabled={busy} onClick={() => void run(finish, 'Could not continue.')}>I’ll confirm later</button>
+            </form>
+          ) : <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void run(finish, 'Could not continue.')}>I’ve saved them, continue</button>}
         </>}
 
         {view.at === 'ready' && <>

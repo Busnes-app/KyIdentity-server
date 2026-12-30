@@ -87,6 +87,12 @@ describe('parseUser', () => {
     expect(parseMe(user).recoveryCodesNeedRegeneration).toBe(false);
   });
 
+  it('reads the recovery readiness and ignores a state it does not know', () => {
+    expect(parseMe({ ...user, recoveryReadiness: 'codes' }).recoveryReadiness).toBe('codes');
+    expect(parseMe({ ...user, recoveryReadiness: 'later' }).recoveryReadiness).toBeUndefined();
+    expect(parseMe(user).recoveryReadiness).toBeUndefined();
+  });
+
   it('carries an account end date through and leaves it absent when unset', () => {
     expect(parseMe({ ...user, endsAt: '2026-06-01T07:30:00Z' }).endsAt).toBe('2026-06-01T07:30:00Z');
     expect(parseMe(user).endsAt).toBeUndefined();
