@@ -49,15 +49,17 @@ func (h *OAuthHandler) JWKS(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(h.oauthEngine.GetJWKS())
 }
 
-// redirectError returns an OAuth error to the client's registered redirect URI. It is only
-// safe to call once redirectURI has been validated against the client's registration.
-func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, code, description string) {
+// errorTarget is redirectURI with an OAuth error and the client's state on it. Like
+// redirectError, it needs a redirectURI validated against the client's registration.
+func errorTarget(redirectURI, state, code, description string) (*url.URL, error) {
 	target, err := url.Parse(redirectURI)
 	if err != nil {
-		http.Error(w, `{"error":"invalid_redirect_uri"}`, http.StatusBadRequest)
-		return
+		return nil, err
 	}
 	q := target.Query()
+	for _, stale := range []string{"code", "state", "error_description", "error_uri"} {
+		q.Del(stale) // a registered callback may carry its own; the app must see this answer only
+	}
 	q.Set("error", code)
 	if description != "" {
 		q.Set("error_description", description)
@@ -66,6 +68,17 @@ func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, c
 		q.Set("state", state)
 	}
 	target.RawQuery = q.Encode()
+	return target, nil
+}
+
+// redirectError returns an OAuth error to the client's registered redirect URI. It is only
+// safe to call once redirectURI has been validated against the client's registration.
+func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, code, description string) {
+	target, err := errorTarget(redirectURI, state, code, description)
+	if err != nil {
+		http.Error(w, `{"error":"invalid_redirect_uri"}`, http.StatusBadRequest)
+		return
+	}
 	if isNativeAppLinkRedirectURI(redirectURI) {
 		detail := description
 		if detail == "" {

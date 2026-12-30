@@ -14,6 +14,10 @@ const (
 	EmailKeySIDFileEnv    = "KYIDENTITY_EMAIL_KEY_SID_FILE"
 	EmailKeySecretFileEnv = "KYIDENTITY_EMAIL_KEY_SECRET_FILE"
 	EmailFromFileEnv      = "KYIDENTITY_EMAIL_FROM_FILE"
+	// EmailFallbackSMTPFileEnv names the settings of the SMTP server for second tries.
+	EmailFallbackSMTPFileEnv = "KYIDENTITY_EMAIL_FALLBACK_SMTP_FILE"
+	// EmailFallbackDKIMFileEnv names the key that signs them.
+	EmailFallbackDKIMFileEnv = "KYIDENTITY_EMAIL_FALLBACK_DKIM_FILE"
 )
 
 // EmailConfig is the deployment's Twilio Email sender. The secret has no exported field, so
@@ -21,9 +25,17 @@ const (
 type EmailConfig struct {
 	KeySID, From string
 	secret       string
+	fallbackSMTP string
+	fallbackDKIM string
 }
 
 func (e *EmailConfig) Secret() string { return e.secret }
+
+// FallbackSMTP is the content of the EmailFallbackSMTPFileEnv file, "" without one. It holds a password.
+func (e *EmailConfig) FallbackSMTP() string { return e.fallbackSMTP }
+
+// FallbackDKIM is the content of the EmailFallbackDKIMFileEnv file, "" without one. It holds a private key.
+func (e *EmailConfig) FallbackDKIM() string { return e.fallbackDKIM }
 
 // loadEmail reads all three files or none. No error names a value.
 func loadEmail(tenancy string, verify *sms.Config) (*EmailConfig, error) {
@@ -38,7 +50,14 @@ func loadEmail(tenancy string, verify *sms.Config) (*EmailConfig, error) {
 			values = append(values, v)
 		}
 	}
+	smtp, dkim := os.Getenv(EmailFallbackSMTPFileEnv), os.Getenv(EmailFallbackDKIMFileEnv)
+	if (smtp == "") != (dkim == "") {
+		return nil, errors.New(EmailFallbackSMTPFileEnv + " and " + EmailFallbackDKIMFileEnv + " must be set together")
+	}
 	if len(values) == 0 {
+		if smtp != "" {
+			return nil, errors.New(EmailFallbackSMTPFileEnv + " is only for a server that sends through Twilio Email")
+		}
 		return nil, nil
 	}
 	if len(values) != len(names) || tenancy != "multi" {
@@ -47,7 +66,17 @@ func loadEmail(tenancy string, verify *sms.Config) (*EmailConfig, error) {
 	if verify.SharesKey(values[0], values[1]) {
 		return nil, errors.New(EmailKeySIDFileEnv + ": Twilio Email needs its own API key, never the Verify key")
 	}
-	return &EmailConfig{KeySID: values[0], secret: values[1], From: values[2]}, nil
+	c := &EmailConfig{KeySID: values[0], secret: values[1], From: values[2]}
+	if smtp != "" {
+		var err error
+		if c.fallbackSMTP, err = readPrivateFile(EmailFallbackSMTPFileEnv, smtp, "SMTP settings", 8<<10); err != nil {
+			return nil, err
+		}
+		if c.fallbackDKIM, err = readPrivateFile(EmailFallbackDKIMFileEnv, dkim, "DKIM key", 8<<10); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
 }
 
 func readEmailFile(path string) (string, error) {

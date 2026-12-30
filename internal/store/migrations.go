@@ -104,7 +104,11 @@ var migrations = []migration{
 	{version: 80, name: "earlier_deleted_accounts", up: migrateEarlierDeletedAccounts},
 	{version: 81, name: "busy_receivers", up: migrateBusyReceivers, pgUp: migrateBusyReceiversPostgres},
 	{version: 82, name: "recovery_readiness", up: migrateRecoveryReadiness, pgUp: migrateRecoveryReadinessPostgres},
-	{version: 83, name: "removal_replay", up: migrateRemovalReplay, pgUp: migrateRemovalReplayPostgres},
+	{version: restoredLogoutsVersion, name: "restored_logouts", up: migrateRestoredLogouts},
+	{version: 84, name: "mail_results", up: migrateMailResults},
+	{version: 85, name: "mail_second_tries", up: migrateMailSecondTries},
+	{version: 86, name: "external_send_until", up: migrateExternalSendUntil, pgUp: migrateExternalSendUntilPostgres},
+	{version: 87, name: "removal_replay", up: migrateRemovalReplay, pgUp: migrateRemovalReplayPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live

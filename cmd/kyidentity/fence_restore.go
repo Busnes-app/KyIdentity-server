@@ -30,6 +30,9 @@ const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] 
 // otherSessions is a variable because tests share one database.
 var otherSessions = (*store.Store).OtherSessions
 
+// anySessions counts those of every login: a server may use another one.
+var anySessions = (*store.Store).AnyOtherSessions
+
 var fenceReason = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._:/#-]{2,99}$`)
 
 // errDatabaseRewound is the refused start on a database that looks restored.
@@ -123,6 +126,9 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		return fmt.Errorf("refusing: %d other sessions use this database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n)
 	}
 	if older && dryRun {
+		if err := sayOtherSessions(s, app, *notRestored, out); err != nil {
+			return err
+		}
 		return fmt.Errorf("nothing was changed in the database: this was a trial run. The database has the schema of an older release, so what would end can't be counted yet. "+
 			"With --confirm %s --reason TEXT the command updates the schema first. Don't start a server for that", host.Hostname())
 	}
@@ -145,7 +151,13 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		details["restoredAt"], details["source"] = event.CreatedAt, "database"
 		event.Action, event.TargetID, event.TargetType = "system.restored", "restore", "system"
 		event.DetailsJSON = jsonText(details)
-		report, err := s.FenceRestoredDatabase(event, *again, dryRun)
+		// The schema is up to date, so no older server can start from here on. One that runs may use
+		// another login. No reason to refuse: it may be monitoring, or a session a pooler kept.
+		sessions, err := anySessions(s, app)
+		if err != nil {
+			return unfinished(err, older)
+		}
+		report, err := s.FenceRestoredDatabase(event, *again, dryRun, sessions == 0)
 		if errors.Is(err, store.ErrAlreadyFenced) {
 			return alreadyFenced(err)
 		}
@@ -153,12 +165,34 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 			return unfinished(err, older)
 		}
 		fmt.Fprintf(out, "%s. Customer organisations held: %d.\n", describeRestore(report), report.HeldOrgs)
+		if dryRun {
+			err = sayOtherSessions(s, app, false, out)
+		} else if sessions > 0 {
+			fmt.Fprintln(out, plainLogouts(sessions)+" Running this command again doesn't change that. Restoring the database once more does, if no server was started since: close the sessions, then run it with --again.")
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if dryRun {
 		return fmt.Errorf("nothing was changed in the database: this was a trial run. To do it, add --confirm %s --reason TEXT", host.Hostname())
 	}
 	fmt.Fprintln(out, "Done. If you still have the database from before the restore, run `kyidentity carry-keyrings` now, before any server starts. Then start the servers and continue in docs/RESTORE.md.")
 	return nil
+}
+
+// sayOtherSessions is the trial run's warning, while the sessions can still be closed.
+func sayOtherSessions(s *store.Store, app string, notRestored bool, out io.Writer) error {
+	n, err := anySessions(s, app)
+	if err == nil && n > 0 && !notRestored {
+		fmt.Fprintf(out, "%d other sessions use this database. Close them before you run this with --confirm: servers, a connection pooler's, monitoring, psql. Otherwise the apps are not told that a restore ended the sign-ins, and browsers may have to unlock their keys again. Running the command a second time doesn't change that.\n", n)
+	}
+	return err
+}
+
+// plainLogouts says that a restore's logouts don't carry ky_restored (restoredLogoutsVersion).
+func plainLogouts(sessions int) string {
+	return fmt.Sprintf("%d other sessions used the database, so the apps are not told that a restore ended these sign-ins: browsers may have to unlock their keys again.", sessions)
 }
 
 func jsonText(v any) string { b, _ := json.Marshal(v); return string(b) }
@@ -174,7 +208,14 @@ func migrateForFence(cfg *config.Config, s *store.Store, app string, again bool)
 		return s, err
 	}
 	_ = s.Close()
-	migrated, err := openStore(cfg)
+	named := *cfg
+	if cfg.DatabaseURL != "" { // so that none of its sessions is taken for a server's
+		var err error
+		if named.DatabaseURL, err = store.WithApplicationName(cfg.DatabaseURL, app); err != nil {
+			return s, err
+		}
+	}
+	migrated, err := openStore(&named)
 	if err == nil {
 		_ = migrated.Close()
 		var fresh *store.Store

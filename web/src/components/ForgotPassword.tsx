@@ -93,7 +93,7 @@ export function ForgotPassword({ address: typed, onBack }: { address: string; on
       <div className="ky-auth-step" role="status">
         <h2>Check your email</h2>
         <p className="ky-auth-note">If those details match, a link is on its way to {contact.trim()}. Open it within 15 minutes. It works once.</p>
-        <p className="ky-auth-note">Nothing after a few minutes? Look in the spam folder, then check what you entered.</p>
+        <p className="ky-auth-note">Nothing after a few minutes? Look in the spam folder, then check what you entered. If it still doesn’t arrive, try another recovery method.</p>
         <button type="button" className="secondary-btn" onClick={() => setSent(false)}>Check the details</button>
         <button type="button" className="ky-auth-link" onClick={onBack}>Back to sign in</button>
       </div>

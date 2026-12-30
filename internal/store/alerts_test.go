@@ -763,6 +763,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 		`CREATE TABLE recovery_sends (channel TEXT, at BIGINT, outcome TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE recovery_outbox (notice BOOLEAN, expires_at BIGINT, queued_at BIGINT NOT NULL DEFAULT 0)`,
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at ` + colType,
+		`CREATE TABLE mail_results (sent_at BIGINT, result TEXT)`,
 		// And the columns of version 81, which adds only what is missing.
 		`ALTER TABLE account_sync_events ADD COLUMN busy_since ` + colType,
 		`ALTER TABLE paired_systems ADD COLUMN busy_until ` + colType,
@@ -802,8 +803,8 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	}
 	mailed := countRows(t, s, mail)
 	takeBack()
-	// The real recovery and delivery_status migrations create these themselves.
-	if _, err := s.db.Exec(`DROP TABLE recovery_sends; DROP TABLE recovery_outbox; ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {
+	// The real recovery, mail_results and delivery_status migrations create these themselves.
+	if _, err := s.db.Exec(`DROP TABLE recovery_sends; DROP TABLE recovery_outbox; DROP TABLE mail_results; ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

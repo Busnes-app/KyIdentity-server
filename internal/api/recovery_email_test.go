@@ -55,7 +55,7 @@ func TestRecoveryEmailTwilioFencedOnce(t *testing.T) {
 		return nil, nil
 	}
 	queue := func() string {
-		m, err := ps.srv.recoveryMessage("email", "one@elsewhere.test", "subject", "body", time.Now().Add(time.Hour))
+		m, err := ps.srv.recoveryMessage(mail.Notice, "email", "one@elsewhere.test", "subject", "body", time.Now().Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}

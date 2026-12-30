@@ -59,7 +59,10 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 	// Tests share one database, so other sessions are always there.
 	sessions := 1
 	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
-	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	anySessions = otherSessions
+	t.Cleanup(func() {
+		otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
+	})
 
 	restored()
 	err = start()
@@ -220,7 +223,10 @@ func TestFenceRestoredDatabaseOfAnOlderRelease(t *testing.T) {
 	url, _ := replicaEnv(t)
 	t.Setenv("KYIDENTITY_REPLICATED", "false")
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil }
-	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	anySessions = otherSessions
+	t.Cleanup(func() {
+		otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
+	})
 	raw, err := sql.Open("kypg", url)
 	if err != nil {
 		t.Fatal(err)

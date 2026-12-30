@@ -181,7 +181,7 @@ func (h *AccessRequestHandler) notify(org *store.OrgStore, req *store.AccessRequ
 		}
 		return
 	}
-	if err := settings.Send(u.MailTo(), subject, body+"\r\n"); err != nil {
+	if err := settings.Send(mail.AccessRequest, u.MailTo(), subject, body+"\r\n"); err != nil {
 		log.Printf("access request notice to %s failed: %s", u.ID, mail.SafeError(err))
 	}
 }
