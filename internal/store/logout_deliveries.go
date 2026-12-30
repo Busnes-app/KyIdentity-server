@@ -18,6 +18,7 @@ type LogoutDelivery struct {
 	ID, ClientID, ClientName, BackchannelLogoutURI, UserID, SID string
 	OrgID                                                       string // the user's org when queued; the logout token carries it in multi-tenant mode
 	Reason                                                      string // one of the Logout… reasons, or empty in a row from before LogoutAccessRevoked; the logout token carries it
+	Restored                                                    bool   // a restore ended this login, and nothing else has since (restoredLogout); the logout token says so
 	Status                                                      string // queued or delivered; failed only from a release that gave up (RequeueFailedLogouts)
 	Waiting                                                     bool   // queued until its client is on again
 	Attempts                                                    int
@@ -98,6 +99,15 @@ const LogoutSignInAgain = "sign_in_again"
 // Rows from before it existed have no reason and say either.
 const LogoutAccessRevoked = "access_revoked"
 
+// restoredLogout stands in session_id for a login that a restore ended (applyRestoredStateTx): its
+// session is gone with every other, so no event can name it any more. Only a LogoutSignInAgain has
+// it, and it goes as soon as anything else ends that login too (settleLogoutReasonSQL). No session's
+// ID looks like it. A release that doesn't know it sends the logout without ky_restored.
+const restoredLogout = "restored"
+
+// restoredLogoutSQL holds for such a delivery.
+const restoredLogoutSQL = `(reason='` + LogoutSignInAgain + `' AND session_id='` + restoredLogout + `')`
+
 // logoutScope covers the delivery worker's claims and outcomes. Revocations queue rows and
 // administrators retry them under their own locks; the row predicates keep both safe.
 var logoutScope = workerScope(pgdialect.LockLogoutDelivery, "logout-delivery")
@@ -164,8 +174,8 @@ func enqueueLogoutFromTx(tx *sql.Tx, now time.Time, event logoutEvent, table, wh
 
 // settleLogoutReasonSQL gives the earlier logouts matching where (over logout_deliveries) the
 // reason of an event that ends their logins too, if it is a stronger one: LogoutAccessRevoked
-// replaces every other and none, LogoutSignInAgain only LogoutOrgNotActive, and
-// LogoutOrgNotActive nothing. Each is due at once with its whole logoutWaitLimit, also one
+// replaces every other and none, LogoutSignInAgain only LogoutOrgNotActive and the mark of a
+// restore (restoredLogout), and LogoutOrgNotActive nothing. Each is due at once with its whole logoutWaitLimit, also one
 // already delivered (the app may have kept that login). One in flight is sent again by
 // FinishLogoutDelivery, or once its lease lapses. While the app is off, it waits like any other
 // logout (ClaimLogoutDelivery). A marker changes only with an event that means "everywhere":
@@ -175,8 +185,9 @@ func settleLogoutReasonSQL(event logoutEvent, where string) string {
 	from := `reason<>'` + LogoutAccessRevoked + `'`
 	switch event.reason() {
 	case LogoutSignInAgain:
-		set = `UPDATE logout_deliveries SET reason=` + signInAgainSQL("logout_deliveries.user_id", "logout_deliveries.client_id")
-		from = `reason='` + LogoutOrgNotActive + `'`
+		set = `UPDATE logout_deliveries SET reason=` + signInAgainSQL("logout_deliveries.user_id", "logout_deliveries.client_id") +
+			`, session_id=CASE WHEN session_id='` + restoredLogout + `' THEN '' ELSE session_id END`
+		from = `(reason='` + LogoutOrgNotActive + `' OR ` + restoredLogoutSQL + `)`
 	case LogoutOrgNotActive:
 		from = `FALSE`
 	default:
@@ -206,11 +217,11 @@ func settleLogoutReasonTx(tx *sql.Tx, now time.Time, event logoutEvent, where st
 	return err
 }
 
-const logoutDeliveryColumns = `d.id, d.client_id, COALESCE(c.client_name, d.client_id), COALESCE(c.backchannel_logout_uri, ''), d.user_id, d.sid, d.status, d.attempts, d.last_error, d.claim_token, d.next_attempt_at, d.created_at, d.updated_at, d.org_id, d.reason, d.status='queued' AND NOT ` + logoutClientOnSQL
+const logoutDeliveryColumns = `d.id, d.client_id, COALESCE(c.client_name, d.client_id), COALESCE(c.backchannel_logout_uri, ''), d.user_id, d.sid, d.status, d.attempts, d.last_error, d.claim_token, d.next_attempt_at, d.created_at, d.updated_at, d.org_id, d.reason, d.reason='` + LogoutSignInAgain + `' AND d.session_id='` + restoredLogout + `', d.status='queued' AND NOT ` + logoutClientOnSQL
 
 func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, error) {
 	d := &LogoutDelivery{}
-	err := row.Scan(&d.ID, &d.ClientID, &d.ClientName, &d.BackchannelLogoutURI, &d.UserID, &d.SID, &d.Status, &d.Attempts, &d.LastError, &d.ClaimToken, &d.NextAttemptAt, &d.CreatedAt, &d.UpdatedAt, &d.OrgID, &d.Reason, &d.Waiting)
+	err := row.Scan(&d.ID, &d.ClientID, &d.ClientName, &d.BackchannelLogoutURI, &d.UserID, &d.SID, &d.Status, &d.Attempts, &d.LastError, &d.ClaimToken, &d.NextAttemptAt, &d.CreatedAt, &d.UpdatedAt, &d.OrgID, &d.Reason, &d.Restored, &d.Waiting)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -297,7 +308,7 @@ func (s *Store) logoutClock() (time.Time, error) {
 // FinishLogoutDelivery records an attempt's outcome under the worker's claim token. Whatever the
 // failure, the delivery is tried again, ever more slowly, until the app takes it or
 // logoutWaitLimit has passed (GiveUpOldLogouts). LogoutBusy pauses the app's queue too. If
-// the delivery's reason changed while it was in flight, the app has been told the wrong cause:
+// the delivery's reason, or that a restore is its only cause, changed while it was in flight, the app has been told the wrong cause:
 // it stays due at once and as if never tried, as settleLogoutReasonSQL left it.
 func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error) error {
 	s := p.s
@@ -325,8 +336,12 @@ func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error
 	if len(message) > 200 {
 		message = message[:200]
 	}
-	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=CASE WHEN reason=? THEN ? ELSE 'queued' END,
- last_error=CASE WHEN reason=? THEN ? ELSE '' END, next_attempt_at=CASE WHEN reason=? THEN ? ELSE next_attempt_at END, claim_token='', lease_until=?, updated_at=CASE WHEN reason=? THEN ? ELSE updated_at END WHERE id=? AND claim_token=? AND claim_token<>''`,
+	same := `reason=? AND NOT ` + restoredLogoutSQL
+	if d.Restored {
+		same = `reason=? AND ` + restoredLogoutSQL
+	}
+	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=CASE WHEN `+same+` THEN ? ELSE 'queued' END,
+ last_error=CASE WHEN `+same+` THEN ? ELSE '' END, next_attempt_at=CASE WHEN `+same+` THEN ? ELSE next_attempt_at END, claim_token='', lease_until=?, updated_at=CASE WHEN `+same+` THEN ? ELSE updated_at END WHERE id=? AND claim_token=? AND claim_token<>''`,
 		d.Reason, status, d.Reason, message, d.Reason, next, paused, d.Reason, since, d.ID, d.ClaimToken)
 	if err != nil {
 		return err

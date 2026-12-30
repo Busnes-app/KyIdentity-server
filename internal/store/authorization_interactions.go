@@ -151,9 +151,22 @@ func (s *Store) GetAuthorizationInteraction(hash, browserHash string) (*Authoriz
 	return i, err
 }
 
-func (s *Store) CancelAuthorizationInteraction(hash, browserHash string) error {
-	_, err := s.db.Exec(`DELETE FROM authorization_interactions WHERE hash=? AND browser_hash=?`, hash, browserHash)
-	return err
+// CancelAuthorizationInteraction drops the interaction and returns the request it held. It is
+// ErrAuthorizationInteraction when there was none to cancel any more: expired, its login
+// ended (by GetSessionByTokenHash's rules), or already taken by an issued code or another
+// cancellation. What was left goes too.
+func (s *Store) CancelAuthorizationInteraction(hash, browserHash string) (string, error) {
+	var request string
+	var live bool
+	now, limits := time.Now().UTC(), s.SessionLimits()
+	err := s.db.QueryRow(`DELETE FROM authorization_interactions WHERE hash=? AND browser_hash=?
+ RETURNING request, expires_at>? AND (original_session_id='' OR EXISTS(SELECT 1 FROM sessions WHERE id=original_session_id
+ AND sessions.expires_at>? AND last_active_at>? AND sessions.created_at>? AND workstation_client_id IS NULL AND `+sessionOrgSQL("sessions")+` AND `+exportOnlyAgeSQL("sessions")+`))`,
+		hash, browserHash, now, now, now.Add(-limits.IdleTTL()), now.Add(-limits.AbsoluteTTL()), now.Add(-ExportOnlySessionTTL)).Scan(&request, &live)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !live {
+		return "", ErrAuthorizationInteraction
+	}
+	return request, err
 }
 
 // RecordInteractionPassword notes that userID's password verified during this interaction,
