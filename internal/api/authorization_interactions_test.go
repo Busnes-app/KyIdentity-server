@@ -8,6 +8,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -448,7 +449,7 @@ func TestCancelInteractionReturnsToApplication(t *testing.T) {
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	const (
-		web    = "https://app.example/cb?keep=1"
+		web    = "https://app.example/cb?keep=1&code=old&state=old&error_uri=old"
 		native = "https://app.example/auth/android/callback"
 		scheme = "com.example.app:/cb"
 		script = "javascript://app.example/%0aalert(1)"
@@ -504,7 +505,7 @@ func TestCancelInteractionReturnsToApplication(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := got.Query()
-			if q.Get("error") != "access_denied" || q.Get("state") != "a state&more" || q.Get("code") != "" || a.NativeCallback != tc.native {
+			if q.Get("error") != "access_denied" || !slices.Equal(q["state"], []string{"a state&more"}) || q.Has("code") || q.Has("error_uri") || a.NativeCallback != tc.native {
 				t.Fatalf("answer: %+v", a)
 			}
 			want, _ := url.Parse(tc.uri)
@@ -539,6 +540,14 @@ func TestCancelInteractionReturnsToApplication(t *testing.T) {
 		browser := interactionBrowser(t, srv)
 		raw := begin(t, browser, web)
 		if _, err := rawDB.Exec(`UPDATE oauth_clients SET redirect_uris_json=? WHERE id=?`, `["https://app.example/other"]`, "app"); err != nil {
+			t.Fatal(err)
+		}
+		stays(t, cancel(t, browser, raw))
+	})
+	t.Run("app switched off", func(t *testing.T) {
+		browser := interactionBrowser(t, srv)
+		raw := begin(t, browser, "https://app.example/other") // the one left above
+		if _, err := rawDB.Exec(`UPDATE oauth_clients SET enabled=? WHERE id=?`, false, "app"); err != nil {
 			t.Fatal(err)
 		}
 		stays(t, cancel(t, browser, raw))

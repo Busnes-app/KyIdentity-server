@@ -57,6 +57,9 @@ func errorTarget(redirectURI, state, code, description string) (*url.URL, error)
 		return nil, err
 	}
 	q := target.Query()
+	for _, stale := range []string{"code", "state", "error_description", "error_uri"} {
+		q.Del(stale) // a registered callback may carry its own; the app must see this answer only
+	}
 	q.Set("error", code)
 	if description != "" {
 		q.Set("error_description", description)

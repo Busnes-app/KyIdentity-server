@@ -453,6 +453,7 @@ export function buildHandoffRedirectURL(
 
 export function buildHandoffErrorURL(redirectURI: string, state: string, error: string, description: string): string {
   const target = validatedRedirectTarget(redirectURI);
+  for (const stale of ['code', 'state', 'error_description', 'error_uri']) target.searchParams.delete(stale);
   target.searchParams.set('error', error);
   if (description) target.searchParams.set('error_description', description);
   if (state) target.searchParams.set('state', state);

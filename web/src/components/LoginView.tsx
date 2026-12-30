@@ -455,9 +455,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
         window.location.href = '/';
         return;
       }
-      // A phone's browser may hold back an app link that no tap opened, so offer one.
+      // Only a tap opens an app link for certain. Going there by itself could load it as a web
+      // page instead, and this page with the button would be gone.
       if (native) setCancelledTo(target);
-      window.location.replace(target);
+      else window.location.replace(target);
     } catch (err) {
       setError(errorMessage(err, 'Could not cancel sign-in'));
       setLoading(false);
@@ -495,7 +496,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
   if (cancelledTo) return (
     <AuthFrame>
       <h2>Sign-in cancelled</h2>
-      <p role="status" className="ky-auth-note">If {interactionDetails?.appName ?? 'the app'} did not open, use the button below.</p>
+      <p role="status" className="ky-auth-note">Use the button below to go back.</p>
       <a className="ky-auth-submit" href={cancelledTo}>Return to {interactionDetails?.appName ?? 'the app'}</a>
     </AuthFrame>
   );

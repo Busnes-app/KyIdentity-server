@@ -250,10 +250,10 @@ describe('cancelling a sign-in an app asked for', () => {
     expect(html()).not.toContain('Sign-in cancelled');
   });
 
-  it.each(['https://drive.example/auth/android/callback?error=access_denied&state=s1', 'com.example.drive:/cb?error=access_denied&state=s1'])('opens a phone app and keeps a link to it (%s)', async target => {
+  it.each(['https://drive.example/auth/android/callback?error=access_denied&state=s1', 'com.example.drive:/cb?error=access_denied&state=s1'])('offers a phone app as a link and does not go there by itself (%s)', async target => {
     cancel = () => ({ success: true, returnTo: target, nativeCallback: true });
     await press();
-    expect(replace.mock.calls).toEqual([[target]]);
+    expect(replace).not.toHaveBeenCalled();
     expect(find(tree, el => el.type === 'a')!.props.href).toBe(target);
     expect(html()).toContain('Return to Drive');
   });

@@ -128,17 +128,10 @@ func (h *OAuthHandler) beginKeyringHandoff(w http.ResponseWriter, r *http.Reques
 }
 
 // cancelTarget is where a cancelled interaction returns to: the application's own callback,
-// read from the stored request and checked against its registration again. "" when there is
-// no live interaction of this browser, or its application may no longer be answered.
-func (h *OAuthHandler) cancelTarget(hash, browserHash string) (target string, native bool, err error) {
-	i, err := h.store.GetAuthorizationInteraction(hash, browserHash)
-	if errors.Is(err, store.ErrAuthorizationInteraction) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	q, err := url.ParseQuery(i.Request)
+// read from the stored request and checked against its registration again. "" when its
+// application may no longer be answered.
+func (h *OAuthHandler) cancelTarget(request string) (target string, native bool, err error) {
+	q, err := url.ParseQuery(request)
 	if err != nil {
 		return "", false, err
 	}
@@ -173,20 +166,23 @@ func (h *OAuthHandler) CancelInteraction(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"invalid_request"}`, 400)
 		return
 	}
-	hash, browserHash := crypto.HashSHA256(req.Interaction), h.middleware.authorizationBrowserHash(r)
-	target, native, err := h.cancelTarget(hash, browserHash)
-	if err != nil {
-		stepUpInternalError(w)
-		return
-	}
-	cancelled, err := h.store.CancelAuthorizationInteraction(hash, browserHash)
-	if err != nil {
-		stepUpInternalError(w)
-		return
-	}
 	answer := map[string]any{"success": true}
-	if cancelled && target != "" {
-		answer["returnTo"], answer["nativeCallback"] = target, native
+	request, err := h.store.CancelAuthorizationInteraction(crypto.HashSHA256(req.Interaction), h.middleware.authorizationBrowserHash(r))
+	if err != nil && !errors.Is(err, store.ErrAuthorizationInteraction) {
+		stepUpInternalError(w)
+		return
+	}
+	if err == nil {
+		// Only the one call that took a live interaction gets here, and it reads the
+		// application's registration as it is after that.
+		target, native, err := h.cancelTarget(request)
+		if err != nil {
+			stepUpInternalError(w)
+			return
+		}
+		if target != "" {
+			answer["returnTo"], answer["nativeCallback"] = target, native
+		}
 	}
 	writeStepUpJSON(w, answer)
 }

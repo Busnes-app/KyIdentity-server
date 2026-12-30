@@ -151,15 +151,20 @@ func (s *Store) GetAuthorizationInteraction(hash, browserHash string) (*Authoriz
 	return i, err
 }
 
-// CancelAuthorizationInteraction drops the interaction and reports whether it was still there:
-// false when a code issued first, or another cancellation, already took it.
-func (s *Store) CancelAuthorizationInteraction(hash, browserHash string) (bool, error) {
-	res, err := s.db.Exec(`DELETE FROM authorization_interactions WHERE hash=? AND browser_hash=?`, hash, browserHash)
-	if err != nil {
-		return false, err
+// CancelAuthorizationInteraction drops the interaction and returns the request it held. It is
+// ErrAuthorizationInteraction when there was none to cancel any more: expired, its login
+// ended, or already taken by an issued code or another cancellation. What was left goes too.
+func (s *Store) CancelAuthorizationInteraction(hash, browserHash string) (string, error) {
+	var request string
+	var live bool
+	now := time.Now().UTC()
+	err := s.db.QueryRow(`DELETE FROM authorization_interactions WHERE hash=? AND browser_hash=?
+ RETURNING request, expires_at>? AND (original_session_id='' OR EXISTS(SELECT 1 FROM sessions WHERE id=original_session_id AND sessions.expires_at>?))`,
+		hash, browserHash, now, now).Scan(&request, &live)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !live {
+		return "", ErrAuthorizationInteraction
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return request, err
 }
 
 // RecordInteractionPassword notes that userID's password verified during this interaction,

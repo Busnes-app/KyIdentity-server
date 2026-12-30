@@ -312,3 +312,37 @@ func TestReauthenticationRenewsTheOriginalSession(t *testing.T) {
 		t.Fatalf("renewed session kept the old restriction: %v %v", restricted, err)
 	}
 }
+
+// Only a live interaction of the right browser gives its request back, once. What is no longer
+// live goes as well.
+func TestCancelAuthorizationInteractionTakesALiveOne(t *testing.T) {
+	s, u := newStoreWithUser(t, "user")
+	now := time.Now().UTC()
+	if err := s.CreateSession(&Session{ID: "session", UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	for hash, c := range map[string]struct {
+		expires time.Duration
+		session string
+		live    bool
+	}{"anonymous": {time.Minute, "", true}, "signed-in": {time.Minute, "session", true}, "expired": {-time.Second, "", false}, "login-over": {time.Minute, "gone", false}} {
+		if _, err := s.db.Exec(`INSERT INTO authorization_interactions(hash,browser_hash,original_session_id,request,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+			hash, "browser", c.session, "client_id=client", now, now.Add(c.expires)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CancelAuthorizationInteraction(hash, "another"); !errors.Is(err, ErrAuthorizationInteraction) {
+			t.Errorf("%s, another browser: %v", hash, err)
+		}
+		request, err := s.CancelAuthorizationInteraction(hash, "browser")
+		if c.live && (err != nil || request != "client_id=client") || !c.live && (!errors.Is(err, ErrAuthorizationInteraction) || request != "") {
+			t.Errorf("%s: %q %v", hash, request, err)
+		}
+		if _, err := s.CancelAuthorizationInteraction(hash, "browser"); !errors.Is(err, ErrAuthorizationInteraction) {
+			t.Errorf("%s, again: %v", hash, err)
+		}
+		var left int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM authorization_interactions`).Scan(&left); err != nil || left != 0 {
+			t.Errorf("%s: %d left, %v", hash, left, err)
+		}
+	}
+}

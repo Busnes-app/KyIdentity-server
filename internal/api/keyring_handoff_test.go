@@ -215,6 +215,19 @@ func TestKeyringHandoffAlreadySignedInAndCancel(t *testing.T) {
 		t.Fatal("signed-in handoff did not issue a Secure binding cookie")
 	}
 
+	// A completion that took the interaction first leaves nothing to cancel.
+	rawDB := rawWriter(t, srv)
+	defer rawDB.Close()
+	if _, err := rawDB.Exec(`CREATE TRIGGER taken BEFORE DELETE ON authorization_interactions BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	if r := browser("DELETE", "/api/user/keyring/handoff/"+raw, nil); r.Code != http.StatusNotFound || strings.Contains(r.Body.String(), "redirect_uri") {
+		t.Fatalf("cancel after completion: %d %s", r.Code, r.Body.String())
+	}
+	if _, err := rawDB.Exec(`DROP TRIGGER taken`); err != nil {
+		t.Fatal(err)
+	}
+
 	// Cancel deletes the interaction and returns redirect_uri + state.
 	r = browser("DELETE", "/api/user/keyring/handoff/"+raw, nil)
 	if r.Code != http.StatusOK {
