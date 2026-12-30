@@ -14,12 +14,13 @@ import (
 func TestExternalSendBillingAuthority(t *testing.T) {
 	t.Parallel()
 	ps := newPlatformSuite(t)
-	for _, id := range []string{"kypost", "kydrive", "kycalendar"} {
+	others := []string{"kycalendar", "kymessage", "kymessage-chat", "kyvault"}
+	for _, id := range append([]string{"kypost", "kydrive", "kynotes"}, others...) {
 		createClient(t, ps.db, id, "confidential", crypto.HashSHA256(id+"-secret"), "", "https://"+id+".example.test/cb")
 	}
 	created := func(ref, extra string) string {
 		t.Helper()
-		body := orgBody(ref, ref+"@example.test", 1, `,"apps":{"kypost":{"enabled":true},"kydrive":{"enabled":true,"quotas":{"external_send":"plan"}},"kycalendar":{"enabled":true}}`+extra)
+		body := orgBody(ref, ref+"@example.test", 1, `,"apps":{"kypost":{"enabled":true},"kydrive":{"enabled":true,"quotas":{"external_send":"plan"}},"kynotes":{"enabled":true,"quotas":{"external_send":"plan"}},"kycalendar":{"enabled":true},"kymessage":{"enabled":true},"kymessage-chat":{"enabled":true},"kyvault":{"enabled":true}}`+extra)
 		code, out, raw := ps.call(ps.billing, "POST", "/platform/v1/orgs", ref, body)
 		if code != http.StatusCreated {
 			t.Fatalf("create %s: %d %s", ref, code, raw)
@@ -62,23 +63,27 @@ func TestExternalSendBillingAuthority(t *testing.T) {
 		if since == nil && o["external_send_since"] != nil || since != nil && string(o["external_send_since"]) != fmt.Sprint(*since) {
 			t.Fatalf("payment timestamp: %+v", o)
 		}
-		// KyDrive hears the same, without the mail limits.
-		d := feed("kydrive", org)
-		if string(d["external_send"]) != string(o["external_send"]) || string(d["external_send_since"]) != string(o["external_send_since"]) {
-			t.Fatalf("KyDrive reads %+v, KyPost %+v", d, o)
-		}
-		for _, field := range []string{"memberSendPerHour", "memberRecipientsPerDay", "externalSendPerHour", "externalRecipientsPerDay", "first_payment_completed_at"} {
-			if d[field] != nil {
-				t.Fatalf("%s on KyDrive: %+v", field, d)
+		// KyDrive and KyNotes hear the same, without the mail limits.
+		for _, client := range []string{"kydrive", "kynotes"} {
+			d := feed(client, org)
+			if string(d["external_send"]) != string(o["external_send"]) || string(d["external_send_since"]) != string(o["external_send_since"]) {
+				t.Fatalf("%s reads %+v, KyPost %+v", client, d, o)
+			}
+			for _, field := range []string{"memberSendPerHour", "memberRecipientsPerDay", "externalSendPerHour", "externalRecipientsPerDay", "first_payment_completed_at"} {
+				if d[field] != nil {
+					t.Fatalf("%s on %s: %+v", field, client, d)
+				}
 			}
 		}
 	}
 	assertState(unpaid, "none", nil)
 	assertState(paid, "ramp", &at)
 	for _, org := range []string{unpaid, paid} {
-		o := feed("kycalendar", org)
-		if o["external_send"] != nil || o["external_send_since"] != nil || o["first_payment_completed_at"] != nil || o["externalSendPerHour"] != nil || o["externalRecipientsPerDay"] != nil {
-			t.Fatal("payment state disclosed to unrelated app", o)
+		for _, client := range others {
+			o := feed(client, org)
+			if o["external_send"] != nil || o["external_send_since"] != nil || o["first_payment_completed_at"] != nil || o["externalSendPerHour"] != nil || o["externalRecipientsPerDay"] != nil {
+				t.Fatal("payment state disclosed to unrelated app", client, o)
+			}
 		}
 	}
 	patch := func(token, key, body string, want int) {

@@ -161,6 +161,8 @@ func (b *backupWork) start(parent context.Context) (ctx context.Context, done fu
 // flight carry on; the listener keeps serving until Shutdown.
 func (s *Server) StartDraining() {
 	s.draining.Store(true)
+	s.conns.notReady()
+	s.platformConns.notReady()
 	s.work.mu.Lock()
 	s.work.draining = true
 	s.work.mu.Unlock()
@@ -242,5 +244,5 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 		}
 	}()
-	return s.httpServer.Serve(ln)
+	return s.httpServer.Serve(s.conns.listener(ln))
 }
