@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -156,9 +157,25 @@ func serveBodyFlood(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	memory := map[string]string{}
 	for _, file := range []string{"memory.max", "memory.peak", "memory.events"} {
-		b, _ := os.ReadFile("/sys/fs/cgroup" + strings.TrimSpace(strings.TrimPrefix(string(group), "0::")) + "/" + file)
-		t.Logf("%s: %s", file, bytes.Join(bytes.Fields(b), []byte(" ")))
+		b, err := os.ReadFile("/sys/fs/cgroup" + strings.TrimSpace(strings.TrimPrefix(string(group), "0::")) + "/" + file)
+		if err != nil {
+			t.Error(err)
+		}
+		memory[file] = string(bytes.Join(bytes.Fields(b), []byte(" ")))
+		t.Logf("%s: %s", file, memory[file])
+	}
+	limit, err := strconv.ParseInt(memory["memory.max"], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peak, err := strconv.ParseInt(memory["memory.peak"], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit >= 768<<20 && peak > limit/10*9 { // the sizes we recommend keep a tenth free
+		t.Errorf("a peak of %d is less than 10%% below %d", peak, limit)
 	}
 	if res, body := callAt(t, f.Addr, "192.0.2.9", "POST", "/api/auth/password/forgot", `{}`); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("after the flood: %d %s", res.StatusCode, body)

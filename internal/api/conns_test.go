@@ -2,9 +2,11 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,15 +16,11 @@ import (
 func connServer(t *testing.T, limit, spare int, hangs ...*atomic.Bool) (addr string, p *connPlaces, release chan struct{}) {
 	t.Helper()
 	release = make(chan struct{})
-	hang := new(atomic.Bool) // the database does not answer /readyz
+	hang := new(atomic.Bool) // the database does not answer the readiness check
 	if len(hangs) > 0 {
 		hang = hangs[0]
 	}
 	s := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/readyz" && r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		if r.URL.Path == "/early" { // the answer is there before the handler ends
 			w.Header().Set("Content-Length", "2")
 			_, _ = io.WriteString(w, "ok")
@@ -30,12 +28,23 @@ func connServer(t *testing.T, limit, spare int, hangs ...*atomic.Bool) (addr str
 			<-release
 			return
 		}
-		if r.URL.Path == "/slow" || r.URL.Path == "/readyz" && hang.Load() {
+		if r.URL.Path == "/slow" {
 			<-release
 		}
 		_, _ = io.WriteString(w, "ok")
 	})}
 	p = limitConns(s, limit, spare)
+	p.check = func(ctx context.Context) bool {
+		if !hang.Load() {
+			return true
+		}
+		select {
+		case <-release:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
 	return serve(t, s, p), p, release
 }
 
@@ -209,7 +218,12 @@ func TestSlowReadinessKeepsNoSparePlace(t *testing.T) {
 	}
 	time.Sleep(readyAge)
 	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("an old answer: %d", res.StatusCode)
+		t.Fatalf("a check that hangs: %d", res.StatusCode)
+	}
+	hang.Store(false)
+	time.Sleep(readyTimeout + 2*readyEvery) // the check that hangs ends, and the next one is good
+	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusOK {
+		t.Fatalf("after the hang: %d", res.StatusCode)
 	}
 }
 
@@ -223,6 +237,53 @@ func TestSlowReadinessIsWaitedFor(t *testing.T) {
 	time.AfterFunc(3*spareGrace, func() { close(release) })
 	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusOK {
 		t.Fatal(res.StatusCode)
+	}
+}
+
+// Under steady load a spare connection goes before a slow check ends. A health check then gets the
+// answer of the server's own checks.
+func TestSlowReadinessUnderLoad(t *testing.T) {
+	release := make(chan struct{})
+	s := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			<-release
+		}
+		_, _ = io.WriteString(w, "ok")
+	})}
+	p := limitConns(s, 1, 4)
+	p.check = func(context.Context) bool { time.Sleep(4 * spareGrace); return true }
+	addr := serve(t, s, p)
+	_, _ = io.WriteString(dial(t, addr), "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+	p.state(t, func(_, serving, _ int) bool { return serving == 1 })
+	var load sync.WaitGroup
+	defer load.Wait()
+	defer close(release)
+	stop := make(chan struct{})
+	defer close(stop)
+	for range 8 {
+		load.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if conn, err := net.Dial("tcp", addr); err == nil {
+					_ = conn.SetDeadline(time.Now().Add(time.Second))
+					_, _ = io.Copy(io.Discard, conn) // sends nothing, until it is closed
+					_ = conn.Close()
+				}
+			}
+		})
+	}
+	for range 3 {
+		time.Sleep(readyAge + 500*time.Millisecond) // no answer to an earlier health check is left
+		for _, path := range []string{"/readyz", "/livez"} {
+			start := time.Now()
+			if res := ask(t, dial(t, addr), path); res.StatusCode != http.StatusOK || time.Since(start) > 2*time.Second {
+				t.Fatalf("%s: %d after %v", path, res.StatusCode, time.Since(start))
+			}
+		}
 	}
 }
 
@@ -245,14 +306,25 @@ func TestReadinessIsNotTheCallers(t *testing.T) {
 	}
 }
 
+// fullServer starts srv with one place, which a request has taken, and two spare ones.
+func fullServer(t *testing.T, srv *Server) (addr string) {
+	t.Helper()
+	if srv.conns == nil { // no memory limit where the test runs
+		srv.conns = limitConns(srv.httpServer, 1, 2)
+		srv.conns.check = func(ctx context.Context) bool { _, ready := srv.checkReady(ctx); return ready }
+	}
+	srv.conns.limit, srv.conns.spare = 1, 2
+	addr = serve(t, srv.httpServer, srv.conns)
+	_, _ = io.WriteString(dial(t, addr), "POST /api/auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n")
+	srv.conns.state(t, func(_, serving, _ int) bool { return serving == 1 })
+	return addr
+}
+
 // A stopping server is not ready from that moment, whatever the last check said.
 func TestStoppingServerIsNotReady(t *testing.T) {
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
-	srv.conns = limitConns(srv.httpServer, 1, 2)
-	addr := serve(t, srv.httpServer, srv.conns)
-	_, _ = io.WriteString(dial(t, addr), "POST /api/auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n")
-	srv.conns.state(t, func(_, serving, _ int) bool { return serving == 1 })
+	addr := fullServer(t, srv)
 	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusOK {
 		t.Fatal(res.StatusCode)
 	}
@@ -262,29 +334,102 @@ func TestStoppingServerIsNotReady(t *testing.T) {
 	}
 }
 
-// A check that began before the server was stopping does not count either.
-func TestForgottenReadinessCheck(t *testing.T) {
-	var p connPlaces
-	began, end := make(chan struct{}, 2), make(chan struct{})
-	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		began <- struct{}{}
-		<-end
-		w.WriteHeader(http.StatusOK)
-	})
-	got := make(chan *readyAnswer)
-	go func() { got <- p.readiness(next) }()
+// A check that is under way when the server begins to stop does not make it ready again.
+func TestStoppingWinsOverARunningCheck(t *testing.T) {
+	began, end := make(chan struct{}), make(chan struct{})
+	p := connPlaces{check: func(context.Context) bool { close(began); <-end; return true }}
+	got := make(chan bool)
+	go func() { got <- p.readiness() }()
 	<-began
-	p.readyMu.Lock()
-	running := p.readyRunning
-	p.readyMu.Unlock()
-	p.forgetReadiness()
+	p.notReady()
 	close(end)
-	<-running
-	if a := <-got; a != nil {
-		t.Fatalf("answered %d from before", a.status)
+	if <-got || p.readiness() {
+		t.Fatal("ready while stopping")
 	}
-	if a := p.readiness(next); a == nil || a.status != http.StatusOK {
-		t.Fatalf("the next check: %v", a)
+}
+
+// The outcome follows the server: good, bad, good. One that is too old counts as bad, also when
+// a check ignores its timeout.
+func TestReadinessFollowsTheServer(t *testing.T) {
+	var good, stuck atomic.Bool
+	var running, most atomic.Int64
+	end := make(chan struct{})
+	defer close(end)
+	p := connPlaces{check: func(context.Context) bool {
+		most.Store(max(most.Load(), running.Add(1)))
+		defer running.Add(-1)
+		if stuck.Load() {
+			<-end
+		}
+		return good.Load()
+	}}
+	for _, want := range []bool{true, false, true} {
+		good.Store(want)
+		time.Sleep(spareGrace)
+		if got := p.readiness(); got != want {
+			t.Fatalf("ready %v, want %v", got, want)
+		}
+	}
+	stuck.Store(true)
+	time.Sleep(readyAge + 100*time.Millisecond)
+	var askers sync.WaitGroup
+	for range 5 {
+		askers.Go(func() {
+			if p.readiness() {
+				t.Error("ready from an old outcome")
+			}
+		})
+	}
+	askers.Wait()
+	if most.Load() != 1 {
+		t.Errorf("%d checks at once", most.Load())
+	}
+}
+
+// The server's own checks go on only while spare connections come, and end with the listener.
+func TestOwnReadinessChecksEnd(t *testing.T) {
+	kept := func(p *connPlaces) bool {
+		p.readyMu.Lock()
+		defer p.readyMu.Unlock()
+		return p.readyKept
+	}
+	for name, stop := range map[string]func(p *connPlaces){
+		"no more pressure": func(p *connPlaces) { p.readyMu.Lock(); p.readyUntil = time.Now(); p.readyMu.Unlock() },
+		"listener closed":  func(p *connPlaces) { _ = (&placedListener{Listener: new(net.TCPListener), places: p}).Close() },
+		"stopping":         (*connPlaces).notReady,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, p, _ := connServer(t, 1, 1)
+			p.wantReady()
+			if !kept(p) {
+				t.Fatal("no checks")
+			}
+			stop(p)
+			for range 100 {
+				if !kept(p) {
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			t.Fatal("the checks go on")
+		})
+	}
+}
+
+// With every place taken, /livez does not need the database and /readyz tells that it is gone.
+func TestFullServerWithoutADatabase(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	addr := fullServer(t, srv)
+	if res := ask(t, dial(t, addr), "/readyz"); res.StatusCode != http.StatusOK {
+		t.Fatal(res.StatusCode)
+	}
+	_ = db.Close()
+	time.Sleep(readyEvery + spareGrace)
+	for path, want := range map[string]int{"/livez": 200, "/readyz": 503} {
+		if res := ask(t, dial(t, addr), path); res.StatusCode != want {
+			t.Errorf("%s: %d", path, res.StatusCode)
+		}
 	}
 }
 

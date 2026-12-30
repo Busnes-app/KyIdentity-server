@@ -869,7 +869,8 @@ You can verify the status of the server at any time:
   are loaded, and returns `503` when they are not, or while the server is stopping
   (`"server":"draining"`). Unlike `/healthz`, it evaluates each request immediately; only
   while every connection place is in use do requests share one check, at most three seconds
-  old. Both `/readyz` and `/livez` are sent with `Cache-Control: no-store`.
+  old, and get only its `status`. Both `/readyz` and `/livez` are sent with
+  `Cache-Control: no-store`.
   ```bash
   curl http://localhost:5867/readyz
   # Response: {"status":"ready","checks":{"audit":"ok","database":"ok",...,"server":"ok"}}
