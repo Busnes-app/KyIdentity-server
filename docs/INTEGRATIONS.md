@@ -328,6 +328,11 @@ for each authorization request. A positive `max_age` (whole seconds, at most
 2147483647) limits password age at authorization and again when the code is exchanged.
 `prompt=none` never opens a login screen; missing or insufficient authentication returns
 `login_required` to the validated redirect URI with the original state.
+When the person chooses **Cancel sign-in**, the redirect URI gets `error=access_denied`
+with the original state. Show a way to try again; do not start another sign-in by itself.
+A phone app gets it from a button the person taps. KyIdentity knows a phone app by its
+redirect URI: `https` with the path `/auth/android/callback` or `/auth/ios/callback`, or an
+own scheme written as a reversed domain name (`com.example.app:/callback`). Use one of these.
 
 `acr_values` supports `urn:kysignon:acr:password` and `urn:kysignon:acr:mfa`.
 The first value is the requested minimum; MFA can satisfy password assurance.
@@ -554,6 +559,8 @@ MFA and every other limit still apply. Empty by default; ranges broader than /16
 loopback and invalid entries are refused. `GET`/`PUT /api/admin/rate-limit-networks`
 (administrators only, PUT step-up, body `{"networks":"203.0.113.0/24,2001:db8:1::/48"}`,
 reply `{networks, environment, exempted}`, audited `admin.rate_limit_networks_configured`).
+On a multi-tenant server the list applies only to the second factor of staff accounts: every
+request before the account is known, and every customer, keeps the per-address limits.
 List only networks you control, never guest Wi-Fi, a VPN exit or your proxy; see
 [SECURITY.md](../SECURITY.md#rate_limit_exempt_cidrs-office-networks).
 

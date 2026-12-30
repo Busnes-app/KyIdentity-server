@@ -312,3 +312,47 @@ func TestReauthenticationRenewsTheOriginalSession(t *testing.T) {
 		t.Fatalf("renewed session kept the old restriction: %v %v", restricted, err)
 	}
 }
+
+// Only a live interaction of the right browser gives its request back, once. What is no longer
+// live goes as well.
+func TestCancelAuthorizationInteractionTakesALiveOne(t *testing.T) {
+	s, u := newStoreWithUser(t, "user")
+	now := time.Now().UTC()
+	limits := s.SessionLimits()
+	for id, at := range map[string]struct{ created, active time.Time }{
+		"session": {now, now},
+		"too-old": {now.Add(-limits.AbsoluteTTL() - time.Minute), now},
+		"idle":    {now.Add(-limits.IdleTTL() - 2*time.Minute), now.Add(-limits.IdleTTL() - time.Minute)},
+	} {
+		if err := s.CreateSession(&Session{ID: id, UserID: u.ID, SessionTokenHash: id, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE sessions SET created_at=?, last_active_at=? WHERE id=?`, at.created, at.active, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for hash, c := range map[string]struct {
+		expires time.Duration
+		session string
+		live    bool
+	}{"login-too-old": {time.Minute, "too-old", false}, "login-idle": {time.Minute, "idle", false}, "anonymous": {time.Minute, "", true}, "signed-in": {time.Minute, "session", true}, "expired": {-time.Second, "", false}, "login-over": {time.Minute, "gone", false}} {
+		if _, err := s.db.Exec(`INSERT INTO authorization_interactions(hash,browser_hash,original_session_id,request,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+			hash, "browser", c.session, "client_id=client", now, now.Add(c.expires)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CancelAuthorizationInteraction(hash, "another"); !errors.Is(err, ErrAuthorizationInteraction) {
+			t.Errorf("%s, another browser: %v", hash, err)
+		}
+		request, err := s.CancelAuthorizationInteraction(hash, "browser")
+		if c.live && (err != nil || request != "client_id=client") || !c.live && (!errors.Is(err, ErrAuthorizationInteraction) || request != "") {
+			t.Errorf("%s: %q %v", hash, request, err)
+		}
+		if _, err := s.CancelAuthorizationInteraction(hash, "browser"); !errors.Is(err, ErrAuthorizationInteraction) {
+			t.Errorf("%s, again: %v", hash, err)
+		}
+		var left int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM authorization_interactions`).Scan(&left); err != nil || left != 0 {
+			t.Errorf("%s: %d left, %v", hash, left, err)
+		}
+	}
+}

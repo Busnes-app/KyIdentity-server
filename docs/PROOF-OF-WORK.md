@@ -114,7 +114,8 @@ own once.
 "Recent" decays with a five-minute half-life. OPAQUE outcomes are shared and kept for 30
 minutes; other routes still use local meters. Past 50,000 local keys, new addresses share
 an overflow counter. Listed office networks are exempt from the sign-in address meter,
-not account pricing, spray pricing, shared limits, or lockout.
+not account pricing, spray pricing, shared limits, or lockout. A multi-tenant server exempts
+no network here.
 
 In V8 the solver runs about 300,000 hashes a second on a desktop i9-10900K (measured) and
 about 260,000 on a Ryzen 7 5700U laptop (ky_server_base's measurement). A mid-range phone

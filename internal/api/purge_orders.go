@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"regexp"
 
@@ -73,17 +72,28 @@ func (h *SuiteHandler) PurgeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.purge.places.during(w, r, func(r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err == nil {
-			if refusedPassword(w, body) {
-				return
+		body, err := readWhole(r)
+		// One order at a time is decoded and checked, and one signed; the others wait as they
+		// arrived, or with their list's subjects only.
+		var list purgeorder.List
+		password := false
+		if !h.purge.checking.during(w, r, func(*http.Request) {
+			if err == nil {
+				if password = refusedPassword(w, body); password {
+					return
+				}
+				dec := json.NewDecoder(bytes.NewReader(body))
+				dec.DisallowUnknownFields()
+				err = dec.Decode(&req)
 			}
-			dec := json.NewDecoder(bytes.NewReader(body))
-			dec.DisallowUnknownFields()
-			err = dec.Decode(&req)
+			if err == nil {
+				list, err = purgeorder.ParseList(req.List)
+			}
+			body, req.List = nil, nil
+		}) || password {
+			return
 		}
-		list, listErr := purgeorder.ParseList(req.List)
-		if err != nil || listErr != nil || !opaqueID.MatchString(req.OrgID) || !databaseID.MatchString(req.Database) ||
+		if err != nil || !opaqueID.MatchString(req.OrgID) || !databaseID.MatchString(req.Database) ||
 			(req.Subject == "") != (req.Issuer == "") || req.Subject != "" && !opaqueID.MatchString(req.Subject) {
 			refuse(http.StatusBadRequest, "invalid_request", "")
 			return
@@ -102,7 +112,6 @@ func (h *SuiteHandler) PurgeOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		h.purge.signing.during(w, r, func(r *http.Request) {
 			var facts *store.PurgeFacts
-			var err error
 			if !h.purge.db.during(w, r, func(r *http.Request) {
 				facts, err = h.store.Platform().CheckPurge(r.Context(), caller.ID, req.OrgID, req.Subject, list.Subjects)
 			}) {

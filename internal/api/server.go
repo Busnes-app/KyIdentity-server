@@ -55,6 +55,9 @@ type Server struct {
 	admission    *dbAdmission
 	powAdmission *dbAdmission
 	purge        purgeQueue
+	bodies       *bodyQueue    // every request body but the large ones, a share per address
+	largeBodies  *bodyQueue    // sealed KyDrive record entries, a share per person
+	largeWork    *dbAdmission  // how many of those are worked on at once, for their memory
 	notes        chan struct{} // SuiteHandler.Storage's places for its notes
 	mux          *http.ServeMux
 	// answerMinimum is the least time a route that takes a name needs for its answer
@@ -103,6 +106,7 @@ func NewServer(
 	mm := NewMiddlewareManager(s, cfg.TrustedProxyCIDRs, cfg.ForwardedHeader, cfg.SecretKey)
 	mm.shared = cfg.Replicated
 	mm.exemptEnv = cfg.RateLimitExemptCIDRs
+	mm.multiTenant, mm.staffToken = cfg.Tenancy == "multi", mfaEngine.StaffMFAToken
 	mm.reloadExemptNetworks(true)
 	if cfg.FCMServiceAccount != "" {
 		mfaEngine.SetPushBudget(mm.pushBudget)
@@ -128,6 +132,12 @@ func NewServer(
 	}
 	srv.answerMinimum = answerMinimum
 	srv.purge = newPurgeQueue(srv.admission)
+	// The bodies that arrive, those whose requests hold a slot or wait for one, and what working on
+	// them takes fit the container next to the password hashes and the connections
+	// (TestTheMemoryOfAllBodies). Change a number here only with that test.
+	srv.bodies = newBodyQueue(64, 32, bodyTime)
+	srv.largeBodies = newBodyQueue(12, 4, largeBodyTime)
+	srv.largeWork = newDBAdmissionWithQueue(2, 14)
 	srv.notes = make(chan struct{}, 2)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
@@ -190,8 +200,8 @@ func NewServer(
 	mux := srv.routes()
 	srv.mux = mux
 
-	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(srv.holdAnswers(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux)))))), mux, requestDeadline)
+	// Keep admission inside the deadline, after the body has arrived and ahead of everything that uses it.
+	handler := withDeadline(srv.holdAnswers(limitRequestBody(mm.SecurityHeaders(srv.bodies.wrap(mm.rateLimitIP, srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux))))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
@@ -216,6 +226,9 @@ func NewServer(
 	}
 	return srv
 }
+
+// platformBodies is how many bodies may arrive at once on the platform listener.
+const platformBodies = 16
 
 // maxRequestBody caps any single request body but two (requestBodyLimit). Every other handler
 // here decodes small JSON documents; nothing legitimate approaches this.
@@ -333,15 +346,15 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(evenAnswer(http.HandlerFunc(onboardH.ResendActivation)))))
 	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(evenAnswer(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer)))))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(evenAnswer(http.HandlerFunc(onboardH.Forgot)))))
-	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
+	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
 	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(pow("recovery", "")(http.HandlerFunc(authH.VerifyRecoveryCode))))
-	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitExemptible("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
-	mux.Handle("POST /api/auth/mfa/push/finish", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.FinishPushLogin)))
+	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitSecondFactor("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
+	mux.Handle("POST /api/auth/mfa/push/finish", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(authH.FinishPushLogin)))
 	mux.Handle("POST /api/mfa/push/respond", s.middleware.RateLimitExemptible("push_respond", 15, 0.5)(http.HandlerFunc(authH.RespondPush)))
-	mux.Handle("POST /api/auth/mfa/webauthn/begin", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/auth/mfa/webauthn/begin", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webauthnH.BeginLogin(w, r, authH)
 	})))
-	mux.Handle("POST /api/auth/mfa/webauthn/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/auth/mfa/webauthn/verify", s.middleware.RateLimitSecondFactor("mfa", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webauthnH.FinishLogin(w, r, authH)
 	})))
 

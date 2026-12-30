@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,7 +32,8 @@ const bodyFloodTime = 20 * time.Second
 //
 //	KYIDENTITY_BODY_FLOOD=768M go test ./internal/api -run BodyFloodUnderRealLimit -v
 //
-// "768M,100%" also gives it only one processor, as a hosted container has.
+// "768M,100%" also gives it only one processor, as a hosted container has, and "1G,100%,128" lets
+// it admit 128 requests at once instead of 56.
 //
 // The server runs in a process of its own under that memory limit, without swap, with every
 // password hash slot in use. This process sends it the largest requests of every kind, more of
@@ -41,14 +43,16 @@ func TestBodyFloodUnderRealLimit(t *testing.T) {
 	if limit == "" {
 		t.Skip("set KYIDENTITY_BODY_FLOOD to a memory limit")
 	}
-	if limit == "server" {
-		serveBodyFlood(t)
+	if requests, ok := strings.CutPrefix(limit, "server,"); ok {
+		inflight, _ := strconv.Atoi(cmp.Or(requests, "56"))
+		serveBodyFlood(t, inflight)
 		return
 	}
 	limit, cpu, _ := strings.Cut(limit, ",")
+	cpu, requests, _ := strings.Cut(cpu, ",")
 	server := exec.Command("systemd-run", "--user", "--scope", "-q", fmt.Sprintf("--unit=kyid-flood-%d", os.Getpid()), "-p", "MemorySwapMax=0",
 		"-p", "MemoryMax="+limit, "-p", "CPUQuota="+cpu, "--", os.Args[0], "-test.run=^TestBodyFloodUnderRealLimit$", "-test.v")
-	server.Env = append(os.Environ(), "KYIDENTITY_BODY_FLOOD=server")
+	server.Env = append(os.Environ(), "KYIDENTITY_BODY_FLOOD=server,"+requests)
 	stdin, err := server.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -107,8 +111,8 @@ type bodyFlood struct {
 	Entries               [][]byte
 }
 
-func serveBodyFlood(t *testing.T) {
-	srv, db, _, org, cleanup := multiSuite(t, func(c *config.Config) { c.MaxInflightRequests = 56 })
+func serveBodyFlood(t *testing.T, inflight int) {
+	srv, db, _, org, cleanup := multiSuite(t, func(c *config.Config) { c.MaxInflightRequests = inflight })
 	defer cleanup()
 	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
 	if err := store.EnableOrgAppForTest(db, org, suiteAppRecord(t, db, "kydrive"), `{"storage_gb":5}`); err != nil {
