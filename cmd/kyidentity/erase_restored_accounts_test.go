@@ -160,6 +160,24 @@ func TestEraseRestoredNeedsPostgres(t *testing.T) {
 	}
 }
 
+// Half a list of names would look like the whole one, and be in the way of the next run.
+func TestEraseRestoredLeavesNoPartOfTheNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "list.refused")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path) // can't be written to
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRefused(f, []store.RefusedRow{{Reason: store.RefusedNoAccount, OrgID: "a", UserID: "b"}}); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the file is still there: %v", err)
+	}
+}
+
 // What is written comes back as it was, and nothing but a whole list is read.
 func TestEraseAgainListFormat(t *testing.T) {
 	at := time.Date(2026, 12, 1, 2, 3, 4, 567000000, time.UTC)

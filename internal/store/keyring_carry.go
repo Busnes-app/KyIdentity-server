@@ -334,11 +334,13 @@ func (s *Store) readCarrySource() (*keyringSnapshot, time.Time, error) {
 	return snap, last, err
 }
 
-// lastAudit is the time of the newest audit row that isn't a command's or a start's own. The
-// fence also writes one for each organisation it holds.
+// lastAudit is the time of the newest audit row that shows use of the database. Left out are the
+// starts, the row the fence writes for each organisation it holds, and what EraseRestored erased,
+// so that this command can run again after it. Every other command counts as use.
 func lastAudit(tx *sql.Tx) (time.Time, error) {
 	var at sql.NullTime
-	err := tx.QueryRow(`SELECT MAX(created_at) FROM audit_events WHERE action NOT LIKE 'system.%' AND action NOT IN ('admin.replica_config_accepted','org.restore_reconciliation_required') AND COALESCE(actor_id,'')<>'` + cliActor + `'`).Scan(&at)
+	err := tx.QueryRow(`SELECT MAX(created_at) FROM audit_events WHERE action NOT LIKE 'system.%' AND action NOT IN ('admin.replica_config_accepted','org.restore_reconciliation_required')
+ AND NOT (COALESCE(actor_id,'')='` + cliActor + `' AND action IN ('account.erased','org.erased'))`).Scan(&at)
 	return at.Time, err
 }
 

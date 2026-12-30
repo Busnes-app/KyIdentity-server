@@ -371,6 +371,78 @@ func TestCarryKeyringsCarriesDeletions(t *testing.T) {
 	}
 }
 
+// Whom an earlier release deleted has no account in the old database, but the apps hold the data
+// until a date. That is a deletion that waits, not an erasure: it is carried with that date.
+func TestCarryKeyringsCarriesEarlierDeletions(t *testing.T) {
+	t.Parallel()
+	later, passed := time.Now().Add(9*24*time.Hour).Unix(), time.Now().Add(-24*time.Hour).Unix()
+	f := newEraseFixture(t, func(f *eraseFixture) {
+		if err := SetAccountHolderForTest(f.old, OrgID{f.orgs["alpha"]}, f.id("alpha second")); err != nil {
+			t.Fatal(err)
+		}
+		for who, until := range map[string]int64{"alpha holder": later, "beta third": passed, "gamma third": later} {
+			carryExec(t, f.old, `INSERT INTO earlier_deletions(subject,org_id,erase_after) SELECT id,org_id,? FROM users WHERE id=?`, until, f.id(who))
+			carryExec(t, f.old, `DELETE FROM users WHERE id=?`, f.id(who)) // the trigger leaves its own note
+		}
+		// gamma third's date came, and the old servers erased the rest.
+		if err := f.old.auditedTx(nil, func(tx *sql.Tx) error {
+			return f.old.tombstoneTx(tx, f.orgs["gamma"], []string{f.id("gamma third")}, time.Now().UTC())
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	report, list := f.carry(t)
+	if report.Deletions != 2 || report.EraseAgain != 1 || report.DeleteAgain != 0 {
+		t.Fatalf("%+v", report)
+	}
+	if got := kindsOf(list); !slices.Equal(got, []string{"erase " + f.orgs["gamma"] + " " + f.id("gamma third")}) {
+		t.Fatalf("%q", got)
+	}
+	for who, until := range map[string]int64{"alpha holder": later, "beta third": passed} {
+		var got string
+		if err := f.restored.db.QueryRow(`SELECT status||' '||COALESCE(deleted_at,0)||' '||COALESCE(erase_after,0)||COALESCE(deleted_status,'')||COALESCE(deleted_by,'') FROM users WHERE id=?`, f.id(who)).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != fmt.Sprint("disabled ", until-30*24*60*60, " ", until) {
+			t.Errorf("%s: %s", who, got)
+		}
+	}
+	var holder string
+	if err := f.restored.db.QueryRow(`SELECT account_holder_user_id FROM orgs WHERE id=?`, f.orgs["alpha"]).Scan(&holder); err != nil || holder != f.id("alpha second") {
+		t.Fatalf("alpha's holder is %q, %v", holder, err)
+	}
+	done := f.state(t)
+	if again, _ := f.carry(t); again.Deletions != 0 || f.state(t) != done {
+		t.Fatalf("second run: %+v", again)
+	}
+	if got, err := f.run(list, false); err != nil || got.Erased != 1 || userGone(t, f.restored, f.id("alpha holder")) || userGone(t, f.restored, f.id("beta third")) {
+		t.Fatalf("the erasure took somebody who waits: %+v, %v", got, err)
+	}
+}
+
+// What a command did on the restored database after the old one's last use is later use, as a
+// server's is; only the fence's and the erasure's own rows are not.
+func TestCarryKeyringsNoticesOtherCommands(t *testing.T) {
+	t.Parallel()
+	f := newEraseFixture(t, func(*eraseFixture) {})
+	f.carry(t)
+	row := func(action string) *AuditEvent {
+		return &AuditEvent{ID: uuid.NewString(), ActorID: cliActor, Action: action, Outcome: "success", CreatedAt: time.Now().UTC().Add(time.Hour)}
+	}
+	for _, action := range []string{"account.erased", "org.erased"} {
+		if err := f.restored.RecordAuditEvent(row(action)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.carry(t)
+	if err := f.restored.RecordAuditEvent(row("platform.token_created")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.restored.CarryKeyrings(f.old, carryAuditRow(), KeyringCarryOptions{}); !errors.Is(err, ErrKeyringCarry) || !strings.Contains(err.Error(), "used later") {
+		t.Fatalf("another command's use went unnoticed: %v", err)
+	}
+}
+
 // Somebody erased in another organisation than the one they have here stops the carry.
 func TestCarryKeyringsRefusesAnotherOrganisation(t *testing.T) {
 	t.Parallel()

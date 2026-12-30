@@ -89,10 +89,18 @@ type directoryOrg struct {
 	holderErases               bool // the holder confirmed the erasure (org_erasures)
 }
 
-// accountTrace is what is left of an account. erasedAt is set if apps are told of the erasure.
+// accountTrace is what is left of an account. erasedAt is set if apps are told of the erasure,
+// and until if they still hold the data and are told on that date (earlier_deletions).
 type accountTrace struct {
 	org      string
 	erasedAt sql.NullTime
+	until    sql.NullInt64
+}
+
+// earlierDeletion is the deletion an earlier release did at once. When and by whom wasn't kept:
+// it counts from the latest day that fits the date, and the account comes back disabled.
+func earlierDeletion(until sql.NullInt64) *accountDeletion {
+	return &accountDeletion{at: sql.NullInt64{Int64: until.Int64 - int64(userErasureDelay/time.Second), Valid: true}, until: until}
 }
 
 type directorySnapshot struct {
@@ -151,9 +159,9 @@ func readDirectory(tx *sql.Tx) (map[keyringPerson]keyringAccount, directorySnaps
 		return nil, d, err
 	}
 	var t accountTrace
-	// The notes with a time last: they win.
-	for _, q := range []string{`SELECT subject,org_id,NULL FROM earlier_deletions`, `SELECT user_id,org_id,NULL FROM deleted_accounts`, `SELECT subject,org_id,erased_at FROM erased_subjects`} {
-		if err := eachRow(tx, q, []any{&id, &t.org, &t.erasedAt}, func() error {
+	// The later one wins: an erasure over a date for it, and that over the bare note of a deletion.
+	for _, q := range []string{`SELECT user_id,org_id,NULL,NULL FROM deleted_accounts`, `SELECT subject,org_id,NULL,erase_after FROM earlier_deletions`, `SELECT subject,org_id,erased_at,NULL FROM erased_subjects`} {
+		if err := eachRow(tx, q, []any{&id, &t.org, &t.erasedAt, &t.until}, func() error {
 			d.traces[id] = t
 			return nil
 		}); err != nil {
@@ -185,6 +193,12 @@ func planRestore(from, to *keyringSnapshot) (restorePlan, error) {
 	}
 	ended := func(org string) bool { return from.orgs[org].status == "deleted" && to.orgs[org].status != "deleted" }
 	erased := map[keyringPerson]bool{}
+	waits := func(p keyringPerson, here, was *accountDeletion) {
+		// Its date can only have moved to a later one since (eraseNoSooner).
+		if here == nil || here.at != was.at || here.until.Int64 < was.until.Int64 {
+			plan.deletions[p] = was
+		}
+	}
 	for p, here := range to.accounts {
 		was, known := from.accounts[p]
 		trace, traced := from.traces[p.user]
@@ -195,15 +209,14 @@ func planRestore(from, to *keyringSnapshot) (restorePlan, error) {
 			plan.atRisk = append(plan.atRisk, KeyringAtRisk{OrgID: p.org, UserID: p.user, After: AtRiskEraseAgain})
 		case moved && elsewhere != p.org, !known && traced && trace.org != p.org:
 			refused = append(refused, RefusedRow{RefusedOtherOrg, p.org, p.user})
+		case !known && trace.until.Valid:
+			waits(p, here.deletion, earlierDeletion(trace.until))
 		case !known && traced:
 			erased[p] = true
 			add(AgainErase, p.org, p.user, time.Time{})
 			plan.atRisk = append(plan.atRisk, KeyringAtRisk{OrgID: p.org, UserID: p.user, After: AtRiskEraseAgain})
 		case known && was.deletion != nil && was.createdAt.Equal(here.createdAt):
-			// Its date can only have moved to a later one since (eraseNoSooner).
-			if here.deletion == nil || here.deletion.at != was.deletion.at || here.deletion.until.Int64 < was.deletion.until.Int64 {
-				plan.deletions[p] = was.deletion
-			}
+			waits(p, here.deletion, was.deletion)
 		case known && !was.gone && here.deletion != nil:
 			add(AgainCancelled, p.org, p.user, time.Time{})
 		case !here.gone && (!known || was.gone):

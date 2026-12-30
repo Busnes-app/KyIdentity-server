@@ -452,7 +452,9 @@ nothing, and a second run changes nothing.
 **Deletions that still wait for their date are carried too:** whoever was deleted since the restore
 point is deleted in the restored database as well, with the keyring and with the dates of the
 deletion. A date that has passed meanwhile stays as it is, and the servers erase the account after
-they start. In multi-tenant mode an organisation opens only after its reconciliation, and then
+they start. This also holds for people an earlier release deleted, whose data the apps keep until a
+date: that date is carried, and if you restore such an account it comes back disabled. In
+multi-tenant mode an organisation opens only after its reconciliation, and then
 leaves at least 7 days before it erases anybody. If the deleted person was the account holder at the
 restore point, the later account holder takes over first. A deletion that was cancelled since is not
 cancelled here: `--erase-again` names the person (`cancelled`), and you restore the account.

@@ -137,15 +137,25 @@ func nameRefused(refused *store.RefusedRows, list, option string) error {
 	if err != nil {
 		return fmt.Errorf("%w. Their names were not written: %w", refused, err)
 	}
-	w := bufio.NewWriter(f)
-	fmt.Fprintln(w, "reason\torg_id\tuser_id")
-	for _, r := range refused.Rows {
-		fmt.Fprintf(w, "%s\t%s\t%s\n", r.Reason, r.OrgID, r.UserID)
-	}
-	if err := errors.Join(w.Flush(), f.Sync(), f.Close()); err != nil {
+	if err := writeRefused(f, refused.Rows); err != nil {
 		return fmt.Errorf("%w. Their names were not written: %w", refused, err)
 	}
 	return fmt.Errorf("%w. %s names them", refused, path)
+}
+
+// writeRefused closes f, and removes it unless all of it was written: a part would look like the
+// whole, and be in the way of the next run.
+func writeRefused(f *os.File, rows []store.RefusedRow) error {
+	w := bufio.NewWriter(f)
+	fmt.Fprintln(w, "reason\torg_id\tuser_id")
+	for _, r := range rows {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", r.Reason, r.OrgID, r.UserID)
+	}
+	err := errors.Join(w.Flush(), f.Sync(), f.Close())
+	if err != nil {
+		err = errors.Join(err, os.Remove(f.Name()))
+	}
+	return err
 }
 
 // eraseAgainFields says which fields a kind of line has after its first two.
