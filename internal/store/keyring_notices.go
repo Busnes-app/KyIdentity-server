@@ -77,7 +77,8 @@ type KeyringNotice struct {
 // has a settled one. The recovery email gets its notice only if the sign-in email was unsettled
 // then or is a mailbox here, which whoever added the wrapper may be able to read and empty;
 // else that row is dropped. A failure is tried again after a minute, doubling up to a day, for
-// KeyringNoticeLife.
+// KeyringNoticeLife. Each address of an account gets one mail per pass, and its other due rows
+// line up behind everybody else's: a long queue of one account must not hold up the others.
 func (s *Store) DeliverKeyringNotices(ctx context.Context, now time.Time, send func(KeyringNotice) error) error {
 	const due = ` FROM keyring_notices n JOIN users u ON u.id=n.user_id
  WHERE n.next_attempt_at<=? AND n.added_at>? AND (n.to_recovery OR n.email<>'' OR (u.email<>'' AND NOT u.email_unsettled))`
@@ -93,7 +94,7 @@ func (s *Store) DeliverKeyringNotices(ctx context.Context, now time.Time, send f
 		var added int64
 		err := s.atomicDB().QueryRow(`UPDATE keyring_notices SET attempts=attempts+1,
  next_attempt_at=?+CASE WHEN attempts<11 THEN 60*(1<<CAST(attempts AS INTEGER)) ELSE ? END
- WHERE next_attempt_at<=? AND id=(SELECT n.id`+due+` ORDER BY n.next_attempt_at, n.id LIMIT 1)
+ WHERE next_attempt_at<=? AND id=(SELECT n.id`+due+` ORDER BY n.next_attempt_at, n.added_at, n.id LIMIT 1)
  RETURNING id, user_id, kind, wrapper, to_recovery, email, contact_id, contact, added_at`, at, int64(keyringNoticeRetryMax/time.Second), at, at, oldest).
 			Scan(&id, &user, &n.Kind, &n.WrapperStart, &recovery, &n.Email, &n.RecoveryID, &n.RecoverySealed, &added)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -106,8 +107,15 @@ func (s *Store) DeliverKeyringNotices(ctx context.Context, now time.Time, send f
 		if err != nil {
 			return err
 		}
-		if owed && send(n) != nil {
-			continue
+		if owed {
+			// A second later is after this pass, yet before what is added later: oldest first.
+			if _, err := s.atomicDB().Exec(`UPDATE keyring_notices SET next_attempt_at=? WHERE user_id=? AND to_recovery=? AND next_attempt_at<=?`,
+				at+1, user, recovery, at); err != nil {
+				return err
+			}
+			if send(n) != nil {
+				continue
+			}
 		}
 		if _, err := s.atomicDB().Exec(`DELETE FROM keyring_notices WHERE id=?`, id); err != nil {
 			return err

@@ -40,9 +40,9 @@ func (e *Engine) sendKeyringNotices(ctx context.Context, now time.Time, settings
 // keyringNoticeMail names the pages and buttons as the web app does (Settings, Keyring.tsx).
 // It has no link on purpose: a copy of this mail with a link would be a good trap.
 func keyringNoticeMail(hosted bool, n store.KeyringNotice) (subject, body string) {
-	product, help := config.ProductName(hosted), "contact your administrator"
+	product, help := config.ProductName(hosted), "Contact your administrator"
 	if hosted {
-		help = "write to support@krotri.com"
+		help = "Write to support@krotri.com"
 	}
 	what, happened, signsOut := "device", "a new device was trusted in your "+product, ""
 	if n.Kind == "prf" {
@@ -64,5 +64,5 @@ func keyringNoticeMail(hosted bool, n store.KeyringNotice) (subject, body string
 			"1. Sign in to " + product + " yourself. Don't use a link from an email.\r\n" +
 			"2. Open Settings \u2192 Account and " + signOut + "\r\n" +
 			"3. Open Settings \u2192 Suite keyring. Under \"Trusted browsers and passkeys\", revoke the entry that starts with " + n.WrapperStart + "." + signsOut + "\r\n\r\n" +
-			"If you can't sign in, " + help + ".\r\n"
+			"Your data may already have been read, even if that entry is gone. " + help + ", also if you can't sign in.\r\n"
 }

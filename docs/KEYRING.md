@@ -232,8 +232,12 @@ mail waits for the settled one, and the recovery email gets it as well.
 It names the kind, the time and the first 8 characters of the wrapper ID, never an
 address, a place or a browser. An account without a password is told to remove
 unknown passkeys and sign out its other sessions instead of changing a password.
+It also says that the data may already have been read, even if the entry is gone, and
+whom to contact.
 Each address is tried on its own, after 1 minute and then at doubling intervals up
-to a day. Rows go once sent, with the account, or after 30 days. `carry-keyrings`
+to a day. An address gets at most one of these mails per pass of the alert worker;
+more of them wait their turn, oldest first, so one account's queue can't hold up the
+others. Rows go once sent, with the account, or after 30 days. `carry-keyrings`
 takes the mails still owed along.
 
 ## Registering hosted Calendar

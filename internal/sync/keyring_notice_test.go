@@ -25,11 +25,11 @@ func TestKeyringNoticeMail(t *testing.T) {
 		signsOut                            string
 		passwordless                        bool
 	}{
-		{true, "device", "A new device can now open your encrypted data", "a new device was trusted in your Krotri Account.", "Krotri Account", "write to support@krotri.com.", signsOut, false},
-		{true, "device", "A new device can now open your encrypted data", "a new device was trusted in your Krotri Account.", "Krotri Account", "write to support@krotri.com.", signsOut, true},
-		{true, "prf", "A new passkey can now open your encrypted data", "a new passkey was added to your Krotri Account.", "Krotri Account", "write to support@krotri.com.", "", false},
-		{false, "device", "A new device can now open your encrypted data", "a new device was trusted in your KyIdentity account.", "KyIdentity", "contact your administrator.", "", false},
-		{false, "prf", "A new passkey can now open your encrypted data", "a new passkey was added to your KyIdentity account.", "KyIdentity", "contact your administrator.", "", true},
+		{true, "device", "A new device can now open your encrypted data", "a new device was trusted in your Krotri Account.", "Krotri Account", "Write to support@krotri.com, also if you can't sign in.", signsOut, false},
+		{true, "device", "A new device can now open your encrypted data", "a new device was trusted in your Krotri Account.", "Krotri Account", "Write to support@krotri.com, also if you can't sign in.", signsOut, true},
+		{true, "prf", "A new passkey can now open your encrypted data", "a new passkey was added to your Krotri Account.", "Krotri Account", "Write to support@krotri.com, also if you can't sign in.", "", false},
+		{false, "device", "A new device can now open your encrypted data", "a new device was trusted in your KyIdentity account.", "KyIdentity", "Contact your administrator, also if you can't sign in.", "", false},
+		{false, "prf", "A new passkey can now open your encrypted data", "a new passkey was added to your KyIdentity account.", "KyIdentity", "Contact your administrator, also if you can't sign in.", "", true},
 	} {
 		subject, body := keyringNoticeMail(tc.hosted, store.KeyringNotice{Kind: tc.kind, WrapperStart: "1a2b3c4d", AddedAt: at, HasPassword: !tc.passwordless})
 		signOut := "change your password. This signs out every other device and app."
@@ -41,7 +41,7 @@ func TestKeyringNoticeMail(t *testing.T) {
 			"1. Sign in to " + tc.product + " yourself. Don't use a link from an email.\r\n" +
 			"2. Open Settings → Account and " + signOut + "\r\n" +
 			"3. Open Settings → Suite keyring. Under \"Trusted browsers and passkeys\", revoke the entry that starts with 1a2b3c4d." + tc.signsOut + "\r\n\r\n" +
-			"If you can't sign in, " + tc.tail + "\r\n"
+			"Your data may already have been read, even if that entry is gone. " + tc.tail + "\r\n"
 		if subject != tc.subject || body != want {
 			t.Errorf("hosted %v, %s: %q\n%s\nwant\n%s", tc.hosted, tc.kind, subject, body, want)
 		}

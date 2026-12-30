@@ -184,6 +184,8 @@ var orgSQLAllowlist = map[string]string{
 	"migrateSuiteEmailVerificationPostgres":   "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 	"migrateDeletedAccounts":                  "migration: installs an AFTER DELETE trigger for every org; it records only the triggering OLD row, with its org",
 	"migrateDeletedAccountsPostgres":          "migration: installs an AFTER DELETE trigger for every org; it records only the triggering OLD row, with its org",
+	"migrateKeyringNotices":                   "migration: installs an AFTER INSERT trigger for every org; keyringNoticeSQL binds the triggering row's org and user",
+	"migrateKeyringNoticesPostgres":           "migration: installs an AFTER INSERT trigger for every org; keyringNoticeSQL binds the triggering row's org and user",
 
 	"appSessionLinksTableSQL":        "migration: the kept app session links of every org, keyed by their user",
 	"keepAppSessionLinkSQL":          "trigger: keeps only the deleted row's own link, in any org",

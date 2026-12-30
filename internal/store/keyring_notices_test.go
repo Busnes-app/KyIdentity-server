@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -272,6 +273,69 @@ func TestKeyringNoticeWaitsForASettledEmail(t *testing.T) {
 			t.Fatalf("sent to %q, want %q: %v", got, want, err)
 		}
 		mustExec(t, s, `UPDATE users SET email='new@example.test', email_unsettled=FALSE`)
+	}
+}
+
+// One account's long queue and a mail server that takes a whole pass for each mail: everybody else
+// still gets theirs soon, and the long queue is sent in full, oldest first.
+func TestKeyringNoticesTakeTurns(t *testing.T) {
+	t.Parallel()
+	s, busy := newStoreWithUser(t, "user")
+	mustExec(t, s, `UPDATE users SET email='busy@example.test' WHERE id=?`, busy.ID)
+	const churn = 20
+	for range churn {
+		queueKeyringNotice(t, s, busy.ID)
+		mustExec(t, s, `DELETE FROM keyring_wrappers WHERE user_id=? AND kind='device'`, busy.ID)
+	}
+	want := map[string]int{"busy@example.test": churn}
+	var now time.Time
+	for i := range 3 {
+		u, email := createTestUserNamed(t, s, fmt.Sprintf("person%d", i)), fmt.Sprintf("p%d@example.test", i)
+		mustExec(t, s, `UPDATE users SET email=? WHERE id=?`, email, u.ID)
+		now = queueKeyringNotice(t, s, u.ID)
+		want[email] = 1
+	}
+	// Their times differ, so that the order shows.
+	mustExec(t, s, `UPDATE keyring_notices SET added_at=?, next_attempt_at=? WHERE user_id<>?`, now.Unix(), now.Unix(), busy.ID)
+	mustExec(t, s, `UPDATE keyring_notices SET added_at=?-(SELECT count(*) FROM keyring_notices o WHERE o.user_id=keyring_notices.user_id AND o.id<=keyring_notices.id) WHERE user_id=?`, now.Unix(), busy.ID)
+	mustExec(t, s, `UPDATE keyring_notices SET next_attempt_at=added_at WHERE user_id=?`, busy.ID)
+
+	got, last := map[string]int{}, time.Time{}
+	pass := func(n int, slow bool) {
+		t.Helper()
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		inPass := map[string]int{}
+		if err := s.DeliverKeyringNotices(ctx, now.Add(time.Duration(n)*time.Minute), func(k KeyringNotice) error {
+			got[k.Email]++
+			if inPass[k.Email]++; inPass[k.Email] > 1 {
+				t.Errorf("pass %d: %s was mailed again", n, k.Email)
+			}
+			if k.Email == "busy@example.test" {
+				if !k.AddedAt.After(last) {
+					t.Errorf("pass %d: %v after %v", n, k.AddedAt, last)
+				}
+				last = k.AddedAt
+			}
+			if slow {
+				stop()
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n := range 4 {
+		pass(n, true)
+	}
+	if len(got) != 4 {
+		t.Fatalf("after 4 slow passes: %v", got)
+	}
+	for n := 4; n < 4+churn; n++ {
+		pass(n, false)
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("sent %v, want %v", got, want)
 	}
 }
 
