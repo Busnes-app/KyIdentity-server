@@ -55,6 +55,13 @@ secrets, callback URLs, launcher cards and sync settings. New connections automa
 receive their own app ID. Deleting a connection removes its reference; the app ID survives
 while another connection remains. Connection settings stay in their existing admin views.
 
+Turning an app off stops new sign-ins to it. To make the pause take effect at once for people
+who are already signed in, pair the app's provisioning connector: it tells the app that their
+accounts are paused. Without a working connector, somebody who is signed in to KyDrive or
+KyCalendar keeps their own files or calendars, and the group folders and group calendars they
+share, until the app receives their logout or their session there ends. The app's groups keep
+their members while it is off (`docs/SUITE-DIRECTORY.md`).
+
 Use **Manage access** to assign users or groups and preview effective access. Existing
 apps migrate to explicit **All active users** access. New apps default to **Assigned users
 only**, with no grants. Direct and group assignments combine by union; removing one grant
