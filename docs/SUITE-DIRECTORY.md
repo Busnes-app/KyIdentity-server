@@ -628,10 +628,11 @@ second `emails` entry:
   works, unless the member signs in with that address, whatever confirmed it
   (`409 mailbox_signs_in`): the sign-in address stays, and its mail would no longer reach them. The runbook says how to settle a change from before schema version 66.
 - **It stays while Calendar or Vault has the member too.** KyCalendar's keys are signed for the
-  address, and KyVault keeps the first one for good. Once the connector linked to the
-  `kycalendar` or `kyvault` app has a record of the member, also a disabled one or one who lost
-  the app, or the member has signed in to the app (kept for 33 days after that login ended), a
-  change gets `409 calendar_address_in_use` or `409 vault_address_in_use`. With
+  address, and KyVault keeps the first one for good. A change gets
+  `409 calendar_address_in_use` or `409 vault_address_in_use` while the member is allowed to open
+  the app, used or not, also while the account or the app is off. It gets the same once the
+  connector linked to the `kycalendar` or `kyvault` app has a record of the member, also one
+  who lost the app, and while KyIdentity still has a record of their sign-in to it. With
   several apps the answer names one: Mail, then Calendar, then Vault. Setting the first address
   is never refused for this. A connector that is deleted or unlinked from the app takes its
   records with it; the runbook says what staff must do then, and to pair both apps before the

@@ -457,10 +457,11 @@ again need a new address each time, or should be kept and reset instead.
   record.
 - **KyCalendar and KyVault keep a person's address too** (`calendar_address_in_use`,
   `vault_address_in_use`): Calendar's encryption is tied to it, and Vault keeps it for good.
-  KyIdentity knows whom they have from the app's connector and from sign-ins, which it keeps for
-  33 days after the login ended. So on a hosted cell:
-  - Pair both apps before the first person signs in. Somebody whose last login ended longer ago
-    and whom no connector was told of can otherwise be given another address.
+  KyIdentity refuses the change for everybody who may open the app, whether they use it or not,
+  and for whoever the app's connector or a recorded sign-in names. It cannot refuse it for
+  somebody who no longer has the app and whom no such record names. So on a hosted cell:
+  - Pair both apps before the first person signs in. A connector's record stays; a sign-in is
+    recorded only for some logins and at most until 33 days after the login ended.
   - After a connector was deleted, or unlinked from its app, change nobody's address, also once
     it is paired again: KyIdentity no longer knows everybody the app has.
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts

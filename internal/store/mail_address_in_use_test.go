@@ -202,6 +202,53 @@ func TestMailboxAddressStaysAfterASignInToAnApp(t *testing.T) {
 	}
 }
 
+// An app can read the address of whoever may open it without a record of that here, so the
+// grant alone keeps the address, also while the account, the app or its client is off.
+func TestMailboxAddressStaysForWhoeverMayOpenAnApp(t *testing.T) {
+	t.Parallel()
+	direct := `INSERT INTO app_user_assignments(app_id,user_id) SELECT a.id,u.id FROM app_registry a, users u WHERE a.client_id='kycalendar' AND u.id='%s'`
+	for name, tc := range map[string]struct {
+		grant []string
+		free  bool
+	}{
+		"direct":    {grant: []string{direct}},
+		"everybody": {grant: []string{`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='kycalendar'`}},
+		"by a group": {grant: []string{`INSERT INTO directory_groups(id,org_id,name,created_at,updated_at) SELECT 'team',org_id,'team',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM users WHERE id='%s'`,
+			`INSERT INTO group_memberships(org_id,group_id,user_id) SELECT org_id,'team',id FROM users WHERE id='%s'`,
+			`INSERT INTO app_group_assignments(app_id,group_id) SELECT id,'team' FROM app_registry WHERE client_id='kycalendar'`}},
+		"account disabled": {grant: []string{direct, `UPDATE users SET status='disabled' WHERE id='%s'`}},
+		"app off":          {grant: []string{direct, `UPDATE app_registry SET enabled=FALSE`}},
+		"organisation off": {grant: []string{direct, `UPDATE org_apps SET enabled=FALSE`}},
+		"run out":          {grant: []string{direct, `UPDATE app_user_assignments SET expires_at=1`}},
+		"not for them":     {grant: []string{`UPDATE app_registry SET access_mode='all_active_users'`, `DELETE FROM org_apps`}, free: true},
+		"client off":       {grant: []string{direct, `UPDATE oauth_clients SET enabled=FALSE`}},
+		"another app":      {grant: []string{strings.Replace(direct, "kycalendar", "kynotes", 1)}, free: true},
+		"no grant":         {free: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, org, u := mailboxFixture(t, "example.com")
+			for _, client := range []string{"kycalendar", "kynotes"} {
+				seedLogoutClient(t, s, client, "")
+				tenancyExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) SELECT '`+org.ID().String()+`',id,TRUE FROM app_registry WHERE client_id='`+client+`' ON CONFLICT DO NOTHING`)
+			}
+			for _, q := range tc.grant {
+				tenancyExec(t, s, strings.ReplaceAll(q, "%s", u.ID))
+			}
+			var want error
+			if !tc.free {
+				want = ErrCalendarAddressInUse
+			}
+			for i, address := range []string{"first@example.com", "second@example.com"} {
+				_, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u))
+				if i == 0 && err != nil || i == 1 && !errors.Is(err, want) {
+					t.Errorf("%s: %v", address, err)
+				}
+			}
+		})
+	}
+}
+
 // In a single-tenant install Mail makes the mailbox at the sign-in email. Its change needs an
 // administrator's word. An offboarding always goes through and leaves the email as it is.
 func TestSignInEmailStaysWhileMailHasIt(t *testing.T) {

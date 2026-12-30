@@ -115,13 +115,16 @@ func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
 // rewrites it, because it can be part of how the vault is unlocked.
 var addressKeepers = map[string]error{"kycalendar": ErrCalendarAddressInUse, "kyvault": ErrVaultAddressInUse}
 
-// checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail or one of
-// addressKeepers was told of them, by its connector or by a sign-in: Calendar's ID token names
-// the address, also where no connector is paired. A connector keeps its record when the account
-// loses the app or is disabled; except for Mail, one that is deleted or unlinked from the app
-// takes the record with it, and then only the sign-ins are left (AppSessionLinkRetention after the login ended). An
-// address changed before this rule is settled by hand (docs/RUNBOOKS.md, "Mailbox addresses
-// that stay unavailable"): nothing here says which one Mail was told first.
+// checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail was told of
+// them, or while one of addressKeepers was or could be. Whoever is granted such an app counts,
+// used or not, also when the grant ran out and while the account, the app or its client is off:
+// a token, UserInfo or the people list tells the app the address and leaves no record, but only
+// of somebody who may open it. Without the grant, the records of the connector and of sign-ins
+// decide. A connector keeps its record when the account loses the app or is disabled; except for
+// Mail, one that is deleted or unlinked from the app takes the record with it. A sign-in is on
+// record while its login lives, and for AppSessionLinkRetention after it if the client had a
+// logout receiver. An address changed before this rule is settled by hand (docs/RUNBOOKS.md,
+// "Mailbox addresses that stay unavailable"): nothing here says which one Mail was told first.
 func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {
 	if has, err := mailHasUserTx(tx, org, userID); err != nil {
 		return err
@@ -130,9 +133,13 @@ func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {
 	}
 	apps, err := scanStrings(tx.Query(`SELECT a.client_id FROM sync_resource_state st JOIN app_registry a ON a.system_id=st.system_id
  WHERE st.org_id=? AND st.resource_id=? AND st.kind='user' AND a.client_id IS NOT NULL
+ UNION SELECT a.client_id FROM app_registry a JOIN orgs o ON o.id=? LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=a.id
+ WHERE a.client_id IS NOT NULL AND (o.all_apps OR oa.app_id IS NOT NULL) AND (COALESCE(oa.access_mode,a.access_mode)='all_active_users'
+  OR EXISTS(SELECT 1 FROM app_user_assignments d WHERE d.app_id=a.id AND d.user_id=?)
+  OR EXISTS(SELECT 1 FROM app_group_assignments g JOIN group_memberships m ON m.group_id=g.group_id WHERE g.app_id=a.id AND m.user_id=?))
  UNION SELECT client_id FROM oidc_client_sessions WHERE user_id=?
  UNION SELECT client_id FROM app_session_links WHERE user_id=?
- UNION SELECT client_id FROM logout_deliveries WHERE org_id=? AND user_id=? ORDER BY 1`, org, userID, userID, userID, org, userID))
+ UNION SELECT client_id FROM logout_deliveries WHERE org_id=? AND user_id=? ORDER BY 1`, org, userID, org, userID, userID, userID, userID, org, userID))
 	if err != nil {
 		return err
 	}
