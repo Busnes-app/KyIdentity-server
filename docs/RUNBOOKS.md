@@ -455,8 +455,18 @@ again need a new address each time, or should be kept and reset instead.
   everybody the old one knew, because it can't tell. Stop KyIdentity, delete the rows of
   `mail_users`, start it and pair KyPost. Connectors deleted before schema version 66 left no
   record.
+- **KyCalendar and KyVault keep a person's address too** (`calendar_address_in_use`,
+  `vault_address_in_use`): Calendar's encryption is tied to it, and Vault keeps it for good.
+  KyIdentity refuses the change for everybody who may open the app, whether they use it or not,
+  and for whoever the app's connector or a recorded sign-in names. It cannot refuse it for
+  somebody who no longer has the app and whom no such record names. So on a hosted cell:
+  - Pair both apps before the first person signs in. A connector's record stays; a sign-in is
+    recorded only for some logins and at most until 33 days after the login ended.
+  - After a connector was deleted, or unlinked from its app, change nobody's address, also once
+    it is paired again: KyIdentity no longer knows everybody the app has.
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts
   without recording their addresses, and at once instead of after 30 days (schema version 71).
+  An older one also still changes an address that Calendar or Vault keeps.
 - **After a restore,** entries made since the capsule are gone. KyPost still refuses those
   addresses, so nobody receives another person's mail, but a new account could be given one
   and get no mailbox. Reapplying the deletions, as a restore asks for anyway, records them again.
