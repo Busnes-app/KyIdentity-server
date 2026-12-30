@@ -106,6 +106,9 @@ func TestIdleConnectionsMakeWay(t *testing.T) {
 			t.Fatalf("connection %d: close %v", i, res.Close)
 		}
 		if res.Close {
+			// The server gives the place back a moment after its answer; until then the new
+			// connection would take an idle one's.
+			p.state(t, func(open, _, _ int) bool { return open == 3 })
 			conn = dial(t, addr) // open, nothing sent yet
 		}
 		idle = append(idle, conn)
@@ -115,6 +118,7 @@ func TestIdleConnectionsMakeWay(t *testing.T) {
 		if res := ask(t, dial(t, addr), "/"); res.StatusCode != http.StatusOK {
 			t.Fatal(res.StatusCode)
 		}
+		p.state(t, func(open, _, _ int) bool { return open == 3 })
 	}
 	if _, err := idle[0].Read(make([]byte, 1)); err != io.EOF {
 		t.Errorf("the oldest idle connection: %v", err)
