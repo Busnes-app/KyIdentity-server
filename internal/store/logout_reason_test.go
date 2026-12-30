@@ -775,10 +775,16 @@ func lendLogoutReason(t *testing.T, s *Store) (takeBack func()) {
 	for _, c := range logoutReasonColumns {
 		tenancyExec(t, s, `ALTER TABLE `+c[0]+` ADD COLUMN `+c[1]+` TEXT NOT NULL DEFAULT ''`)
 	}
-	tenancyExec(t, s, `CREATE VIEW own_app_access AS SELECT * FROM effective_app_access`)
+	stamp := "DATETIME"
+	if s.postgres {
+		stamp = "TIMESTAMPTZ"
+	}
+	// The state's writer also dates removals (version 83).
+	tenancyExec(t, s, `CREATE VIEW own_app_access AS SELECT * FROM effective_app_access`,
+		`ALTER TABLE sync_resource_state ADD COLUMN removed_at `+stamp, `ALTER TABLE account_sync_events ADD COLUMN replay BOOLEAN NOT NULL DEFAULT FALSE`)
 	return func() {
 		t.Helper()
-		tenancyExec(t, s, `DROP VIEW own_app_access`)
+		tenancyExec(t, s, `DROP VIEW own_app_access`, `ALTER TABLE sync_resource_state DROP COLUMN removed_at`, `ALTER TABLE account_sync_events DROP COLUMN replay`)
 		for _, c := range logoutReasonColumns {
 			tenancyExec(t, s, `ALTER TABLE `+c[0]+` DROP COLUMN `+c[1])
 		}

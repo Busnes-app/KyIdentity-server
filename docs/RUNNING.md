@@ -642,6 +642,11 @@ connector definitively refused (an operator task, [Runbooks](RUNBOOKS.md)); aler
 value above zero. `kyidentity_alert_recipients` is the number of accounts that get
 [alert mail](AUDIT-AND-ALERTS.md) right now; alert on zero, because then nobody is mailed
 about anything, a held connector included.
+`kyidentity_directory_removals_repeated_timestamp_seconds{system="…"}` is, by connector ID, when
+[`resync-system --removed-only`](INSTALLER-SETUP.md#repeating-removals-on-a-timer) last finished. It
+appears with the first run; a skipped or blocked run doesn't move it, and a disabled connector isn't
+listed. With an hourly timer, alert when it is more than 3 hours old. A removal an app refused
+counts in `kyidentity_directory_refused_removals`.
 
 ### Backups on Postgres
 
