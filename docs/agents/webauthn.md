@@ -23,7 +23,8 @@ an earlier release wrote, count as unconfirmed. A step-up grant names the passke
 (`step_up_tokens.proved_by`). `DeleteWebAuthnCredential` spends that grant and deletes in one transaction under
 the account's write lock, and `checkPasskeyRemovalTx` reads after the delete: an account without a password needs a
 proving passkey that is still enrolled (so never the deleted one), whether or not it was ready, and an account
-that was ready must stay ready. A grant that names no passkey never deletes one there.
+that was ready must stay ready. A grant that names no passkey never deletes one there. An older release has none of
+this, so hosted servers don't roll into it: `docs/RUNNING.md`.
 `TestRecoveryReadiness`, `TestConfirmRecoveryCodes`, `TestPasskeyRemovalNeedsAnother`, `TestPasskeyRemovalRaces`,
 `TestRecoveryReadinessUpgrade`, `TestPasswordlessPasskeyDeletion`.
 

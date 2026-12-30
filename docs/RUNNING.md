@@ -547,6 +547,15 @@ every old server before the first new one starts, and the same for a rollback. U
 old server can still give administrator rights to an account with any name, and still runs the
 stored backup schedule.
 
+**On a hosted server the release with recovery readiness (schema version 82) is a third.** Stop
+every old server before the first new one starts. An old server does not know the new columns:
+it removes a passkey without asking for a different one, also with a confirmation a new server
+gave, so an account without a password could be left with a single passkey. What an old server
+writes stays safe: a new one treats its recovery codes as not confirmed, and refuses its
+confirmations for removing a passkey of such an account. To go back, stop every new server
+first, restore the backup taken before the upgrade, then start the old release; it does not
+start on schema version 82. Self-hosted servers have no such accounts and can roll as usual.
+
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,
 `deposit` and `restore` act on the Postgres database when the variable is set.
 

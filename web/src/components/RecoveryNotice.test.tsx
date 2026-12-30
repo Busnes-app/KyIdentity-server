@@ -8,7 +8,7 @@ const shown = (over: Partial<User>) =>
 
 describe('the recovery notice', () => {
   it('says what is missing and where to add it', () => {
-    expect(shown({ recoveryReadiness: 'codes' })).toContain('confirm that you saved them');
+    expect(shown({ recoveryReadiness: 'codes' })).toContain('If you still have your codes, confirm them');
     expect(shown({ recoveryReadiness: 'passkeys' })).toContain('not on this phone');
     expect(shown({ recoveryReadiness: 'passkey_limit' })).toContain('Remove one');
     expect(shown({ recoveryReadiness: 'policy' })).toContain('Ask your administrator');

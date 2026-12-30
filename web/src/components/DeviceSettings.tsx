@@ -643,6 +643,9 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
           </div>
         )}
         <RecoveryNotice user={user} />
+        {user.recoveryReadiness === 'codes' && (
+          <button type="button" className="secondary-btn sm" onClick={() => setShowRecoveryModal(true)}>Confirm saved codes</button>
+        )}
       </div>
 
       <div className="settings-section">
@@ -763,20 +766,22 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
       )}
 
       {showRecoveryModal && (
-        <Modal title="Backup recovery codes" onClose={closeRecoveryModal}>
+        <Modal title={recoveryCodes.length ? 'Backup recovery codes' : 'Confirm saved codes'} onClose={closeRecoveryModal}>
           <div className="modal-body">
-            <div className="alert-box warn">
-              <ShieldAlert size={16} />
-              <span>Save these backup codes securely. Each code can be used exactly once.</span>
-            </div>
+            {recoveryCodes.length > 0 && <>
+              <div className="alert-box warn">
+                <ShieldAlert size={16} />
+                <span>Save these backup codes securely. Each code can be used exactly once.</span>
+              </div>
 
-            <div className="recovery-codes-grid">
-              {recoveryCodes.map((c, i) => (
-                <div key={i} className="recovery-code-item">
-                  <code>{c}</code>
-                </div>
-              ))}
-            </div>
+              <div className="recovery-codes-grid">
+                {recoveryCodes.map((c, i) => (
+                  <div key={i} className="recovery-code-item">
+                    <code>{c}</code>
+                  </div>
+                ))}
+              </div>
+            </>}
             {user.recoveryReadiness && (
               <form id="saved-codes" className="form-group mt-3" onSubmit={confirmRecoveryCodes}>
                 {savedError && <div className="alert-box error" role="alert">{savedError}</div>}
@@ -787,10 +792,10 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
             )}
           </div>
           <div className="modal-footer">
-            <button type="button" className="secondary-btn" onClick={copyRecoveryCodes}>
+            {recoveryCodes.length > 0 && <button type="button" className="secondary-btn" onClick={copyRecoveryCodes}>
               {copied ? <Check size={14} /> : <Copy size={14} />}
               <span>{copied ? 'Copied' : 'Copy all'}</span>
-            </button>
+            </button>}
             {user.recoveryReadiness
               ? <button type="submit" form="saved-codes" className="primary-btn" disabled={savedBusy}>Confirm</button>
               : <button type="button" className="primary-btn" onClick={closeRecoveryModal}>I have saved them</button>}
