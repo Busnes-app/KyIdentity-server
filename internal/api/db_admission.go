@@ -108,10 +108,7 @@ func (a *dbAdmission) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.acquire(r) {
 			if r.Context().Err() == nil {
-				a.rejected.Add(1)
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("Retry-After", "1")
-				writeAPIError(w, http.StatusServiceUnavailable, "database_busy", "The server is busy. Try again shortly.")
+				a.busy(w)
 			}
 			return
 		}
@@ -124,6 +121,35 @@ func (a *dbAdmission) wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), dbPermitKey{}, permit)))
 		}
 	})
+}
+
+func (a *dbAdmission) busy(w http.ResponseWriter) {
+	a.rejected.Add(1)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "1")
+	writeAPIError(w, http.StatusServiceUnavailable, "database_busy", "The server is busy. Try again shortly.")
+}
+
+// without gives r's slot back while work runs and takes one again after it. It reports false,
+// with the answer sent, when work does or when no slot comes free; the handler then returns.
+// A slot that detached work (goDB) shares stays held.
+func (a *dbAdmission) without(w http.ResponseWriter, r *http.Request, work func() bool) bool {
+	permit, _ := r.Context().Value(dbPermitKey{}).(*dbPermit)
+	if a == nil || permit == nil || !permit.refs.CompareAndSwap(1, 0) {
+		return work()
+	}
+	<-permit.active
+	if !work() {
+		return false
+	}
+	if !a.acquire(r) {
+		if r.Context().Err() == nil {
+			a.busy(w)
+		}
+		return false
+	}
+	permit.refs.Store(1)
+	return true
 }
 
 func (a *dbAdmission) acquire(r *http.Request) bool {

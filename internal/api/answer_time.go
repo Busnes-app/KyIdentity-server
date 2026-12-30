@@ -21,7 +21,7 @@ type answerClockKey struct{}
 type answerClock struct{ start time.Time }
 
 // evenAnswer marks a route that takes a name: its answer waits in holdAnswers. The clock starts
-// here, after refusePasswordFields has read the whole body, so a client that sends it slowly
+// here, after the whole body has arrived (bodyQueue), so a client that sends it slowly
 // doesn't use the time up. Wrap the handler itself, inside rate limits and proof of work: what
 // they refuse is answered at once.
 func evenAnswer(next http.Handler) http.Handler {

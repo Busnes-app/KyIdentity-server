@@ -392,6 +392,17 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			writeAPIError(w, http.StatusForbidden, "access_denied", "")
 			return
 		}
+		// The large body is read here, once the sender is known, and without the request's slot.
+		if largeRequest(r) {
+			done := func() {}
+			defer func() { done() }()
+			if !h.s.admission.without(w, r, func() (ok bool) {
+				done, ok = h.s.largeBodies.read(w, r, sub)
+				return ok
+			}) {
+				return
+			}
+		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, seenHeadsMaxBody))
 		if err != nil {
 			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "The request body is too large.")

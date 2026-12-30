@@ -594,6 +594,13 @@ fetches do not consume slots in the general queue. The challenge's shared rate l
 still applies. Separate `kyidentity_db_pow_admission_*` metrics show that queue; the
 existing rejection total counts both queues.
 
+A request's body is read before the request joins that queue, so slow uploads don't hold up
+others. A body has 8 seconds to arrive (15 for a KyDrive record entry), after which the
+answer is `408 request_timeout`. When too many bodies are arriving at once, in total or from
+one address, the slowest makes way or the new one is refused, with `503 server_busy` and
+`Retry-After: 1`. `kyidentity_request_bodies_late_total` and
+`kyidentity_request_bodies_refused_total` count the two.
+
 For a three-replica test against 32 session-mode PgBouncer slots, open budget 9 and
 atomic share 4 give each replica 3 writer, 2 reader, 4 atomic and 1 readiness connection
 (30 total). This leaves no room for a fourth replica during rollout. Do not use that

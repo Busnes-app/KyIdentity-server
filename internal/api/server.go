@@ -53,6 +53,8 @@ type Server struct {
 	admission    *dbAdmission
 	powAdmission *dbAdmission
 	purge        purgeQueue
+	bodies       *bodyQueue    // every request body but the large ones, a share per address
+	largeBodies  *bodyQueue    // sealed KyDrive record entries, a share per person
 	notes        chan struct{} // SuiteHandler.Storage's places for its notes
 	mux          *http.ServeMux
 	// answerMinimum is the least time a route that takes a name needs for its answer
@@ -126,6 +128,11 @@ func NewServer(
 	}
 	srv.answerMinimum = answerMinimum
 	srv.purge = newPurgeQueue(srv.admission)
+	// At most 64 MiB of bodies that arrive (256 times maxRequestBody), and as much again for each
+	// 256 requests that hold a slot or wait for one. Entries: 97 MiB (48 times seenHeadsMaxBody),
+	// from their first byte to their answer.
+	srv.bodies = newBodyQueue(256, 32, bodyTime)
+	srv.largeBodies = newBodyQueue(48, 4, largeBodyTime)
 	srv.notes = make(chan struct{}, 2)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
@@ -188,8 +195,8 @@ func NewServer(
 	mux := srv.routes()
 	srv.mux = mux
 
-	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(srv.holdAnswers(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux)))))), mux, requestDeadline)
+	// Keep admission inside the deadline, after the body has arrived and ahead of everything that uses it.
+	handler := withDeadline(srv.holdAnswers(limitRequestBody(mm.SecurityHeaders(srv.bodies.wrap(mm.rateLimitIP, srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux))))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
