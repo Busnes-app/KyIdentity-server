@@ -163,13 +163,13 @@ func TestSuiteGroupRevisionRisesOnEveryEntryChange(t *testing.T) {
 		// b holds g2 only through its own membership: assigning the app to g2 changes g1.
 		{"group assignment", g1, exec(`INSERT INTO app_group_assignments(app_id,group_id) VALUES(?,?)`, f.app, g2), []string{f.b.ID}},
 		{"group assignment removed", g1, exec(`DELETE FROM app_group_assignments WHERE app_id=? AND group_id=?`, f.app, g2), []string{}},
-		{"app enabled", g1, exec(`UPDATE app_registry SET access_mode='all_active_users',enabled=FALSE WHERE id=?`, f.app), []string{}},
+		{"app enabled", g1, exec(`UPDATE app_registry SET access_mode='all_active_users',enabled=FALSE WHERE id=?`, f.app), []string{f.a.ID, f.b.ID}},
 		{"app enabled back", g1, exec(`UPDATE app_registry SET enabled=TRUE WHERE id=?`, f.app), []string{f.a.ID, f.b.ID}},
 		{"client disabled", g1, exec(`UPDATE oauth_clients SET enabled=FALSE WHERE id='kycalendar'`), []string{}},
 		{"client enabled", g1, exec(`UPDATE oauth_clients SET enabled=TRUE WHERE id='kycalendar'`), []string{f.a.ID, f.b.ID}},
 		{"org app access mode", g1, exec(`UPDATE org_apps SET access_mode='assigned_only' WHERE org_id=?`, f.org.String()), []string{}},
 		{"org app access mode back", g1, exec(`UPDATE org_apps SET access_mode=NULL WHERE org_id=?`, f.org.String()), []string{f.a.ID, f.b.ID}},
-		{"org app off", g1, exec(`UPDATE org_apps SET enabled=FALSE WHERE org_id=?`, f.org.String()), []string{}},
+		{"org app off", g1, exec(`UPDATE org_apps SET enabled=FALSE WHERE org_id=?`, f.org.String()), []string{f.a.ID, f.b.ID}},
 		{"org app on", g1, exec(`UPDATE org_apps SET enabled=TRUE WHERE org_id=?`, f.org.String()), []string{f.a.ID, f.b.ID}},
 		// Without its org_apps row the org is not the app's: the entry is gone, its revision rose.
 		{"org app removed", g1, exec(`DELETE FROM org_apps WHERE org_id=?`, f.org.String()), nil},
