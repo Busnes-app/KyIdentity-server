@@ -991,6 +991,17 @@ func (e *Engine) ValidateMFAToken(rawToken string) (*store.MFAToken, error) {
 	return token, nil
 }
 
+// StaffMFAToken reports whether rawToken is a live token of an active staff account. Any
+// error is a no.
+func (e *Engine) StaffMFAToken(rawToken string) bool {
+	token, err := e.ValidateMFAToken(rawToken)
+	if err != nil {
+		return false
+	}
+	staff, err := e.store.ActiveStaffAccount(token.UserID)
+	return err == nil && staff
+}
+
 // ConsumeMFAToken spends a token. It reports false if another request spent it first.
 func (e *Engine) ConsumeMFAToken(tokenID string) (bool, error) {
 	return e.store.ConsumeMFAToken(tokenID)

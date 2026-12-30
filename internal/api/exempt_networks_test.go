@@ -522,3 +522,153 @@ func TestConcurrentOfficeTOTPGuessesStayWithinTheAccountLockout(t *testing.T) {
 	}
 	assertLocked(t, f, true)
 }
+
+// On a multi-tenant install a listed network says nothing about whose sign-in it is, so no
+// request is exempt before the server knows the account.
+func TestHostedExemptNetworkNeedsAStaffToken(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, withOffice, func(c *config.Config) { c.Tenancy = "multi" })
+	defer cleanup()
+	freeze(srv)
+	m := srv.middleware
+	from := func(ip, path string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, path, nil)
+		r.RemoteAddr = ip + ":41000"
+		return r
+	}
+	limited := func(w *httptest.ResponseRecorder) bool {
+		return strings.Contains(w.Body.String(), "rate_limit_exceeded")
+	}
+	// admitted counts the requests let through before the limit, up to n.
+	admitted := func(n int, allow func() bool) int {
+		for i := range n {
+			if !allow() {
+				return i
+			}
+		}
+		return n
+	}
+	tokenOf := func(kind string) (*store.User, string) {
+		t.Helper()
+		org, err := store.CreateOrgForTest(db, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := newOrgUser(t, db, org, "user")
+		raw, err := srv.mfaEngine.IssueUpgradeMFAToken(u.ID, "", time.Now().UTC(), "", "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u, raw
+	}
+
+	t.Run("before the account is known", func(t *testing.T) {
+		if m.powSource(from(officeIP, "/"), "login") == "" {
+			t.Error("proof of work skipped the address")
+		}
+		start := from("203.0.113.20", "/")
+		if n := admitted(30, func() bool { return m.allowLogin(start, "somebody") }); n != loginAccountBurst {
+			t.Errorf("password step admitted %d for one name, want %d", n, loginAccountBurst)
+		}
+		if n := admitted(30, func() bool { _, ok := m.loginRates(from("203.0.113.21", "/"), "somebody"); return ok }); n != loginAccountBurst {
+			t.Errorf("login/start admitted %d for one name, want %d", n, loginAccountBurst)
+		}
+		spray := from("203.0.113.22", "/")
+		for i := range loginAddressBurst {
+			if !m.allowLogin(spray, fmt.Sprint("name-", i)) {
+				t.Fatalf("refused at name %d", i)
+			}
+		}
+		w := httptest.NewRecorder()
+		m.loginGate(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(w, spray)
+		if w.Code != http.StatusTooManyRequests {
+			t.Errorf("the login gate let a spent address through: %d", w.Code)
+		}
+		if n := admitted(350, func() bool { return m.allowPerIP(from("203.0.113.23", "/"), "authorize:ip", 300, 5) }); n != 300 {
+			t.Errorf("authorize admitted %d, want 300", n)
+		}
+		body := map[string]any{"challengeId": "c", "deviceId": "d", "signature": "s"}
+		if n := admitted(30, func() bool { return !limited(anonPostFrom(t, srv, "203.0.113.24", "/api/mfa/push/respond", body)) }); n != 15 {
+			t.Errorf("push response admitted %d, want 15", n)
+		}
+	})
+
+	_, customer := tokenOf("customer")
+	staff, staffToken := tokenOf("staff")
+	routes := []struct {
+		path  string
+		burst int
+	}{
+		{"/api/auth/mfa/totp/verify", 10}, {"/api/auth/mfa/push/finish", 10}, {"/api/auth/mfa/webauthn/begin", 10},
+		{"/api/auth/mfa/webauthn/verify", 10}, {"/api/auth/mfa/push/poll", 120},
+	}
+	next := 30
+	// through sends one token to a route from a fresh listed address until it is limited.
+	through := func(path, token string, n int) int {
+		next++
+		ip := fmt.Sprint("203.0.113.", next)
+		return admitted(n, func() bool {
+			return !limited(anonPostFrom(t, srv, ip, path, map[string]string{"mfaToken": token, "challengeId": "c"}))
+		})
+	}
+	for _, rt := range routes {
+		for name, token := range map[string]string{"customer": customer, "unknown": "made-up", "empty": ""} {
+			if n := through(rt.path, token, rt.burst+20); n != rt.burst {
+				t.Errorf("%s with %s token admitted %d, want %d", rt.path, name, n, rt.burst)
+			}
+		}
+	}
+	if got := officeExempted(srv); got != 0 {
+		t.Fatalf("%d requests were exempted without a staff account", got)
+	}
+	for _, rt := range routes {
+		if n := through(rt.path, staffToken, rt.burst+20); n != rt.burst+20 {
+			t.Errorf("%s with a staff token stopped at %d", rt.path, n)
+		}
+	}
+	// The handler still reads the whole body after the token was looked at.
+	w := anonPostFrom(t, srv, officeIP, "/api/auth/mfa/webauthn/begin", map[string]string{"mfaToken": staffToken})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "no_passkey") {
+		t.Errorf("staff request did not reach its handler: %d %s", w.Code, w.Body.String())
+	}
+	// The same token from elsewhere has no exemption.
+	if n := admitted(30, func() bool {
+		return !limited(anonPostFrom(t, srv, outsideIP, "/api/auth/mfa/webauthn/begin", map[string]string{"mfaToken": staffToken}))
+	}); n != 10 {
+		t.Errorf("a staff token from an unlisted address was admitted %d times, want 10", n)
+	}
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath + "?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE users SET status='disabled' WHERE id='` + staff.ID + `'`); err != nil {
+		t.Fatal(err)
+	}
+	if n := through("/api/auth/mfa/webauthn/begin", staffToken, 30); n != 10 {
+		t.Errorf("a disabled staff account was admitted %d times, want 10", n)
+	}
+}
+
+// Made-up tokens from a listed address of a multi-tenant install buy a bounded number of reads.
+func TestHostedStaffTokenLookupsAreBounded(t *testing.T) {
+	t.Parallel()
+	m := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	list, err := m.combineExemptNetworks(officeRange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.exempt.Store(&exemptNetworks{list: list})
+	lookups := 0
+	m.multiTenant, m.staffToken = true, func(string) bool { lookups++; return false }
+	for range 2 * officeBudget {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"mfaToken":"x"}`))
+		r.RemoteAddr = officeIP + ":41000"
+		m.allowSecondFactor(r, "mfa", 10, 0.2)
+	}
+	if lookups != officeBudget {
+		t.Fatalf("%d lookups, want %d", lookups, officeBudget)
+	}
+}
