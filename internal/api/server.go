@@ -611,7 +611,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/workstation-apps/{id}", permAdmin, selfHostedRoute, true, http.HandlerFunc(adminH.UpdateWorkstationApp)},
 		{"PUT", "/api/admin/clients/{id}", permAdmin, platformRoute, true, http.HandlerFunc(adminH.UpdateOAuthClient)},
 		{"DELETE", "/api/admin/clients/{id}", permAdmin, selfHostedRoute, true, http.HandlerFunc(adminH.DeleteOAuthClient)},
-		{"PUT", "/api/admin/clients/{id}/launcher", permAdmin, selfHostedRoute, false, http.HandlerFunc(adminH.UpdateClientLauncher)},
+		{"PUT", "/api/admin/clients/{id}/launcher", permAdmin, platformRoute, false, http.HandlerFunc(adminH.UpdateClientLauncher)},
 		{"GET", "/api/admin/clients/{id}/regions", permRead, platformRoute, false, http.HandlerFunc(adminH.GetClientRegions)},
 		{"PUT", "/api/admin/clients/{id}/regions", permAdmin, platformRoute, true, http.HandlerFunc(adminH.PutClientRegions)},
 		{"GET", "/api/admin/app-registry/{id}/access-users", permAppRead, orgRoute, false, http.HandlerFunc(adminH.ListAppAccessUsers)},
