@@ -28,7 +28,8 @@ const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logo
 // `token_use` keep it from ever passing as an ID or access token here or downstream.
 // org is the logged-out user's org, carried as org_id in multi-tenant mode only.
 // reason (store.LogoutOrgNotActive or LogoutSignInAgain) is carried as ky_reason; a logout without one has no such claim.
-func (e *Engine) SignLogoutToken(clientID, subject, sid, org, reason string) (string, error) {
+// restored (store.LogoutDelivery.Restored) is carried as ky_restored, and only when true.
+func (e *Engine) SignLogoutToken(clientID, subject, sid, org, reason string, restored bool) (string, error) {
 	now := time.Now().UTC()
 	claims := map[string]any{
 		"iss":    e.issuerURL,
@@ -43,6 +44,9 @@ func (e *Engine) SignLogoutToken(clientID, subject, sid, org, reason string) (st
 	e.addOrg(claims, org)
 	if reason != "" {
 		claims["ky_reason"] = reason
+	}
+	if restored {
+		claims["ky_restored"] = true
 	}
 	alg, err := e.clientSigningAlg(clientID)
 	if err != nil {
@@ -64,18 +68,18 @@ func (e *Engine) DeliverPendingLogout(ctx context.Context) (bool, error) {
 	}
 	// Stopping the server doesn't cancel a request it has begun: the app would get the logout
 	// twice, and the outcome would say that the app didn't answer.
-	attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason)
+	attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason, d.Restored)
 	if err := e.store.Platform().FinishLogoutDelivery(d, attemptErr); err != nil {
 		return true, err
 	}
 	return true, nil
 }
 
-func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid, org, reason string) error {
+func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid, org, reason string, restored bool) error {
 	if err := netguard.ValidateURL(target, "backchannel_logout_uri"); err != nil {
 		return err
 	}
-	token, err := e.SignLogoutToken(clientID, subject, sid, org, reason)
+	token, err := e.SignLogoutToken(clientID, subject, sid, org, reason, restored)
 	if err != nil {
 		return err
 	}

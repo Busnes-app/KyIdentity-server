@@ -598,7 +598,7 @@ func TestRestoreEndsTheLoginsAnAppKept(t *testing.T) {
 			f.suspend()
 			before(f)
 			f.resume()
-			again := f.signIn(f.member.ID) // a login that is still there
+			f.signIn(f.member.ID) // a login that is still there
 			report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
 			f.ok(err)
 			if report.LogoutsQueued != 4 {
@@ -614,8 +614,8 @@ func TestRestoreEndsTheLoginsAnAppKept(t *testing.T) {
 				if n := count(t, f.s, `SELECT COUNT(DISTINCT client_id||sid) FROM logout_deliveries`); n != 4 {
 					t.Fatalf("pass %d: %d different logouts", pass, n)
 				}
-				if n := countDeliveries(t, f.s, `session_id='`+again+`'`); n != 2 {
-					t.Fatalf("pass %d: %d logouts of the login that was still there", pass, n)
+				if n := countDeliveries(t, f.s, restoredLogoutSQL); n != 2 {
+					t.Fatalf("pass %d: %d logouts say that the restore is their only cause, want the login that was still there", pass, n)
 				}
 				report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
 				f.ok(err)
