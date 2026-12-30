@@ -176,7 +176,7 @@ func readWhole(r *http.Request) ([]byte, error) {
 	size := requestBodyLimit(r)
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		size = 1
-	} else if n := r.ContentLength; n > 0 && n < size {
+	} else if n := r.ContentLength; n >= 0 && n < size {
 		size = n
 	}
 	body, n := make([]byte, size), 0

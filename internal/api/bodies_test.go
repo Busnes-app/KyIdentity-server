@@ -464,6 +464,7 @@ func TestABodyTakesOneBuffer(t *testing.T) {
 		{"GET", most, -1, 1, 1, false},
 		{"HEAD", 10, 10, 1, 1, false},
 		{"GET", most + 1, -1, 1, 1, true},
+		{"POST", 0, 0, 0, 0, false},
 		{"POST", 10, 10, 10, 10, false},
 		{"POST", 10, -1, 10, most, false},
 		{"POST", most, -1, most, most, false},
