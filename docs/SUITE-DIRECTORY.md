@@ -133,7 +133,7 @@ limit and `no-store`. No parameters. Design and threat model:
   whatever is stored.
 - `members`: subjects of live members who are active everyday accounts (`role = 'user'`)
   with access to the caller (`effective_app_access`). While the caller is off, for the
-  installation or for the organisation, a member's own access counts instead
+  installation or for an active organisation, a member's own access counts instead
   (`own_app_access`), so an app that is turned off and on again keeps its groups; it still
   refuses everybody while it is off, so membership here is never a right to open the app.
   Dedicated administrators never.

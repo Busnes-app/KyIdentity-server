@@ -327,12 +327,13 @@ const suiteGroupActiveSQL = `(s.enabled AND s.deleted_at IS NULL AND g.id IS NOT
 // accounts of the org with live membership and access to the client, sorted. While the app is
 // off, for the installation or for the org, their own access counts (own_app_access): the app
 // refuses everybody then, and turning it off and on again must not empty its groups in between.
+// Only in an active org (one held after a restore never is).
 func suiteGroupMembersTx(tx *sql.Tx, org, groupID, clientID string) ([]string, error) {
 	members, err := scanStrings(tx.Query(`SELECT m.user_id FROM live_group_memberships m JOIN users u ON u.id=m.user_id
  WHERE m.group_id=? AND u.org_id=? AND u.role='user' AND NOT u.pending
  AND EXISTS(SELECT 1 FROM app_registry r JOIN oauth_clients c ON c.id=r.client_id JOIN orgs o ON o.id=u.org_id LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=r.id
   WHERE c.id=? AND c.enabled AND (EXISTS(SELECT 1 FROM effective_app_access e WHERE e.app_id=r.id AND e.user_id=u.id)
-   OR ((o.all_apps OR oa.app_id IS NOT NULL) AND (NOT r.enabled OR NOT (o.all_apps OR oa.enabled))
+   OR (o.status='active' AND (o.all_apps OR oa.app_id IS NOT NULL) AND (NOT r.enabled OR NOT (o.all_apps OR oa.enabled))
     AND EXISTS(SELECT 1 FROM own_app_access w WHERE w.app_id=r.id AND w.user_id=u.id))))`, groupID, org, clientID))
 	if err != nil {
 		return nil, err

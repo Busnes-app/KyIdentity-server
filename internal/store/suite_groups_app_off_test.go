@@ -1,7 +1,12 @@
 package store
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -111,5 +116,74 @@ func TestGroupsKeepTheirMembersWhileTheAppIsOff(t *testing.T) {
 				t.Fatal("access after the app is on again")
 			}
 		})
+	}
+}
+
+// An organisation that is not active has no group members, whether the app is on or off.
+func TestGroupsOfASuspendedOrgAreEmptyWhileTheAppIsOff(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	f := newSuiteRevFixture(t, s)
+	g1 := f.group("g1")
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(step string, members ...string) {
+		t.Helper()
+		if got := suiteChanges(t, s, "kycalendar", 0)[g1].Members; !slices.Equal(got, members) {
+			t.Fatalf("%s: feed %v, want %v", step, got, members)
+		}
+		groups, err := s.Org(f.org).SuiteGroupsFor("kycalendar")
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(groups, func(g SuiteGroup) bool { return g.ID == g1 })
+		if i < 0 || !slices.Equal(groups[i].Members, members) {
+			t.Fatalf("%s: list %v, want %v", step, groups, members)
+		}
+	}
+	id := f.org.String()
+	for _, off := range []string{`UPDATE org_apps SET enabled=FALSE WHERE org_id='` + id + `'`, `UPDATE app_registry SET enabled=FALSE WHERE client_id='kycalendar'`} {
+		exec(off)
+		want("off", f.a.ID, f.b.ID)
+		exec(`UPDATE orgs SET status='suspended' WHERE id=?`, id)
+		want("suspended")
+		exec(`UPDATE orgs SET restore_hold='x' WHERE id=?`, id)
+		want("held after a restore")
+		exec(`UPDATE orgs SET restore_hold='' WHERE id=?`, id)
+		exec(`UPDATE orgs SET status='active' WHERE id=?`, id)
+		want("active again", f.a.ID, f.b.ID)
+		exec(`UPDATE org_apps SET enabled=TRUE WHERE org_id=?`, id)
+		exec(`UPDATE app_registry SET enabled=TRUE WHERE client_id='kycalendar'`)
+	}
+}
+
+// The group feed has no mark for an UPDATE of app_group_assignments: a row is only ever added
+// or deleted. Code that changes one in place needs a mark first (suiteMarks, a migration).
+func TestGroupAssignmentsAreNeverUpdatedInPlace(t *testing.T) {
+	t.Parallel()
+	update := regexp.MustCompile(`(?i)UPDATE\s+app_group_assignments|INTO\s+app_group_assignments[^` + "`" + `]*DO\s+UPDATE`)
+	files := 0
+	for _, root := range []string{"../../internal", "../../cmd"} {
+		if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			files++
+			b, err := os.ReadFile(path)
+			if err == nil && update.Match(b) {
+				t.Errorf("%s updates app_group_assignments in place", path)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files < 100 {
+		t.Fatalf("read only %d files", files)
 	}
 }
