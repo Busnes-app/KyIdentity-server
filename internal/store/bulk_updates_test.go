@@ -147,7 +147,8 @@ func TestPostgresBulkActionsTakeTheSameStatementsForAnyNumber(t *testing.T) {
 	// Repairing a generic SCIM or Active Directory target still takes each person on their own:
 	// it observes, links and holds the account before it queues anything. The suite's apps have
 	// no such connector, so only self-hosted installs do this.
-	perPerson := map[string]int{"repair a target that lost everybody": 11, "repair a target that has everybody active": 21}
+	// One of a removal's statements notes since when the person has had no access.
+	perPerson := map[string]int{"repair a target that lost everybody": 11, "repair a target that has everybody active": 22}
 	for _, a := range bulkActions() {
 		t.Run(a.name, func(t *testing.T) {
 			t.Parallel()
