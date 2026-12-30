@@ -95,15 +95,7 @@ func runListAppKeys(args []string, out, errOut io.Writer) (err error) {
 // A file without the closing line is not a whole list.
 func writeAppKeyList(to io.Writer, s *store.Store, issuer, client string, now time.Time) (rows int, err error) {
 	w := bufio.NewWriter(to)
-	line := func(fields ...string) error {
-		for _, f := range fields {
-			if f == "" || !utf8.ValidString(f) || strings.ContainsAny(f, "\t\r\n") {
-				return fmt.Errorf("a value is empty or doesn't fit in a tab-separated line: %q", f)
-			}
-		}
-		_, err := w.WriteString(strings.Join(fields, "\t") + "\n")
-		return err
-	}
+	line := func(fields ...string) error { return tabLine(w, fields...) }
 	if err := line(appKeyListFormat, issuer, client, now.UTC().Format(time.RFC3339)); err != nil {
 		return 0, err
 	}
@@ -117,4 +109,15 @@ func writeAppKeyList(to io.Writer, s *store.Store, issuer, client string, now ti
 		return 0, err
 	}
 	return rows, w.Flush()
+}
+
+// tabLine writes one line of a list. It refuses a value that a reader would take for two.
+func tabLine(w *bufio.Writer, fields ...string) error {
+	for _, f := range fields {
+		if f == "" || !utf8.ValidString(f) || strings.ContainsAny(f, "\t\r\n") {
+			return fmt.Errorf("a value is empty or doesn't fit in a tab-separated line: %q", f)
+		}
+	}
+	_, err := w.WriteString(strings.Join(fields, "\t") + "\n")
+	return err
 }

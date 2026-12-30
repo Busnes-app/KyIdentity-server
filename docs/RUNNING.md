@@ -985,7 +985,9 @@ is [docs/RESTORE.md](RESTORE.md).
 After a database was restored with other tools, `kyidentity fence-restored-database` makes it safe to
 start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)), and
 `kyidentity carry-keyrings` then copies people's keyrings from the database before the restore
-([RESTORE.md](RESTORE.md#carry-the-keyrings-over)). `kyidentity list-app-keys` writes a
+([RESTORE.md](RESTORE.md#carry-the-keyrings-over)). `kyidentity erase-restored-accounts` erases again
+what was erased after the restore point
+([RESTORE.md](RESTORE.md#erase-again-what-was-erased-since-the-restore-point)). `kyidentity list-app-keys` writes a
 check list of the people who have a key for one app
 ([RESTORE.md](RESTORE.md#list-an-apps-keys)).
 

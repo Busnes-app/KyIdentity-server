@@ -129,7 +129,8 @@ func newCarryFixture(t *testing.T) *carryFixture {
 	carryRing(t, f.old, f.people["newkey"], "c", "notes", "drive")
 	carryRing(t, f.old, f.people["changed"], "d", "notes")
 	carryRing(t, f.old, f.people["binned"], "e", "notes")
-	carryExec(t, f.old, `UPDATE users SET status='disabled',erase_after=? WHERE id=?`, time.Now().Add(time.Hour).Unix(), f.people["binned"].ID)
+	carryExec(t, f.old, `UPDATE users SET status='disabled',deleted_status='active',deleted_by='admin',deleted_at=?,erase_after=? WHERE id=?`,
+		time.Now().Add(-time.Hour).Unix(), time.Now().Add(time.Hour).Unix(), f.people["binned"].ID)
 	carryExec(t, f.old, `DELETE FROM users WHERE id=?`, f.people["erased"].ID)
 	f.people["later"] = createTestUserNamed(t, f.old, "later")
 	carryRing(t, f.old, f.people["later"], "f", "notes")
@@ -158,8 +159,8 @@ func (f *carryFixture) audits(t *testing.T) int {
 	return countRows(t, f.restored, `SELECT COUNT(*) FROM audit_events WHERE action='system.keyrings_carried'`)
 }
 
-// People who are live in both databases get exactly the old database's keyring; nobody deleted
-// since comes back; a second run writes nothing.
+// People who are in both databases get exactly the old database's keyring, and who waited for their
+// erasure waits again; nobody erased since gets one; a second run writes nothing.
 func TestCarryKeyringsAfterARestore(t *testing.T) {
 	t.Parallel()
 	f := newCarryFixture(t)
@@ -174,7 +175,7 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 	live := f.old
 	f.old = source
 
-	want := KeyringCarryReport{InOld: 5, Carried: 2, Unchanged: 1, Deleted: 1, NoAccount: 1, AtRisk: 4, DeleteAgain: 2}
+	want := KeyringCarryReport{InOld: 5, Carried: 3, Unchanged: 1, NoAccount: 1, AtRisk: 5, Deletions: 1, EraseAgain: 1}
 	before := f.state(t)
 	var list []KeyringAtRisk
 	opt := KeyringCarryOptions{DryRun: true, AtRisk: func(l []KeyringAtRisk) error { list = l; return nil }}
@@ -189,7 +190,7 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 		after[k.UserID+k.ClientID] = k.After
 	}
 	id := func(who string) string { return f.people[who].ID }
-	if len(list) != 6 || after[id("binned")] != AtRiskDeleteAgain || after[id("erased")] != AtRiskDeleteAgain || after[id("newkey")+"notes"] != AtRiskCarried || after[id("newkey")+"drive"] != AtRiskCarried ||
+	if len(list) != 6 || after[id("binned")+"notes"] != AtRiskCarried || after[id("erased")] != AtRiskEraseAgain || after[id("newkey")+"notes"] != AtRiskCarried || after[id("newkey")+"drive"] != AtRiskCarried ||
 		after[id("changed")+"notes"] != AtRiskCarried || after[id("later")+"notes"] != AtRiskNoAccount {
 		t.Fatalf("at risk: %+v", list)
 	}
@@ -201,15 +202,13 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got != want {
 		t.Fatalf("carry: %+v, %v", got, err)
 	}
-	for _, who := range []string{"same", "newkey", "changed"} {
+	for _, who := range []string{"same", "newkey", "changed", "binned"} {
 		if got := carryRows(t, f.restored, f.people[who]); got != carryRows(t, live, f.people[who]) || got == "none" {
 			t.Errorf("%s: not the old database's keyring", who)
 		}
 	}
-	for _, who := range []string{"binned", "erased"} {
-		if !strings.Contains(before, who+carryRows(t, f.restored, f.people[who])+"\n") {
-			t.Errorf("%s: a deleted person's rows were touched", who)
-		}
+	if !strings.Contains(before, "erased"+carryRows(t, f.restored, f.people["erased"])+"\n") {
+		t.Error("an erased person's rows were touched")
 	}
 	if carryRows(t, f.restored, f.people["later"]) != "none" || f.audits(t) != 1 {
 		t.Fatal("somebody without an account got a keyring, or the audit row is missing")
@@ -225,7 +224,7 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 	}
 
 	again := want
-	again.Carried, again.Unchanged, again.AtRisk = 0, 3, 1
+	again.Carried, again.Unchanged, again.AtRisk, again.Deletions = 0, 4, 1, 0
 	done := f.state(t)
 	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got != again || f.state(t) != done || f.audits(t) != 1 {
 		t.Fatalf("second run: %+v, %v", got, err)
@@ -288,13 +287,11 @@ func TestCarryKeyringsRefusals(t *testing.T) {
 	carryExec(t, f.restored, `DELETE FROM keyrings WHERE user_id=?`, f.people["newkey"].ID)
 	carryRing(t, f.old, f.people["newkey"], "c", "notes", "drive")
 
-	// Only people who are carried need a client: "later" and "binned" have the only keys for this one.
+	// Only people who are carried need a client: "later" has the only key for this one.
 	carryClient(t, f.old, "photos")
-	for _, who := range []string{"later", "binned"} {
-		carryExec(t, f.old, `INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES (?,?,'photos',1,?)`,
-			DefaultOrgID, f.people[who].ID, strings.Repeat("p", 80))
-	}
-	if got, err := f.carry(KeyringCarryOptions{DryRun: true}); err != nil || got.AppKeysLeft != 0 || got.Carried != 2 {
+	carryExec(t, f.old, `INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES (?,?,'photos',1,?)`,
+		DefaultOrgID, f.people["later"].ID, strings.Repeat("p", 80))
+	if got, err := f.carry(KeyringCarryOptions{DryRun: true}); err != nil || got.AppKeysLeft != 0 || got.Carried != 3 {
 		t.Fatalf("a client nobody carried needs: %+v, %v", got, err)
 	}
 	before = f.state(t)
@@ -310,7 +307,7 @@ func TestCarryKeyringsRefusals(t *testing.T) {
 	changed := carryRows(t, f.restored, f.people["changed"])
 	left := KeyringCarryOptions{WithoutClients: []string{"drive"}}
 	got, err := f.carry(left)
-	if err != nil || got.AppKeysLeft != 1 || got.OtherAccount != 1 || got.Carried != 1 || f.audits(t) != 1 {
+	if err != nil || got.AppKeysLeft != 1 || got.OtherAccount != 1 || got.Carried != 2 || f.audits(t) != 1 {
 		t.Fatalf("without a client: %+v, %v", got, err)
 	}
 	if rows := carryRows(t, f.restored, f.people["newkey"]); !strings.Contains(rows, "notes1") || strings.Contains(rows, "drive") || carryRows(t, f.restored, f.people["changed"]) != changed {
@@ -554,7 +551,7 @@ func TestCarryKeyringsKeepsTheTransferLimit(t *testing.T) {
 	f := newCarryFixture(t)
 	who := f.people["changed"]
 	carryExec(t, f.restored, `INSERT INTO keyring_transfer_ledger(org_id,user_id,id,created_at) VALUES (?,?,'used',?)`, DefaultOrgID, who.ID, time.Now().Unix())
-	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got.Carried != 2 {
+	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got.Carried != 3 {
 		t.Fatalf("%+v, %v", got, err)
 	}
 	if carryRows(t, f.restored, who) != carryRows(t, f.old, who) || countRows(t, f.restored, `SELECT COUNT(*) FROM keyring_transfer_ledger WHERE id='used'`) != 1 {

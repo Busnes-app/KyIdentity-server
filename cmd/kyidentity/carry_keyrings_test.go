@@ -77,14 +77,17 @@ func TestCarryKeyringsCommand(t *testing.T) {
 
 	confirm := []string{"--confirm", "localhost", "--reason", "restore-24-Dec"}
 	list := filepath.Join(t.TempDir(), "at-risk.tsv")
+	again := filepath.Join(t.TempDir(), "again.tsv")
 	refused := func(name, want string, args ...string) {
 		t.Helper()
-		out, err := carry(t, append(args, "--at-risk", list)...)
+		out, err := carry(t, append(args, "--at-risk", list, "--erase-again", again)...)
 		if !refusedWith(err, want) {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if _, statErr := os.Stat(list); !os.IsNotExist(statErr) {
-			t.Fatalf("%s left a list behind: %v", name, statErr)
+		for _, path := range []string{list, again} {
+			if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+				t.Fatalf("%s left a list behind: %v", name, statErr)
+			}
 		}
 		if out != "" || carried() != 0 {
 			t.Fatalf("%s: a refusal printed %q or changed the database", name, out)
@@ -158,20 +161,22 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	t.Cleanup(func() { carryKeyrings = (*store.Store).CarryKeyrings })
 	for _, end := range []error{store.ErrCarryUncertain, store.ErrCarryStale} {
 		carryKeyrings = func(_, _ *store.Store, _ *store.AuditEvent, opt store.KeyringCarryOptions) (store.KeyringCarryReport, error) {
-			return store.KeyringCarryReport{}, errors.Join(opt.AtRisk(nil), end)
+			return store.KeyringCarryReport{}, errors.Join(opt.AtRisk(nil), opt.EraseAgain(store.EraseAgainList{Restore: "1:2"}), end)
 		}
-		kept := filepath.Join(t.TempDir(), "kept.tsv")
-		if out, err := carry(t, append(confirm, "--at-risk", kept)...); !refusedWith(err, "run the same command again") || out != "" {
+		kept, keptAgain := filepath.Join(t.TempDir(), "kept.tsv"), filepath.Join(t.TempDir(), "again.tsv")
+		if out, err := carry(t, append(confirm, "--at-risk", kept, "--erase-again", keptAgain)...); !refusedWith(err, "run the same command again") || out != "" {
 			t.Fatalf("%v: %q, %v", end, out, err)
 		}
-		if _, err := os.Stat(kept); err != nil {
-			t.Fatal("the list is gone:", err)
+		for _, path := range []string{kept, keptAgain} {
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal("the list is gone:", err)
+			}
 		}
 	}
 	carryKeyrings = (*store.Store).CarryKeyrings
 
 	out, err = carry(t, confirm...)
-	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "here again: 1\nLet nobody") || !strings.Contains(out, "Done.") || carried() != 1 {
+	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "without a trace in the old database: 1\n") || !strings.Contains(out, "\nLet nobody") || !strings.Contains(out, "Done.") || carried() != 1 {
 		t.Fatalf("carry: %q, %v", out, err)
 	}
 	for _, secret := range []string{userID, "carried@", version, sealed, store.DefaultOrgID} {
