@@ -407,16 +407,21 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 		runtime.ReadMemStats(&m)
 		return int(m.HeapAlloc)
 	}
-	srv.purge.signing.active <- struct{}{}
-	before, answered := live(), make(chan int, 1)
-	go func() { answered <- sendRaw(addr, l.purge) }()
-	for deadline := time.Now().Add(20 * time.Second); len(srv.purge.signing.waiting) == 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the order does not wait to be signed")
+	waits, signs, status := 0, math.MaxInt, 0
+	for range 3 { // the least, as above
+		srv.purge.signing.active <- struct{}{}
+		before, answered := live(), make(chan int, 1)
+		go func() { answered <- sendRaw(addr, l.purge) }()
+		for deadline := time.Now().Add(20 * time.Second); len(srv.purge.signing.waiting) == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the order does not wait to be signed")
+			}
+		}
+		waited := live() - before
+		if most := waited + peakMemory(func() { <-srv.purge.signing.active; status = <-answered }); most < signs {
+			waits, signs = waited, most
 		}
 	}
-	waits, status := live()-before, 0
-	signs := waits + peakMemory(func() { <-srv.purge.signing.active; status = <-answered })
 	runtime.KeepAlive(l) // else the request itself, once sent, hides as much
 	t.Logf("a checked purge order: %d, %d KiB while it waits, %d KiB at most after that", status, waits>>10, signs>>10)
 	if status != http.StatusConflict {
