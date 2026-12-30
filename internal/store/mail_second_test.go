@@ -307,3 +307,26 @@ func TestSecondTriesAreForgotten(t *testing.T) {
 		t.Fatalf("columns %v %v", cols, err)
 	}
 }
+
+// A result that can't be recorded leaves the accepted send accepted, and nothing half kept.
+func TestAcceptedSendStaysAcceptedWithoutAResultRow(t *testing.T) {
+	f, cleanup := newSecondFixture(t)
+	defer cleanup()
+	mustExec(t, f.s, `INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,attempted,expires_at,next_at) VALUES('send','email',?,'dest',FALSE,'sealed',TRUE,?,0)`, f.user, rowTime().Add(time.Hour).Unix())
+	mustExec(t, f.s, `INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,outcome,at) VALUES('send','email',?,'dest','s','p',FALSE,'uncertain',?)`, f.user, rowTime().Unix())
+	mustExec(t, f.s, `ALTER TABLE mail_results RENAME TO mail_results_away`)
+	err := f.s.FinishEmailAttempt("send", "op", "recovery", false, &SecondMail{Proof: "proof", Sealed: "sealed"})
+	mustExec(t, f.s, `ALTER TABLE mail_results_away RENAME TO mail_results`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outcome string
+	if err := f.s.db.QueryRow(`SELECT outcome FROM recovery_sends WHERE id='send'`).Scan(&outcome); err != nil || outcome != "accepted" {
+		t.Fatalf("the send reads %q (%v)", outcome, err)
+	}
+	for _, table := range []string{"recovery_outbox", "mail_results", "mail_second_tries"} {
+		if n := countRows(t, f.s, `SELECT COUNT(*) FROM `+table); n != 0 {
+			t.Errorf("%s keeps %d rows", table, n)
+		}
+	}
+}
