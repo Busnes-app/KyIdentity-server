@@ -24,6 +24,8 @@ const (
 	SealHRWriteback = "hr_writeback"
 	// Pairing token ID. The pairing proof key; never legacy ciphertext.
 	SealPairingProof = "pairing_proof"
+	// Operation ID of a message whose code or link may be sent once more; never legacy ciphertext.
+	SealSecondMail = "second_mail"
 )
 
 // MailSettingKey is the system_settings row holding the sealed relay configuration.

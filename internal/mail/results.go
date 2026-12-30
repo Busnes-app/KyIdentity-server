@@ -29,19 +29,22 @@ const (
 // Kinds is every kind, for the metrics.
 var Kinds = []Kind{SignupCode, Recovery, PasswordReset, Invitation, DeletionCode, AccessRequest, Notice, Alert, Test}
 
+// CodeKinds is every kind with a code or link, the ones a second try is for.
+var CodeKinds = []Kind{SignupCode, Recovery, PasswordReset, Invitation, DeletionCode}
+
 // resultRecorder keeps the operation of an accepted message, so that its result is looked up.
 type resultRecorder interface {
-	RecordMailResult(kind, operation string) error
+	RecordMailResult(kind, operation string, second *store.SecondMail) error
 }
 
 var _ resultRecorder = (*store.Store)(nil)
 
 // record never fails the send: the message is on its way.
-func (s *Settings) record(kind Kind, operation string) {
+func (s *Settings) record(kind Kind, operation string, second *store.SecondMail) {
 	if s.results == nil {
 		return
 	}
-	if err := s.results.RecordMailResult(string(kind), operation); err != nil {
+	if err := s.results.RecordMailResult(string(kind), operation, second); err != nil {
 		log.Printf("email: %s: its result won't be looked up: %v", operation, err)
 	}
 }

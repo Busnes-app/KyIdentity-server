@@ -119,7 +119,7 @@ describe('guided steps', () => {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(refused).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(refused).toHaveBeenCalledTimes(1);
+      expect(refused.mock.calls).toEqual([[false]]);
       expect(request).toHaveBeenCalledTimes(3);
       expect(request.mock.calls[0][0]).toBe('/api/onboarding/recovery/mail');
 
@@ -136,6 +136,12 @@ describe('guided steps', () => {
       reply(answer('undelivered'));
       await vi.advanceTimersByTimeAsync(60_000);
       expect(refused).toHaveBeenCalledTimes(1);
+
+      // Sent again another way: the page says so, once.
+      request.mockResolvedValueOnce(answer('sent_again'));
+      onMailRefused(refused);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refused.mock.calls).toEqual([[false], [true]]);
 
       // Without a result it ends after 15 minutes.
       request.mockClear();

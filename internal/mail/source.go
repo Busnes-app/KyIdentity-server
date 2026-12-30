@@ -17,7 +17,7 @@ type Source func() (*Settings, error)
 // with are kept in s, when s is the store.
 func RuntimeSource(s store.Settings, key []byte, hosted bool, deployment string, email *TwilioEmail) Source {
 	if email != nil {
-		settings := &Settings{From: email.from.String(), email: email}
+		settings := &Settings{From: email.from.String(), email: email, second: email.Second(key)}
 		settings.results, _ = s.(resultRecorder)
 		return func() (*Settings, error) { return settings, nil }
 	}
@@ -33,7 +33,14 @@ func DeploymentEmail(c *config.EmailConfig, issuer string) (*TwilioEmail, error)
 	if c == nil {
 		return nil, nil
 	}
-	return NewTwilioEmail(c.KeySID, c.Secret(), c.From, issuer, nil)
+	email, err := NewTwilioEmail(c.KeySID, c.Secret(), c.From, issuer, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := email.SetFallback(c.FallbackSMTP(), c.FallbackDKIM(), nil); err != nil {
+		return nil, err
+	}
+	return email, nil
 }
 
 func ParseHostedSMTP(raw string) (*Settings, error) {

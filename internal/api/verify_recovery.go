@@ -44,8 +44,10 @@ func (s *Server) sendEmail(ctx context.Context, m store.RecoveryMessage, env rec
 	if err := s.store.BeginEmailAttempt(m.ID); err != nil {
 		return
 	}
-	sub, err := s.email.Submit(ctx, mail.Delivery{ID: m.ID, To: env.To, Subject: env.Subject, Body: env.Body})
-	if finishErr := s.store.FinishEmailAttempt(m.ID, sub.OperationID, string(cmp.Or(env.Kind, mail.Recovery)), errors.Is(err, mail.ErrEmailRefused)); finishErr != nil {
+	delivery := mail.Delivery{ID: m.ID, To: env.To, Subject: env.Subject, Body: env.Body}
+	sub, err := s.email.Submit(ctx, delivery)
+	second := s.second.Seal(sub.OperationID, env.Proof, delivery)
+	if finishErr := s.store.FinishEmailAttempt(m.ID, sub.OperationID, string(cmp.Or(env.Kind, mail.Recovery)), errors.Is(err, mail.ErrEmailRefused), second); finishErr != nil {
 		log.Print("recovery delivery: cannot record an email outcome")
 	}
 	if err != nil {

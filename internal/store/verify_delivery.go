@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
@@ -228,9 +229,26 @@ func (s *Store) BeginEmailAttempt(id string) error {
 	})
 }
 
+// tryMailResultTx is recordMailResult, but when only that fails the rest of tx stays: the message is
+// out, whether or not its result can be looked up.
+func tryMailResultTx(tx *sql.Tx, kind, operation string, second *SecondMail) error {
+	if _, err := tx.Exec(`SAVEPOINT mail_result`); err != nil {
+		return err
+	}
+	if err := recordMailResult(tx, kind, operation, second); err != nil {
+		log.Print("email results: cannot record an accepted message")
+		if _, err := tx.Exec(`ROLLBACK TO SAVEPOINT mail_result`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`RELEASE SAVEPOINT mail_result`)
+	return err
+}
+
 // FinishEmailAttempt records the outcome: an operation ID clears the message and is kept
-// to look its result up, a refusal requeues it, and anything else leaves it held.
-func (s *Store) FinishEmailAttempt(id, operation, kind string, refused bool) error {
+// to look its result up, a refusal requeues it, and anything else leaves it held. second is as for
+// RecordMailResult.
+func (s *Store) FinishEmailAttempt(id, operation, kind string, refused bool, second *SecondMail) error {
 	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
 		outcome := "uncertain"
 		if refused {
@@ -245,7 +263,7 @@ func (s *Store) FinishEmailAttempt(id, operation, kind string, refused bool) err
 		switch outcome {
 		case "accepted":
 			if _, err = tx.Exec(`DELETE FROM recovery_outbox WHERE id=? AND attempted`, id); err == nil {
-				err = recordMailResult(tx, kind, operation)
+				err = tryMailResultTx(tx, kind, operation, second)
 			}
 		case "refused":
 			_, err = tx.Exec(`UPDATE recovery_outbox SET attempted=FALSE,next_at=? WHERE id=? AND attempted`, now.Add(time.Minute).Unix(), id)

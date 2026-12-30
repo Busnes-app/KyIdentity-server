@@ -102,10 +102,10 @@ export const guided = {
     const v = await send('recovery/start', { kind, contact, delivery });
     return isRecord(v) && v.call === true;
   },
-  /** What became of the mail with the code; '' while that isn't known. */
+  /** What became of the mail with the code; '' while that isn't known, 'sent_again' after a second try. */
   mailResult: async () => {
     const v = await send('recovery/mail');
-    return isRecord(v) && (v.result === 'delivered' || v.result === 'undelivered') ? v.result : '';
+    return isRecord(v) && (v.result === 'delivered' || v.result === 'undelivered' || v.result === 'sent_again') ? v.result : '';
   },
   verifyCode: (code: string) => step('recovery/verify', { code }),
   passkeyBegin: async () => parseBeginRegistration(await send('passkey/begin', {})),
@@ -129,7 +129,7 @@ export const guided = {
 
 /** Calls refused if the mail with the code is, while a page waits for that code; returns how to
  *  stop. Asks every 10 seconds, for 15 minutes at most. */
-export function onMailRefused(refused: () => void) {
+export function onMailRefused(refused: (sentAgain: boolean) => void) {
   let left = 90;
   let over = false;
   const stop = () => { over = true; clearInterval(timer); };
@@ -138,7 +138,7 @@ export function onMailRefused(refused: () => void) {
     guided.mailResult().then((result) => {
       if (over || !result) return;
       stop();
-      if (result === 'undelivered') refused();
+      if (result !== 'delivered') refused(result === 'sent_again');
     }, () => { /* the next one may work */ });
   }, 10_000);
   return stop;

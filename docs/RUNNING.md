@@ -371,7 +371,8 @@ The hosted build (Krotri) refuses every push relay: it starts only with `PUSH_RE
 ### Hosted Twilio Email
 
 The hosted build sends all system mail (verification and account links, recovery codes and
-notices, security and erasure notices) through Twilio Email, never SMTP. Mount three
+notices, security and erasure notices) through Twilio Email. SMTP is used only for the optional
+[second try](#second-try-over-smtp). Mount three
 Secret files and name them in `KYIDENTITY_EMAIL_KEY_SID_FILE` (the `SK…` API key SID),
 `KYIDENTITY_EMAIL_KEY_SECRET_FILE` (its secret) and `KYIDENTITY_EMAIL_FROM_FILE` (a sender
 with a display name, such as `Krotri <no-reply@krotri.app>`). Each file is `0400` or `0440`,
@@ -385,12 +386,39 @@ every replica; they are part of the [shared configuration](#shared-configuration
 Each message goes out as plain text and as HTML with the same text. The HTML part loads nothing
 from elsewhere and links only to addresses under `KYIDENTITY_ISSUER_URL`.
 
-Each message is posted once, with no retry. A queued recovery email is marked attempted
+Each message is posted to Twilio once, with no retry. A queued recovery email is marked attempted
 before the post: a refusal returns it to the queue, an unknown outcome stays held and raises
 the recovery outage alert, and an accepted one keeps its Twilio operation ID. Other mail is
 sent on request, and the log names only the delivery and operation IDs. KyIdentity then
 looks up [what became of each message](VERIFY-RECOVERY.md#what-became-of-a-message). It does not read
 Twilio's spam reports; an operator handles them, see [Native Twilio Email](VERIFY-RECOVERY.md#native-twilio-email-transport-boundary-not-rollout-approval).
+
+#### Second try over SMTP
+
+Off unless configured. With `KYIDENTITY_EMAIL_FALLBACK_SMTP_FILE` and
+`KYIDENTITY_EMAIL_FALLBACK_DKIM_FILE`, a message with a code or link that Twilio reports as not
+delivered is sent [once more](VERIFY-RECOVERY.md#second-try) through your own outgoing mail
+server. Set both or neither. Each is a Secret file (`0400` or `0440`, at most 8 KiB), the same on
+every replica, with one JSON object. The SMTP file has the format of `KYIDENTITY_HOSTED_SMTP_FILE`,
+which stays refused beside Twilio Email:
+
+| Field | Content |
+|---|---|
+| `host`, `port` | the mail server; its certificate must carry this name |
+| `security` | `tls` (from the first byte, usually port 465) or `starttls` (usually 587); nothing without TLS |
+| `username`, `password` | the login, required; the server must offer `AUTH PLAIN` |
+| `from` | the sender with a display name; the envelope takes its address |
+
+KyIdentity signs these messages itself. The DKIM file:
+
+| Field | Content |
+|---|---|
+| `domain` | the domain of `from` |
+| `selector` | the public key is the TXT record `<selector>._domainkey.<domain>` |
+| `private_key` | an RSA key of at least 2048 bits, PKCS #8 in PEM (`BEGIN PRIVATE KEY`) |
+
+The certificate is always checked against the system's certificate authorities. One file without
+the other, and an unknown or missing field, stop the start.
 
 ### Erasure signing keys (hosted)
 
@@ -655,6 +683,8 @@ except the last one:
 - `kyidentity_mail_results_within{kind,result,seconds}`: how many of the delivered and
   undelivered ones had that result within 60, 120, 300, 900 and 3600 seconds after sending.
   It shows when KyIdentity learned of it, which is at one of its checks.
+- `kyidentity_mail_second_tries{kind,result}`: second tries of the last 24 hours (`trying`,
+  `sent`, `failed`, `skipped`), only with a [second way](#second-try-over-smtp).
 - `kyidentity_mail_result_checks_failing`: 1 while this replica can't look results up,
   because Twilio refuses the key or hasn't answered for 15 minutes.
 

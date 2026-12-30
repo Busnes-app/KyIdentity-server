@@ -320,7 +320,7 @@ type resultsForTest struct {
 	got []string
 }
 
-func (r *resultsForTest) RecordMailResult(kind, operation string) error {
+func (r *resultsForTest) RecordMailResult(kind, operation string, _ *store.SecondMail) error {
 	r.got = append(r.got, kind+" "+operation)
 	return errors.New("the store is down")
 }

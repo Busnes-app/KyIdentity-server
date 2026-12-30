@@ -54,6 +54,7 @@ var restoredCleared = []string{
 	"sync_delivery_attempts",
 	"recovery_proofs",
 	"recovery_outbox",
+	"mail_second_tries",
 }
 
 const restoredReason = "superseded by a restore; reconcile the connector to re-derive the work"

@@ -12,7 +12,7 @@ import (
 
 func recordResult(t *testing.T, s *Store, kind, operation string, age int) {
 	t.Helper()
-	if err := s.RecordMailResult(kind, operation); err != nil {
+	if err := s.RecordMailResult(kind, operation, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE mail_results SET sent_at=unixepoch()-?, next_check=unixepoch()-? WHERE operation_id=?`, age, 1, operation); err != nil {
@@ -24,7 +24,7 @@ func recordResult(t *testing.T, s *Store, kind, operation string, age int) {
 func TestMailResultClaimSetsTheNextCheck(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
-	if err := s.RecordMailResult("notice", "op"); err != nil {
+	if err := s.RecordMailResult("notice", "op", nil); err != nil {
 		t.Fatal(err)
 	}
 	if op, _, err := s.ClaimMailResult(); err != nil || op != "" {
@@ -46,10 +46,10 @@ func TestMailResultClaimSetsTheNextCheck(t *testing.T) {
 			t.Fatalf("at %d s claimed twice: %q %v", tc.age, op, err)
 		}
 	}
-	if err := s.FinishMailResult("op", MailUndelivered); err != nil {
+	if _, err := s.FinishMailResult("op", MailUndelivered, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishMailResult("op", MailDelivered); err != nil {
+	if _, err := s.FinishMailResult("op", MailDelivered, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE mail_results SET next_check=0`); err != nil {
@@ -117,7 +117,7 @@ func TestMailResultCountsAndTimes(t *testing.T) {
 		if m.result == "" {
 			continue
 		}
-		if err := s.FinishMailResult(op, m.result); err != nil {
+		if _, err := s.FinishMailResult(op, m.result, false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.db.Exec(`UPDATE mail_results SET result_at=sent_at+? WHERE operation_id=?`, m.took, op); err != nil {
@@ -161,7 +161,7 @@ func TestRestoreClosesOpenMailResults(t *testing.T) {
 	defer cleanup()
 	recordResult(t, s, "recovery", "open", 60)
 	recordResult(t, s, "recovery", "refused", 60)
-	if err := s.FinishMailResult("refused", MailUndelivered); err != nil {
+	if _, err := s.FinishMailResult("refused", MailUndelivered, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
@@ -185,14 +185,14 @@ func TestUndeliveredMailAlertIsNeverMailed(t *testing.T) {
 	}
 	recordResult(t, s, "recovery", "op", 60)
 	recordResult(t, s, "recovery", "op2", 60)
-	if err := s.FinishMailResult("op2", MailUnknown); err != nil {
+	if _, err := s.FinishMailResult("op2", MailUnknown, false); err != nil {
 		t.Fatal(err)
 	}
 	evaluateLater(t, s)
 	if got := openAlerts(t, s); len(got) != 0 {
 		t.Fatalf("alert before a refusal: %+v", got)
 	}
-	if err := s.FinishMailResult("op", MailUndelivered); err != nil {
+	if _, err := s.FinishMailResult("op", MailUndelivered, false); err != nil {
 		t.Fatal(err)
 	}
 	evaluateLater(t, s)

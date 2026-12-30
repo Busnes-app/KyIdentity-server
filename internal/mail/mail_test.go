@@ -31,6 +31,7 @@ type fakeSMTP struct {
 	starttls bool
 	mu       sync.Mutex
 	auth     string
+	hello    string
 	from, to string
 	data     string
 }
@@ -84,6 +85,9 @@ func (f *fakeSMTP) serve() {
 		up := strings.ToUpper(cmd)
 		switch {
 		case strings.HasPrefix(up, "EHLO"):
+			f.mu.Lock()
+			f.hello = cmd
+			f.mu.Unlock()
 			if f.starttls && !f.implicit {
 				write("250-fake")
 				write("250-STARTTLS")

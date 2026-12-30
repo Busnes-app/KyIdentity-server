@@ -174,8 +174,8 @@ resubmits while polling. `COMPLETED` does **not** mean delivered. Templates are 
 message content is supplied separately as recipient variables, with HTML text escaped.
 
 The hosted build sends system mail only through this adapter, configured by three Secret
-files ([RUNNING.md](RUNNING.md#hosted-twilio-email)); it refuses to start without them and
-never falls back to SMTP. Self-hosted SMTP is unchanged. The recovery queue uses each
+files ([RUNNING.md](RUNNING.md#hosted-twilio-email)); it refuses to start without them. SMTP is
+used only for the [second try](#second-try), if one is configured. Self-hosted SMTP is unchanged. The recovery queue uses each
 message's ID as the delivery ID, marks it attempted before the POST, and stores the operation
 ID on its send reservation. An operation ID cannot deduplicate a POST whose response was lost,
 so an uncertain message stays held, never resubmitted. Other system mail is one POST per
@@ -204,7 +204,29 @@ show up in three places:
 - the guided sign-up page, which tells its holder that the address did not accept the code.
 
 The pages for a forgotten password show nothing of this, because the answer would tell
-whether an account exists. Nothing is sent again, and no contact or account changes.
+whether an account exists. No contact or account changes.
+
+### Second try
+
+If the deployment [names an SMTP server for it](RUNNING.md#second-try-over-smtp), KyIdentity sends
+a message once more over SMTP when all of this holds:
+
+- Twilio's result is **undelivered**. While it is open or unknown, nothing is sent.
+- The message has a code or link: sign-up code, recovery link, password reset, invitation or
+  deletion code. Notices are not repeated.
+- The code or link still works for at least 3 minutes. It is the same one with the same expiry,
+  and the message says that there is no extra time. A deletion code also ends when its organisation,
+  account holder or their address changes.
+- The day's limit for mail is not used up; a second try counts towards it.
+
+One replica gets the message from the database, and only once: if it stops in the middle, or
+the SMTP server refuses, also for a limit of its own, there is no third try. The guided sign-up page says that the code was
+sent again.
+
+Until then the table `mail_second_tries` keeps the message encrypted, address included, with the
+hash of its code or link. Both are deleted when the message arrived, was sent again, or stays
+without a result, and within a minute after its code or link was used or replaced, or stopped working. A
+restore deletes them too. The row itself goes after 7 days with the result.
 
 Twilio's current settings documentation describes bounce and spam-report forwarding
 **by email**, not an authenticated HTTP event webhook. Its suppression guide documents
