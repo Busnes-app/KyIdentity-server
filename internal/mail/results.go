@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -47,14 +48,15 @@ func (s *Settings) record(kind Kind, operation string) {
 
 // Result is what the counters of a message to one recipient say: MailUndelivered, MailDelivered,
 // or "" while Twilio doesn't know yet. Only these counters decide: the status COMPLETED and the
-// counter "sent" also stand for a message that was refused.
+// counter "sent" also stand for a message that was refused. "opened" is there only with open
+// tracking, so it counts just where the others say nothing.
 func (o EmailOperation) Result() string {
 	switch {
 	case o.Stats == nil:
 		return ""
 	case o.Stats.Undelivered > 0 || o.Stats.Failed > 0:
 		return store.MailUndelivered
-	case o.Stats.Delivered > 0:
+	case o.Stats.Delivered > 0 || o.Stats.Opened > 0:
 		return store.MailDelivered
 	}
 	return ""
@@ -65,6 +67,22 @@ type ReadError struct {
 	Status int
 	// RetryAfter is how long Twilio asks to wait, 0 when it doesn't say.
 	RetryAfter time.Duration
+}
+
+// retryAfter reads a Retry-After header, seconds or a date. More than MailResultWait is cut to
+// that: by then no message is asked about any more, and one bad answer can't end the reads.
+func retryAfter(header string) time.Duration {
+	wait := store.MailResultWait
+	if seconds, err := strconv.ParseInt(header, 10, 64); err == nil {
+		if seconds < int64(wait/time.Second) {
+			wait = time.Duration(seconds) * time.Second
+		}
+	} else if at, err := http.ParseTime(header); err == nil {
+		wait = min(wait, time.Until(at))
+	} else {
+		return 0
+	}
+	return max(wait, 0)
 }
 
 func (e *ReadError) Error() string {

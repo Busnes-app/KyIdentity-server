@@ -30,7 +30,7 @@ func TestMailResultClaimSetsTheNextCheck(t *testing.T) {
 	if op, _, err := s.ClaimMailResult(); err != nil || op != "" {
 		t.Fatalf("claimed %q right after sending: %v", op, err)
 	}
-	for _, tc := range []struct{ age, next int }{{20, 40}, {41, 60}, {61, 120}, {121, 300}, {301, 900}, {901, 4501}, {86400, 90000}} {
+	for _, tc := range []struct{ age, next int }{{20, 40}, {41, 60}, {61, 120}, {121, 300}, {301, 900}, {901, 4501}, {82700, 86300}, {83700, 86400}, {86390, 86400}, {86400, 90000}} {
 		if _, err := s.db.Exec(`UPDATE mail_results SET sent_at=unixepoch()-?, next_check=unixepoch()`, tc.age); err != nil {
 			t.Fatal(err)
 		}

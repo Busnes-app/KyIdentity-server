@@ -251,7 +251,8 @@ func TestOperationResultUsesOnlyTheCounters(t *testing.T) {
 		{`"status":"COMPLETED","stats":{"total":1,"recipients":0,"sent":1,"undelivered":1,"delivered":0,"failed":0,"attempts":0,"canceled":0,"opened":0,"queued":0,"scheduled":0}`, "undelivered"},
 		{`"status":"COMPLETED","stats":{"total":1,"sent":1,"failed":1}`, "undelivered"},
 		{`"status":"PROCESSING","stats":{"total":1,"sent":1,"delivered":1}`, "delivered"},
-		{`"status":"COMPLETED","stats":{"total":1,"sent":1,"opened":1}`, ""},
+		{`"status":"COMPLETED","stats":{"total":1,"sent":1,"opened":1}`, "delivered"},
+		{`"status":"COMPLETED","stats":{"total":1,"sent":1,"undelivered":1,"opened":1}`, "undelivered"},
 		{`"status":"COMPLETED","stats":{"total":1,"canceled":1}`, ""},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -275,6 +276,22 @@ func pollForTest(t *testing.T, server *httptest.Server) (EmailOperation, error) 
 	return sender.Poll(t.Context(), operationForTest)
 }
 
+// The date form counts from now, and the longest wait is the one the results are asked for.
+func TestRetryAfterReadsADate(t *testing.T) {
+	at := func(d time.Duration) time.Duration {
+		return retryAfter(time.Now().Add(d).UTC().Format(http.TimeFormat))
+	}
+	if got := at(2 * time.Hour); got < 2*time.Hour-5*time.Second || got > 2*time.Hour {
+		t.Errorf("in two hours: %v", got)
+	}
+	if got := at(-time.Hour); got != 0 {
+		t.Errorf("an hour ago: %v", got)
+	}
+	if got := at(1000 * time.Hour); got != 24*time.Hour {
+		t.Errorf("far away: %v", got)
+	}
+}
+
 func TestPollNamesARefusedRead(t *testing.T) {
 	for _, tc := range []struct {
 		status  int
@@ -283,7 +300,7 @@ func TestPollNamesARefusedRead(t *testing.T) {
 		refused bool
 	}{
 		{401, "", 0, true}, {403, "", 0, true}, {404, "", 0, false}, {500, "", 0, false},
-		{429, "120", 2 * time.Minute, false}, {429, "999999999", time.Hour, false}, {429, "-5", 0, false}, {429, "soon", 0, false},
+		{429, "120", 2 * time.Minute, false}, {429, "7200", 2 * time.Hour, false}, {429, "99999999999999999999", 0, false}, {429, "999999999", 24 * time.Hour, false}, {429, "-5", 0, false}, {429, "soon", 0, false},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", tc.after)
