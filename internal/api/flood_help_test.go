@@ -19,11 +19,14 @@ import (
 	"time"
 )
 
+// oneSlot is a server with a single slot, so one request that keeps it stops every other. The
+// tests come from many addresses, through a trusted proxy.
 func oneSlot(c *config.Config) {
 	c.PostgresPools.MaxOpen = 1
 	c.TrustedProxyCIDRs, c.ForwardedHeader = []string{"127.0.0.1/32"}, "X-Forwarded-For"
 }
 
+// listen serves s, with its timeouts, on a loopback port.
 func listen(t *testing.T, s *http.Server) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -53,6 +56,7 @@ func callAt(t *testing.T, addr, ip, method, path, body string) (*http.Response, 
 	return res, string(got)
 }
 
+// wireRequest is a whole request, to be written to a connection as it is.
 func wireRequest(ip, method, path string, body []byte, headers http.Header) []byte {
 	h := headers.Clone()
 	if h == nil {
@@ -70,6 +74,8 @@ func wireRequest(ip, method, path string, body []byte, headers http.Header) []by
 	return b.Bytes()
 }
 
+// sendRaw writes a request, in parts, on a new connection and returns the status of its answer, 0
+// without one.
 func sendRaw(addr string, req ...[]byte) int {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -89,6 +95,8 @@ func sendRaw(addr string, req ...[]byte) int {
 	return res.StatusCode
 }
 
+// largestRequests are the requests that take the most memory, by kind, as they go over a
+// connection. Each call makes new ones, since a record entry is good once.
 type largestRequests struct {
 	ordinary, form, purge []byte
 	entry                 func() []byte

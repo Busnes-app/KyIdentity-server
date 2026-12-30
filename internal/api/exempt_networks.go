@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"net/netip"
@@ -58,10 +60,20 @@ func (m *MiddlewareManager) reloadExemptNetworks(startup bool) {
 // 9,999 at which unowned ones start being reclaimed.
 const officeBudget = 300
 
-// officeIP reports whether the request comes from a listed office network. It matches
+// officeIP reports whether the request comes from a listed office network that is exempt
+// before any account is known. On a multi-tenant install none is: the address says nothing
+// about whose sign-in it is, so only allowSecondFactor exempts anyone there.
+func (m *MiddlewareManager) officeIP(r *http.Request) (netip.Addr, *netallow.List, bool) {
+	if m.multiTenant {
+		return netip.Addr{}, nil, false
+	}
+	return m.listedIP(r)
+}
+
+// listedIP reports whether the request comes from a listed office network. It matches
 // ClientIP, so a forged forwarding header from an untrusted peer, or one prepended to a
 // trusted proxy's chain, claims nothing.
-func (m *MiddlewareManager) officeIP(r *http.Request) (netip.Addr, *netallow.List, bool) {
+func (m *MiddlewareManager) listedIP(r *http.Request) (netip.Addr, *netallow.List, bool) {
 	cur := m.exempt.Load()
 	if cur == nil {
 		return netip.Addr{}, nil, false
@@ -76,20 +88,74 @@ func (m *MiddlewareManager) officeIP(r *http.Request) (netip.Addr, *netallow.Lis
 // with replicas it is one database bucket all of them spend from. Only per-IP limits come
 // here: per-account lockouts, MFA and instance-wide budgets still apply.
 func (m *MiddlewareManager) allowPerIP(r *http.Request, bucket string, maxTokens, refillRate float64) bool {
-	if addr, list, ok := m.officeIP(r); ok && m.allowRateLimit(bucket+":office", officeBudget, officeBudget/60.0) {
-		list.Exempt(addr) // counted only when the per-IP limit was actually skipped
-		return true
+	addr, list, ok := m.officeIP(r)
+	return ok && m.spendOffice(addr, list, bucket) || m.allowRateLimit(bucket+":"+m.rateLimitIP(r), maxTokens, refillRate)
+}
+
+func (m *MiddlewareManager) spendOffice(addr netip.Addr, list *netallow.List, bucket string) bool {
+	if !m.allowRateLimit(bucket+":office", officeBudget, officeBudget/60.0) {
+		return false
 	}
-	return m.allowRateLimit(bucket+":"+m.rateLimitIP(r), maxTokens, refillRate)
+	list.Exempt(addr) // counted only when the per-IP limit was actually skipped
+	return true
+}
+
+// allowSecondFactor is allowPerIP for a second-factor route whose body carries the mfaToken
+// the server issued after the password. On a multi-tenant install a listed network is exempt
+// only when that token names a staff account; any other token, or none, spends the per-IP
+// bucket as from an unlisted address. All listed networks share one allowance of lookups per
+// bucket and process, so made-up tokens cannot buy unlimited reads, from however many
+// addresses; once it is spent, staff meet the per-IP limit too.
+func (m *MiddlewareManager) allowSecondFactor(r *http.Request, bucket string, maxTokens, refillRate float64) bool {
+	if m.multiTenant {
+		if addr, list, ok := m.listedIP(r); ok && m.staffToken != nil {
+			if token := peekMFAToken(r); token != "" &&
+				m.allowLocal(bucket+":office_lookup", officeBudget, officeBudget/60.0, m.now()) &&
+				m.staffToken(token) && m.spendOffice(addr, list, bucket) {
+				return true
+			}
+		}
+	}
+	return m.allowPerIP(r, bucket, maxTokens, refillRate)
+}
+
+// peekMFAToken reads mfaToken from the JSON body as the second-factor handlers do, and
+// leaves the body as it was for them.
+func peekMFAToken(r *http.Request) string {
+	if r.Body == nil {
+		return ""
+	}
+	body := r.Body
+	head, _ := io.ReadAll(io.LimitReader(body, 64<<10)) // the handler meets the same error
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), body), body}
+	var req struct {
+		MFAToken string `json:"mfaToken"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(head)).Decode(&req); err != nil {
+		return ""
+	}
+	return req.MFAToken
 }
 
 // RateLimitExemptible is RateLimit through allowPerIP. Use it only for a per-IP limit on
 // a sign-in route that a per-account or per-token bound, reserved before the proof is
 // checked, still guards.
 func (m *MiddlewareManager) RateLimitExemptible(bucket string, maxTokens, refillRate float64) func(http.Handler) http.Handler {
+	return m.rateLimitBy(m.allowPerIP, bucket, maxTokens, refillRate)
+}
+
+// RateLimitSecondFactor is RateLimitExemptible through allowSecondFactor.
+func (m *MiddlewareManager) RateLimitSecondFactor(bucket string, maxTokens, refillRate float64) func(http.Handler) http.Handler {
+	return m.rateLimitBy(m.allowSecondFactor, bucket, maxTokens, refillRate)
+}
+
+func (m *MiddlewareManager) rateLimitBy(allow func(*http.Request, string, float64, float64) bool, bucket string, maxTokens, refillRate float64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !m.allowPerIP(r, bucket, maxTokens, refillRate) {
+			if !allow(r, bucket, maxTokens, refillRate) {
 				http.Error(w, `{"error":"rate_limit_exceeded","error_description":"Too many requests"}`, http.StatusTooManyRequests)
 				return
 			}
