@@ -440,3 +440,107 @@ func TestAuthorizationRateLimitCookiesCannotExhaustSharedMap(t *testing.T) {
 		t.Fatalf("new source could not attempt login: %d %s", r.Code, r.Body.String())
 	}
 }
+
+// Cancelling sends the browser back to the application that asked, with the error and its
+// state. The address comes from the stored request alone.
+func TestCancelInteractionReturnsToApplication(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	const (
+		web    = "https://app.example/cb?keep=1"
+		native = "https://app.example/auth/android/callback"
+		scheme = "com.example.app:/cb"
+		script = "javascript://app.example/%0aalert(1)"
+	)
+	newClient(t, db, "app", []string{web, native, scheme, script}, []string{"openid"})
+	rawDB := rawWriter(t, srv)
+	defer rawDB.Close()
+	begin := func(t *testing.T, browser func(string, string, any) *httptest.ResponseRecorder, redirectURI string) string {
+		t.Helper()
+		q, _ := testHandoffQuery("app", redirectURI, "")
+		q.Set("state", "a state&more")
+		r := browser("GET", "/oauth/authorize?"+q.Encode(), nil)
+		location, _ := url.Parse(r.Header().Get("Location"))
+		raw := location.Query().Get("interaction")
+		if r.Code != http.StatusFound || raw == "" {
+			t.Fatalf("begin: %d %s", r.Code, r.Body.String())
+		}
+		return raw
+	}
+	type answer struct {
+		Success        bool   `json:"success"`
+		ReturnTo       string `json:"returnTo"`
+		NativeCallback bool   `json:"nativeCallback"`
+	}
+	cancel := func(t *testing.T, browser func(string, string, any) *httptest.ResponseRecorder, raw string) answer {
+		t.Helper()
+		// The extra fields try to choose the destination; they are not read.
+		r := browser("POST", "/api/auth/authorization/cancel", map[string]string{"interaction": raw,
+			"redirect_uri": "https://evil.example/", "returnTo": "https://evil.example/", "state": "evil"})
+		var a answer
+		if err := json.Unmarshal(r.Body.Bytes(), &a); r.Code != http.StatusOK || err != nil || !a.Success {
+			t.Fatalf("cancel: %d %s", r.Code, r.Body.String())
+		}
+		return a
+	}
+	stays := func(t *testing.T, a answer) {
+		t.Helper()
+		if a.ReturnTo != "" || a.NativeCallback {
+			t.Fatalf("returned to %q", a.ReturnTo)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, uri string
+		native    bool
+	}{{"web app", web, false}, {"app link", native, true}, {"custom scheme", scheme, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			browser := interactionBrowser(t, srv)
+			raw := begin(t, browser, tc.uri)
+			a := cancel(t, browser, raw)
+			got, err := url.Parse(a.ReturnTo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := got.Query()
+			if q.Get("error") != "access_denied" || q.Get("state") != "a state&more" || q.Get("code") != "" || a.NativeCallback != tc.native {
+				t.Fatalf("answer: %+v", a)
+			}
+			want, _ := url.Parse(tc.uri)
+			if got.Scheme != want.Scheme || got.Host != want.Host || got.Path != want.Path || q.Get("keep") != want.Query().Get("keep") {
+				t.Fatalf("returned to %q, want %q", a.ReturnTo, tc.uri)
+			}
+			stays(t, cancel(t, browser, raw)) // spent
+		})
+	}
+	t.Run("script address", func(t *testing.T) {
+		browser := interactionBrowser(t, srv)
+		stays(t, cancel(t, browser, begin(t, browser, script)))
+	})
+	t.Run("unknown and expired", func(t *testing.T) {
+		browser := interactionBrowser(t, srv)
+		stays(t, cancel(t, browser, strings.Repeat("0", 64)))
+		raw := begin(t, browser, web)
+		if _, err := rawDB.Exec(`UPDATE authorization_interactions SET expires_at=? WHERE hash=?`, time.Now().UTC().Add(-time.Second), crypto.HashSHA256(raw)); err != nil {
+			t.Fatal(err)
+		}
+		stays(t, cancel(t, browser, raw))
+	})
+	t.Run("another browser", func(t *testing.T) {
+		browser := interactionBrowser(t, srv)
+		raw := begin(t, browser, web)
+		stays(t, cancel(t, interactionBrowser(t, srv), raw))
+		if a := cancel(t, browser, raw); a.ReturnTo == "" {
+			t.Fatal("another browser cancelled this one's sign-in")
+		}
+	})
+	t.Run("address no longer registered", func(t *testing.T) {
+		browser := interactionBrowser(t, srv)
+		raw := begin(t, browser, web)
+		if _, err := rawDB.Exec(`UPDATE oauth_clients SET redirect_uris_json=? WHERE id=?`, `["https://app.example/other"]`, "app"); err != nil {
+			t.Fatal(err)
+		}
+		stays(t, cancel(t, browser, raw))
+	})
+}

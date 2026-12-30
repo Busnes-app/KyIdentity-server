@@ -311,6 +311,8 @@ for each authorization request. A positive `max_age` (whole seconds, at most
 2147483647) limits password age at authorization and again when the code is exchanged.
 `prompt=none` never opens a login screen; missing or insufficient authentication returns
 `login_required` to the validated redirect URI with the original state.
+When the person chooses **Cancel sign-in**, the redirect URI gets `error=access_denied`
+with the original state. Show a way to try again; do not start another sign-in by itself.
 
 `acr_values` supports `urn:kysignon:acr:password` and `urn:kysignon:acr:mfa`.
 The first value is the requested minimum; MFA can satisfy password assurance.

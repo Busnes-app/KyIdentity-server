@@ -151,9 +151,15 @@ func (s *Store) GetAuthorizationInteraction(hash, browserHash string) (*Authoriz
 	return i, err
 }
 
-func (s *Store) CancelAuthorizationInteraction(hash, browserHash string) error {
-	_, err := s.db.Exec(`DELETE FROM authorization_interactions WHERE hash=? AND browser_hash=?`, hash, browserHash)
-	return err
+// CancelAuthorizationInteraction drops the interaction and reports whether it was still there:
+// false when a code issued first, or another cancellation, already took it.
+func (s *Store) CancelAuthorizationInteraction(hash, browserHash string) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM authorization_interactions WHERE hash=? AND browser_hash=?`, hash, browserHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // RecordInteractionPassword notes that userID's password verified during this interaction,

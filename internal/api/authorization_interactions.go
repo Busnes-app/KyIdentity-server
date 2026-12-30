@@ -127,6 +127,44 @@ func (h *OAuthHandler) beginKeyringHandoff(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, "/keyring-handoff?interaction="+raw, http.StatusFound)
 }
 
+// cancelTarget is where a cancelled interaction returns to: the application's own callback,
+// read from the stored request and checked against its registration again. "" when there is
+// no live interaction of this browser, or its application may no longer be answered.
+func (h *OAuthHandler) cancelTarget(hash, browserHash string) (target string, native bool, err error) {
+	i, err := h.store.GetAuthorizationInteraction(hash, browserHash)
+	if errors.Is(err, store.ErrAuthorizationInteraction) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	q, err := url.ParseQuery(i.Request)
+	if err != nil {
+		return "", false, err
+	}
+	redirectURI := q.Get("redirect_uri")
+	client, err := h.store.GetOAuthClientByID(q.Get("client_id"))
+	if err != nil {
+		return "", false, err
+	}
+	if client == nil || !client.Enabled || !h.oauthEngine.ValidateRedirectURI(client, redirectURI) {
+		return "", false, nil
+	}
+	u, err := errorTarget(redirectURI, q.Get("state"), "access_denied", "Sign-in was cancelled")
+	if err != nil {
+		return "", false, err
+	}
+	switch u.Scheme {
+	case "https", "http":
+		return u.String(), isNativeAppLinkRedirectURI(redirectURI), nil
+	case "", "javascript", "data", "vbscript", "blob", "file": // never an application's callback
+		return "", false, nil
+	}
+	return u.String(), true, nil // an app's own scheme
+}
+
+// CancelInteraction drops the interaction and names the page to go to next (`returnTo`).
+// Without one the browser stays with KyIdentity.
 func (h *OAuthHandler) CancelInteraction(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Interaction string `json:"interaction"`
@@ -135,11 +173,22 @@ func (h *OAuthHandler) CancelInteraction(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"invalid_request"}`, 400)
 		return
 	}
-	if err := h.store.CancelAuthorizationInteraction(crypto.HashSHA256(req.Interaction), h.middleware.authorizationBrowserHash(r)); err != nil {
+	hash, browserHash := crypto.HashSHA256(req.Interaction), h.middleware.authorizationBrowserHash(r)
+	target, native, err := h.cancelTarget(hash, browserHash)
+	if err != nil {
 		stepUpInternalError(w)
 		return
 	}
-	writeStepUpJSON(w, map[string]bool{"success": true})
+	cancelled, err := h.store.CancelAuthorizationInteraction(hash, browserHash)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	answer := map[string]any{"success": true}
+	if cancelled && target != "" {
+		answer["returnTo"], answer["nativeCallback"] = target, native
+	}
+	writeStepUpJSON(w, answer)
 }
 
 func (h *OAuthHandler) InteractionDetails(w http.ResponseWriter, r *http.Request) {

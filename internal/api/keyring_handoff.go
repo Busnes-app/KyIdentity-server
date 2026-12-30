@@ -280,7 +280,7 @@ func (h *OAuthHandler) KeyringHandoffCancel(w http.ResponseWriter, r *http.Reque
 		writeHandoffError(w, status, msg)
 		return
 	}
-	if err := h.store.CancelAuthorizationInteraction(ctx.interaction.Hash, ctx.browserHash); err != nil {
+	if _, err := h.store.CancelAuthorizationInteraction(ctx.interaction.Hash, ctx.browserHash); err != nil {
 		writeHandoffError(w, http.StatusInternalServerError, "Could not cancel keyring handoff")
 		return
 	}

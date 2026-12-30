@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ApiError, apiJson, apiRequest, isRecord, errorMessage } from '../api';
+import { ApiError, apiJson, isRecord, errorMessage } from '../api';
 import { parseAuthStep, parseBeginLogin, parsePushStatus, parseSuccess } from '../parsers';
 import { sameOriginPath } from '../returnTo';
 import { getPasskeyAssertion, isPasskeySupported } from '../webauthn';
@@ -19,6 +19,13 @@ const WRONG_PASSWORD_KE3 = 'A'.repeat(86);
 function parseLoginStart(value: unknown) {
   if (!isRecord(value) || typeof value.handle !== 'string' || typeof value.ke2 !== 'string') throw new Error('The server sent an unreadable answer.');
   return { handle: value.handle, ke2: value.ke2, ksf: parseKSF(value.ksf), legacy: value.legacy === undefined ? undefined : parseLegacySalt(value.legacy) };
+}
+
+// authorization/cancel: the server names the application's callback, or nothing when the sign-in
+// request was no longer live. It is never taken from this page's own address.
+function parseCancelled(value: unknown) {
+  if (!isRecord(value) || value.success !== true) throw new Error('The server sent an unreadable answer.');
+  return { returnTo: typeof value.returnTo === 'string' ? value.returnTo : null, native: value.nativeCallback === true };
 }
 
 // legacy/finish: a registration for the new record and the sealed ticket for the next step.
@@ -86,6 +93,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
   const [error, setError] = useState<string | null>(null);
   // An export-only sign-in is told why before it goes on to the app.
   const [exportNotice, setExportNotice] = useState<{ text: string; user: User } | null>(null);
+  // The phone app's callback, once the person cancelled a sign-in it started.
+  const [cancelledTo, setCancelledTo] = useState<string | null>(null);
   const [hosted, setHosted] = useState(false);
   // Some account on this server signs in with a passkey alone.
   const [hostedPasskey, setHostedPasskey] = useState(false);
@@ -441,8 +450,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
   const cancelInteraction = async () => {
     setLoading(true);
     try {
-      await apiRequest('/api/auth/authorization/cancel', { method: 'POST', body: JSON.stringify({ interaction }) });
-      window.location.href = '/';
+      const { returnTo: target, native } = await apiJson('/api/auth/authorization/cancel', parseCancelled, { method: 'POST', body: JSON.stringify({ interaction }) });
+      if (!target) {
+        window.location.href = '/';
+        return;
+      }
+      // A phone's browser may hold back an app link that no tap opened, so offer one.
+      if (native) setCancelledTo(target);
+      window.location.replace(target);
     } catch (err) {
       setError(errorMessage(err, 'Could not cancel sign-in'));
       setLoading(false);
@@ -475,6 +490,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
       <h2>You can export your data</h2>
       <p role="status" className="ky-auth-note">{exportNotice.text}</p>
       <button type="button" className="ky-auth-submit" onClick={() => goOn(exportNotice.user)}>Continue</button>
+    </AuthFrame>
+  );
+  if (cancelledTo) return (
+    <AuthFrame>
+      <h2>Sign-in cancelled</h2>
+      <p role="status" className="ky-auth-note">If {interactionDetails?.appName ?? 'the app'} did not open, use the button below.</p>
+      <a className="ky-auth-submit" href={cancelledTo}>Return to {interactionDetails?.appName ?? 'the app'}</a>
     </AuthFrame>
   );
   // The recovery routes exist exactly where the hosted passkey routes do.
@@ -670,7 +692,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
         </form>
       )}
 
-      {interaction && <button type="button" className="ky-auth-link" onClick={cancelInteraction}>Cancel sign-in</button>}
+      {interaction && <button type="button" className="ky-auth-link" disabled={loading} onClick={cancelInteraction}>Cancel sign-in</button>}
     </AuthFrame>
   );
 };

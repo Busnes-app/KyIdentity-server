@@ -212,3 +212,64 @@ describe('the way to a forgotten password', () => {
     expect(html()).toContain('id="forgot-identifier"');
   });
 });
+
+describe('cancelling a sign-in an app asked for', () => {
+  const app = 'https://drive.example/cb?error=access_denied&state=s1';
+  let cancel: () => unknown;
+  let replace: ReturnType<typeof vi.fn>;
+  const press = async () => {
+    (find(tree, el => el.type === 'button' && el.props.children === 'Cancel sign-in')!.props.onClick as () => void)();
+    await settle();
+  };
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    replace = vi.fn();
+    // redirect_uri in the page's own address must never matter.
+    vi.stubGlobal('window', { location: { search: '?interaction=i1&redirect_uri=https%3A%2F%2Fevil.example', href: '/login', replace } });
+    hooks.reset();
+    apiJson.mockReset().mockImplementation(async (path: string, parse: (value: unknown) => unknown) => {
+      if (path === '/api/auth/authorization/i1') return parse({ appName: 'Drive', username: '', requiresMFA: false, requiresPasskey: false });
+      if (path === '/api/auth/authorization/cancel') return parse(cancel());
+      throw new ApiError(404, { error: 'not_found' });
+    });
+    hooks.setRerender(render);
+    render();
+    await settle();
+  });
+  afterEach(() => {
+    hooks.reset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('returns to a web app with the address the server gave', async () => {
+    cancel = () => ({ success: true, returnTo: app, nativeCallback: false });
+    await press();
+    expect(replace.mock.calls).toEqual([[app]]);
+    expect(html()).not.toContain('Sign-in cancelled');
+  });
+
+  it.each(['https://drive.example/auth/android/callback?error=access_denied&state=s1', 'com.example.drive:/cb?error=access_denied&state=s1'])('opens a phone app and keeps a link to it (%s)', async target => {
+    cancel = () => ({ success: true, returnTo: target, nativeCallback: true });
+    await press();
+    expect(replace.mock.calls).toEqual([[target]]);
+    expect(find(tree, el => el.type === 'a')!.props.href).toBe(target);
+    expect(html()).toContain('Return to Drive');
+  });
+
+  it('stays here when the request was no longer live', async () => {
+    cancel = () => ({ success: true });
+    await press();
+    expect(replace).not.toHaveBeenCalled();
+    expect(window.location.href).toBe('/');
+  });
+
+  it('keeps the form and says so when cancelling failed', async () => {
+    cancel = () => { throw new ApiError(500, { error: 'internal_error' }); };
+    await press();
+    expect(replace).not.toHaveBeenCalled();
+    expect(window.location.href).toBe('/login');
+    expect(html()).toContain('role="alert"');
+  });
+});
