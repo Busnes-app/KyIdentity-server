@@ -36,15 +36,22 @@ func TestHousekeepingPurgesExpiredStepUpGrants(t *testing.T) {
 		}
 	}
 
-	if err := purgeExpired(s, now, config.DefaultAuditRetention); err != nil {
-		t.Fatal(err)
-	}
-
 	raw, err := store.OpenRawForTest(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer raw.Close()
+	for id, days := range map[string]int{"dropped": 31, "kept": 29} {
+		if _, err := raw.Exec(`INSERT INTO keyring_notices(id,user_id,kind,wrapper,to_recovery,email,added_at,next_attempt_at) VALUES(?,'u','device','w',false,'',?,0)`,
+			id, now.Add(-time.Duration(days)*24*time.Hour).Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := purgeExpired(s, now, config.DefaultAuditRetention); err != nil {
+		t.Fatal(err)
+	}
+
 	var left []string
 	rows, err := raw.Query(`SELECT id FROM step_up_tokens ORDER BY id`)
 	if err != nil {
@@ -64,6 +71,9 @@ func TestHousekeepingPurgesExpiredStepUpGrants(t *testing.T) {
 	var notices string
 	if err := raw.QueryRow(`SELECT MIN(subject)||' '||MAX(subject) FROM held_notices`).Scan(&notices); err != nil || notices != "kept kept" {
 		t.Fatalf("held notices after purge: %q %v", notices, err)
+	}
+	if err := raw.QueryRow(`SELECT MIN(id)||' '||MAX(id) FROM keyring_notices`).Scan(&notices); err != nil || notices != "kept kept" {
+		t.Fatalf("keyring notices after purge: %q %v", notices, err)
 	}
 }
 

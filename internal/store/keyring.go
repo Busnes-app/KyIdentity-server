@@ -325,7 +325,7 @@ func (o *OrgStore) AddKeyringWrapper(p KeyringSession, version string, w Keyring
 		if count >= maxKeyringWrappers {
 			return ErrKeyringConflict
 		}
-		return o.insertKeyringWrapper(tx, p.UserID, w)
+		return o.insertKeyringWrapper(tx, p.UserID, w) // a trigger owes the person a mail (keyringNoticeSQL)
 	})
 }
 

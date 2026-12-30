@@ -163,6 +163,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.settleCarry":                       "platform: the operator command asks for the one audit row it wrote itself, by its new ID",
 	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",
 	"Store.slowTurnSQL":                       "platform: how much a busy connector is sent at once, whoever the events are about",
+	"Store.DeliverKeyringNotices":             "platform: one worker sends every org's notices; each names its own account by unique id",
 	"Store.waitForBusyTx":                     "platform: the dispatcher asks about the event it claimed, by its ID",
 	"busySinceTx":                             "platform: part of queueStateBatchTx",
 	"keepBusySinceTx":                         "platform: part of queueStateBatchTx",
