@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -153,6 +154,38 @@ func TestWhichRoleChangesAreRepeated(t *testing.T) {
 	tenancyExec(t, f.s, `UPDATE account_sync_events SET revision=1 WHERE revision<1`)
 	if n := count(t, f.s, `SELECT COUNT(*) FROM account_sync_events WHERE system_id='sys-app' AND user_id=? AND status='delivered'`, f.member.ID); n < 2 || named(f) {
 		t.Errorf("a role that was added (%d updates)", n)
+	}
+}
+
+// Somebody with an update on its way is left to that one.
+func TestLostRoleWaitsForUnsentWork(t *testing.T) {
+	t.Parallel()
+	f, assign := roleFixture(t)
+	assign(true)
+	f.deliverAll()
+	f.earlier(time.Hour)
+	assign(false)
+	f.deliverAll()
+	f.earlier(13 * time.Hour)
+	assign(true)
+	if run := f.replay(); run.Accounts != (ResyncCounts{}) {
+		t.Fatalf("%+v", run)
+	}
+}
+
+// Removals come first in a run, and what is left of its limit goes to lost roles.
+func TestLostRolesShareTheRunsLimit(t *testing.T) {
+	t.Parallel()
+	f := lostRole(t, 13*time.Hour)
+	for i := range removalReplayMax {
+		_, err := f.s.db.Exec(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision,removed_at) SELECT org_id,'sys-app',?,'user',FALSE,TRUE,1,? FROM users WHERE id=?`, fmt.Sprintf("gone-%03d", i), daysAgo(1), f.member.ID)
+		f.ok(err)
+	}
+	if lost, err := f.s.roleLosses("sys-app", time.Now().UTC(), 1); err != nil || len(lost) != 1 {
+		t.Fatal(lost, err)
+	}
+	if run := f.replay(); run.Accounts.Active != 0 || run.Accounts == (ResyncCounts{}) {
+		t.Fatalf("%+v", run)
 	}
 }
 

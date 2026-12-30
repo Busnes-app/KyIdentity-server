@@ -121,11 +121,12 @@ func (p *PlatformStore) ClaimLogoutRepeat(clientID string, lease time.Duration) 
 }
 
 // FinishLogoutRepeat records a repeat's outcome. One that the app didn't confirm is due again after
-// logoutRepeatRetry. A logout that got a stronger cause meanwhile is due as that left it.
+// logoutRepeatRetry. A logout that got a stronger cause meanwhile is due as that left it, and
+// starts its count anew (logoutRepeatsSQL).
 func (p *PlatformStore) FinishLogoutRepeat(d *LogoutDelivery, confirmed bool) error {
 	count := ``
 	if confirmed {
-		count = `repeats=CASE WHEN status='delivered' THEN COALESCE(repeats,0)+1 ELSE repeats END, `
+		count = `repeats=COALESCE(repeats,0)+1, `
 	}
 	_, err := p.s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET `+count+`claim_token='', lease_until=NULL WHERE id=? AND claim_token=? AND claim_token<>''`, d.ID, d.ClaimToken)
 	return err

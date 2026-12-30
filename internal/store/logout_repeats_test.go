@@ -45,6 +45,15 @@ func (f *reasonFixture) aged(id string, old time.Duration) {
 	f.ok(err)
 }
 
+// tellAgain adds a second confirmed logout of d's login, that old.
+func (f *reasonFixture) tellAgain(d LogoutDelivery, reason string, old time.Duration) {
+	f.t.Helper()
+	at := time.Now().UTC().Add(-old)
+	_, err := f.s.db.Exec(`INSERT INTO logout_deliveries(id,client_id,user_id,sid,status,next_attempt_at,created_at,updated_at,org_id,reason)
+ SELECT 'second',client_id,user_id,sid,'delivered',?,?,?,org_id,? FROM logout_deliveries WHERE id=?`, at, at, at, reason, d.ID)
+	f.ok(err)
+}
+
 // A confirmed logout is sent twice more within two days, as it was; nothing that reads the queue
 // sees it.
 func TestLogoutIsRepeatedTwice(t *testing.T) {
@@ -190,6 +199,12 @@ func TestWhichLogoutsAreRepeated(t *testing.T) {
 		}},
 		{"another reason", func(f *reasonFixture, d LogoutDelivery) {
 			_, err := f.s.db.Exec(`UPDATE logout_deliveries SET reason=? WHERE id=?`, LogoutOrgNotActive, d.ID)
+			f.ok(err)
+		}},
+		{"the same login told of the end of access", func(f *reasonFixture, d LogoutDelivery) { f.tellAgain(d, LogoutAccessRevoked, 14*time.Hour) }},
+		{"the same login told later", func(f *reasonFixture, d LogoutDelivery) { f.tellAgain(d, LogoutSignInAgain, time.Hour) }},
+		{"no access any more", func(f *reasonFixture, d LogoutDelivery) {
+			_, err := f.s.db.Exec(`UPDATE users SET status='disabled' WHERE id=?`, f.member.ID)
 			f.ok(err)
 		}},
 		{"never confirmed", func(f *reasonFixture, d LogoutDelivery) {
