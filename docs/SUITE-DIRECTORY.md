@@ -741,8 +741,10 @@ These are top-level authority, never values from editable `quotas`, token claims
 client input. KyDrive entries carry the same two fields, but KyDrive uses only the date:
 it opens public links once its own waiting time after `external_send_since` has passed, and
 without that date it offers none. `external_send` describes outside mail, so neither `ramp`
-nor `plan` says that an organisation may make public links. KyDrive gets none of the mail
-limits below. For both apps `external_send` is on every entry, `none` and deleted
+nor `plan` says that an organisation may make public links. KyNotes entries carry the same
+two fields for the same purpose, its own public links, without a new `revision`: KyNotes reads
+the whole list once by itself. KyDrive and KyNotes get none of the mail limits below. For all
+three apps `external_send` is on every entry, `none` and deleted
 organisations included; only `external_send_since` is left out. Other apps receive neither field. An unpaid or unknown hosted org is `none`,
 regardless of its plan or a card on file. Self-hosted installations have no org feed and
 retain their existing sending behavior.

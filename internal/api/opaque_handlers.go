@@ -378,7 +378,7 @@ func refusePasswordFields(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		body, err := io.ReadAll(r.Body)
+		body, err := wholeBody(r)
 		if err != nil {
 			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "")
 			return
@@ -386,7 +386,7 @@ func refusePasswordFields(next http.Handler) http.Handler {
 		if refusedPassword(w, body) {
 			return
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.Body = &bodyInMemory{bytes.NewReader(body), body}
 		next.ServeHTTP(w, r)
 	})
 }

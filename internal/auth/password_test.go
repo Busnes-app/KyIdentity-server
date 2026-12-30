@@ -103,14 +103,14 @@ func TestArgonSlotsFitMemoryLimit(t *testing.T) {
 		t.Fatalf("limit = %d, want 512 MiB", limit)
 	}
 	n := argonSlotsFor(limit)
-	if n != 5 || int64(n)*int64(DefaultParams.Memory)<<10+argonReserve > limit {
-		t.Fatalf("512 MiB: %d slots, want 5 that leave argonReserve free", n)
+	if n != 1 || int64(n)*int64(DefaultParams.Memory)<<10+argonReserve > limit {
+		t.Fatalf("512 MiB: %d slots, want 1 that leave argonReserve free", n)
 	}
 	write(filepath.Join(leaf, "memory.max"), "max\n")
 	if got := cgroupMemoryLimit(root, proc); got != 1<<30 {
 		t.Fatalf("leaf max: limit = %d, want the parent's 1 GiB", got)
 	}
-	for limit, want := range map[int64]int{0: 8, 768 << 20: 8, 4 << 30: 8, 256 << 20: 1, 64 << 20: 1} {
+	for limit, want := range map[int64]int{0: 8, 1 << 30: 8, 768 << 20: 5, 4 << 30: 8, 256 << 20: 1, 64 << 20: 1} {
 		if got := argonSlotsFor(limit); got != want {
 			t.Errorf("argonSlotsFor(%d MiB) = %d, want %d", limit>>20, got, want)
 		}

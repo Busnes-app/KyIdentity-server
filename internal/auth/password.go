@@ -52,17 +52,30 @@ var (
 
 const (
 	maxArgonSlots = 8
-	// argonReserve is left for the rest of the process: requests, database, GC slack.
-	argonReserve = 192 << 20
+	// uncounted is what a full server uses that Go's soft limit does not see: socket buffers,
+	// the program itself, files the kernel keeps for it.
+	uncounted = 192 << 20
+	// argonReserve is what all but the hashes keeps on Go's heap: requests and database.
+	argonReserve = 176 << 20
 )
 
-// argonSlotsFor fits DefaultParams.Memory-sized hashes into limit bytes minus
-// argonReserve: at least one, at most maxArgonSlots. A limit of 0 means none.
+// MemoryLimit is the container's memory limit in bytes, or 0 without one.
+func MemoryLimit() int64 { return memoryLimit }
+
+// softLimitFor is the heap size at which Go collects garbage at once, so that the process stays
+// a tenth below limit with everything Go does not count. A small container gets half its limit:
+// a soft limit below what is in use would only keep the collector running.
+func softLimitFor(limit int64) int64 {
+	return max(limit/10*9-uncounted, limit/2)
+}
+
+// argonSlotsFor fits DefaultParams.Memory-sized hashes into the soft limit for limit bytes,
+// minus argonReserve: at least one, at most maxArgonSlots. A limit of 0 means none.
 func argonSlotsFor(limit int64) int {
 	if limit <= 0 {
 		return maxArgonSlots
 	}
-	n := (limit - argonReserve) / (int64(DefaultParams.Memory) << 10)
+	n := (softLimitFor(limit) - argonReserve) / (int64(DefaultParams.Memory) << 10)
 	return int(min(max(n, 1), maxArgonSlots))
 }
 
@@ -211,7 +224,7 @@ func init() {
 	// Freed hashes are garbage until the GC runs; without a soft limit the heap can
 	// double past the cgroup limit before it does. GOMEMLIMIT, when set, wins.
 	if memoryLimit > 0 && os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(memoryLimit / 10 * 9)
+		debug.SetMemoryLimit(softLimitFor(memoryLimit))
 	}
 	h, err := HashPassword("kyidentity-timing-equaliser-not-a-real-password")
 	if err != nil {

@@ -594,6 +594,15 @@ fetches do not consume slots in the general queue. The challenge's shared rate l
 still applies. Separate `kyidentity_db_pow_admission_*` metrics show that queue; the
 existing rejection total counts both queues.
 
+A request's body is read before the request joins that queue. A body has 8 seconds to
+arrive (15 for a KyDrive record entry), after which the answer is `408 request_timeout`.
+When too many bodies are arriving at once, in total or from one address, a slow one
+makes way or the new one is refused, with `503 server_busy` and `Retry-After: 1`.
+`kyidentity_request_bodies_late_total` and `kyidentity_request_bodies_refused_total`
+count the two. Purge orders are apart from this: they have three places of their own
+([SUITE-DIRECTORY.md](SUITE-DIRECTORY.md)) and 15 seconds, and one that comes too late is
+refused with `400`.
+
 For a three-replica test against 32 session-mode PgBouncer slots, open budget 9 and
 atomic share 4 give each replica 3 writer, 2 reader, 4 atomic and 1 readiness connection
 (30 total). This leaves no room for a fourth replica during rollout. Do not use that
@@ -867,8 +876,10 @@ You can verify the status of the server at any time:
 * **Readiness** (can this instance actually authenticate someone). Point your load balancer
   at this one. It runs a bounded database read and confirms the signing and encryption keys
   are loaded, and returns `503` when they are not, or while the server is stopping
-  (`"server":"draining"`). Unlike `/healthz`, it evaluates each request immediately. Both
-  `/readyz` and `/livez` are sent with `Cache-Control: no-store`.
+  (`"server":"draining"`). Unlike `/healthz`, it evaluates each request immediately; only
+  while every connection place is in use do requests share one check, at most three seconds
+  old, and get only its `status`. Both `/readyz` and `/livez` are sent with
+  `Cache-Control: no-store`.
   ```bash
   curl http://localhost:5867/readyz
   # Response: {"status":"ready","checks":{"audit":"ok","database":"ok",...,"server":"ok"}}

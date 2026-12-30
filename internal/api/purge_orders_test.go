@@ -279,6 +279,16 @@ func TestPurgeOrdersQueueApart(t *testing.T) {
 	srv.purge.signing.active <- struct{}{} // one order signs
 	waits := order(bytes.NewReader(body))
 	reaches("waiting orders", srv.purge.signing.waiting, 1)
+	// A malformed order needs no signature, so it is refused, and audited, without waiting.
+	// The answer is only sent once its audit row is stored.
+	select {
+	case rr := <-order(strings.NewReader(`{"org_id":1}`)):
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "invalid_request") {
+			t.Errorf("a malformed order: %d %s", rr.Code, rr.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a malformed order waits for a signature")
+	}
 	pipe, slowBody := io.Pipe()
 	slow := order(pipe)
 	reaches("orders past authentication", srv.purge.places.active, 2)

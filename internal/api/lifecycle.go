@@ -45,8 +45,8 @@ func withDeadline(next http.Handler, mux *http.ServeMux, d time.Duration) http.H
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), d)
 		defer cancel()
-		tw := &deadlineWriter{h: http.Header{}}
-		done, panicked := make(chan struct{}), make(chan any, 1)
+		tw := &deadlineWriter{h: http.Header{}, conn: w}
+		done, panicked, expired := make(chan struct{}), make(chan any, 1), make(chan struct{})
 		go func() {
 			defer func() {
 				if p := recover(); p != nil {
@@ -56,6 +56,11 @@ func withDeadline(next http.Handler, mux *http.ServeMux, d time.Duration) http.H
 			next.ServeHTTP(tw, r.WithContext(ctx))
 			close(done)
 		}()
+		// Only the deadline is answered here. A connection whose read failed also ends ctx; then
+		// the handler, which knows what it was reading, answers.
+		deadline, _ := ctx.Deadline()
+		late := time.AfterFunc(time.Until(deadline), func() { close(expired) })
+		defer late.Stop()
 		select {
 		case p := <-panicked:
 			panic(p)
@@ -70,7 +75,7 @@ func withDeadline(next http.Handler, mux *http.ServeMux, d time.Duration) http.H
 			}
 			w.WriteHeader(tw.code)
 			_, _ = w.Write(tw.buf.Bytes())
-		case <-ctx.Done():
+		case <-expired:
 			tw.mu.Lock()
 			defer tw.mu.Unlock()
 			tw.timedOut = true
@@ -83,6 +88,7 @@ func withDeadline(next http.Handler, mux *http.ServeMux, d time.Duration) http.H
 
 type deadlineWriter struct {
 	mu                    sync.Mutex
+	conn                  http.ResponseWriter
 	h                     http.Header
 	buf                   bytes.Buffer
 	code                  int
@@ -90,6 +96,17 @@ type deadlineWriter struct {
 }
 
 func (tw *deadlineWriter) Header() http.Header { return tw.h }
+
+// SetReadDeadline is http.ResponseController's, for bodyQueue. After the deadline's own answer the
+// connection belongs to the next request.
+func (tw *deadlineWriter) SetReadDeadline(t time.Time) error {
+	tw.mu.Lock()
+	defer tw.mu.Unlock()
+	if tw.timedOut {
+		return http.ErrHandlerTimeout
+	}
+	return http.NewResponseController(tw.conn).SetReadDeadline(t)
+}
 
 func (tw *deadlineWriter) Write(p []byte) (int, error) {
 	tw.mu.Lock()
@@ -144,6 +161,8 @@ func (b *backupWork) start(parent context.Context) (ctx context.Context, done fu
 // flight carry on; the listener keeps serving until Shutdown.
 func (s *Server) StartDraining() {
 	s.draining.Store(true)
+	s.conns.notReady()
+	s.platformConns.notReady()
 	s.work.mu.Lock()
 	s.work.draining = true
 	s.work.mu.Unlock()
@@ -225,5 +244,5 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 		}
 	}()
-	return s.httpServer.Serve(ln)
+	return s.httpServer.Serve(s.conns.listener(ln))
 }
