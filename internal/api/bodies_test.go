@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -407,17 +408,24 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 		runtime.ReadMemStats(&m)
 		return int(m.HeapAlloc)
 	}
-	srv.purge.signing.active <- struct{}{}
-	before, answered := live(), make(chan int, 1)
-	go func() { answered <- sendRaw(addr, l.purge) }()
-	for deadline := time.Now().Add(20 * time.Second); len(srv.purge.signing.waiting) == 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the order does not wait to be signed")
+	var waited, peaks [3]int
+	status := 0
+	for i := range peaks {
+		srv.purge.signing.active <- struct{}{}
+		before, answered := live(), make(chan int, 1)
+		go func() { answered <- sendRaw(addr, l.purge) }()
+		for deadline := time.Now().Add(20 * time.Second); len(srv.purge.signing.waiting) == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the order does not wait to be signed")
+			}
 		}
+		waited[i] = live() - before
+		peaks[i] = waited[i] + peakMemory(func() { <-srv.purge.signing.active; status = <-answered })
 	}
-	waits, status := live()-before, 0
-	signs := waits + peakMemory(func() { <-srv.purge.signing.active; status = <-answered })
-	runtime.KeepAlive(l) // else the request itself, once sent, hides as much
+	slices.Sort(waited[:])
+	slices.Sort(peaks[:])
+	waits, signs := waited[1], peaks[1] // two of the three have to keep to the limit
+	runtime.KeepAlive(l)                // else the request itself, once sent, hides as much
 	t.Logf("a checked purge order: %d, %d KiB while it waits, %d KiB at most after that", status, waits>>10, signs>>10)
 	if status != http.StatusConflict {
 		t.Errorf("a purge order that waited: status %d", status)

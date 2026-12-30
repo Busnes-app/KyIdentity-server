@@ -149,7 +149,7 @@ func (h *OAuthHandler) cancelTarget(request string) (target string, native bool,
 	}
 	switch {
 	case u.Scheme == "https" || u.Scheme == "http":
-		return u.String(), isNativeAppLinkRedirectURI(redirectURI) || u.Path == nativeIOSCallbackPath, nil
+		return u.String(), isNativeAppLinkRedirectURI(redirectURI) || u.Scheme == "https" && u.Path == nativeIOSCallbackPath, nil
 	case strings.Contains(u.Scheme, "."): // an app's own scheme: a reversed domain name (RFC 8252, 7.1)
 		return u.String(), true, nil
 	}

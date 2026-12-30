@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
@@ -509,6 +511,9 @@ type ImportOptions struct {
 type ImportResult struct {
 	Rows    map[string]int64 // rows read from the file, per table
 	Restore RestoreReport    // when ImportOptions.Restored was set
+	// OtherSessions counts the sessions that used the database during a restore. If there were
+	// any, its logouts don't say that a restore is the cause (restoredLogoutsVersion).
+	OtherSessions int
 }
 
 // ImportSQLite copies the SQLite database at srcPath into the Postgres database at rawURL,
@@ -527,6 +532,10 @@ func importSQLite(rawURL, searchPath, srcPath string, opt ImportOptions) (res Im
 		return res, err
 	}
 	defer done()
+	app := "kyidentity-import-" + uuid.NewString()[:8]
+	if rawURL, err = WithApplicationName(rawURL, app); err != nil {
+		return res, err
+	}
 	s, _, err := connectPostgres(rawURL, searchPath, false)
 	if err != nil {
 		return res, err
@@ -545,7 +554,7 @@ func importSQLite(rawURL, searchPath, srcPath string, opt ImportOptions) (res Im
 	defer s.Close()
 	err = s.withPostgresMigrationLockCtx(context.Background(), func() error {
 		var err error
-		res, err = s.importTx(src, opt, unchanged)
+		res, err = s.importTx(src, opt, app, unchanged)
 		return err
 	})
 	if err != nil {
@@ -596,6 +605,9 @@ func readSourceState(path string) (sourceState, error) {
 	h.Sum(st.sum[:0])
 	return st, nil
 }
+
+// importSessions is anyOtherSessions; tests, which share one database, replace it.
+var importSessions = anyOtherSessions
 
 // beforeImportCommit runs just before the source is checked a last time; tests change the
 // file there.
@@ -711,7 +723,7 @@ func copyFile(from, to string) error {
 	return out.Close()
 }
 
-func (s *Store) importTx(lite *sql.DB, opt ImportOptions, unchanged func() error) (ImportResult, error) {
+func (s *Store) importTx(lite *sql.DB, opt ImportOptions, app string, unchanged func() error) (ImportResult, error) {
 	res := ImportResult{Rows: map[string]int64{}}
 	src, err := lite.Begin()
 	if err != nil {
@@ -822,7 +834,12 @@ func (s *Store) importTx(lite *sql.DB, opt ImportOptions, unchanged func() error
 		}
 	}
 	if opt.Restored != nil {
-		if res.Restore, err = s.applyRestoredStateTx(tx, time.Now().UTC(), opt.Restored); err != nil {
+		// A server that starts now waits for the migration lock and then checks the schema version;
+		// one that runs already may be older and is counted here.
+		if res.OtherSessions, err = importSessions(tx, app); err != nil {
+			return res, err
+		}
+		if res.Restore, err = s.applyRestoredStateTx(tx, time.Now().UTC(), opt.Restored, res.OtherSessions == 0); err != nil {
 			return res, err
 		}
 		if err := recordAuditTx(tx, opt.Restored); err != nil {

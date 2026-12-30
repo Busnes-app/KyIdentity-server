@@ -64,7 +64,8 @@ attempts until it is delivered to again. These connectors are treated so:
 - on the hosted platform also `suite_webhook` linked to `kycalendar`
 
 Every other connector holds the update for an operator, as described above: generic SCIM, Active
-Directory, other webhooks, and a self-hosted KyCalendar, which doesn't compare versions.
+Directory, other webhooks, and a self-hosted KyCalendar, whose receiver hasn't been tested against
+the conditions below.
 A connector is added to that list (`versionedReceivers` in `internal/store/sync_delivery.go`,
 pinned by `TestOnlyReceiversThatApplyByVersionAreSentAgain`) only after tests in the receiver's own
 repository have shown, through its real sync route, that:
