@@ -290,6 +290,18 @@ func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
 	}
 	store.WithOlderSchemaForTest(func() {
 		s := open()
+		raw, err := sql.Open("kypg", u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		now := time.Now().UTC()
+		if err := s.DefaultOrg().CreateUser(&store.User{ID: "u1", Username: "copied", Email: "copied@example.test", Role: "user", Status: "active", CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Exec(`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES('s1','u1','h1','','',?,?,?)`, now.Add(time.Hour), now, now); err != nil {
+			t.Fatal(err)
+		}
 		signInToApp(t, s)
 		_ = s.Close()
 	})
