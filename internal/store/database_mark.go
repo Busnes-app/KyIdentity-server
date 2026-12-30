@@ -259,17 +259,31 @@ func (s *Store) OtherSessions(app string) (n int, err error) {
 	return n, err
 }
 
+// PostgreSQL shows every login the database, pid, usesysid and application_name of other logins'
+// sessions, but not their state or backend_type, so don't filter on those. Only autovacuum has no
+// usesysid. A name it doesn't show counts as another session.
+const otherSessionsSQL = `SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND usesysid IS NOT NULL AND application_name IS DISTINCT FROM ?`
+
 // anyOtherSessions counts every session on tx's database that doesn't carry the application name
 // app, of whatever login: more than OtherSessions, for a caller that then only does less.
 func anyOtherSessions(tx *sql.Tx, app string) (n int, err error) {
-	err = tx.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND usesysid IS NOT NULL AND application_name<>?`, app).Scan(&n)
+	err = tx.QueryRow(otherSessionsSQL, app).Scan(&n)
+	return n, err
+}
+
+// AnyOtherSessions is anyOtherSessions outside a transaction; SQLite can't tell and answers 0.
+func (s *Store) AnyOtherSessions(app string) (n int, err error) {
+	if !s.postgres {
+		return 0, nil
+	}
+	err = s.inTx(func(tx *sql.Tx) (err error) { n, err = anyOtherSessions(tx, app); return err })
 	return n, err
 }
 
 // FenceRestoredDatabase does for a database restored outside this program what a start does
 // after `kyidentity restore`: applyRestoredStateTx, once per restore unless again, with its
 // audit row, in one transaction. A dry run rolls it back and still reports. alone says that no
-// server uses the database (OtherSessions, asked once the schema was up to date).
+// server uses the database (AnyOtherSessions, asked once the schema was up to date).
 func (s *Store) FenceRestoredDatabase(audit *AuditEvent, again, dryRun, alone bool) (RestoreReport, error) {
 	var report RestoreReport
 	return report, s.settleRestoreTx(audit, dryRun, func(tx *sql.Tx, now databaseMark) error {
