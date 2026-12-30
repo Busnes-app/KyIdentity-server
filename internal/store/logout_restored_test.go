@@ -1,6 +1,9 @@
 package store
 
 import (
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,6 +53,32 @@ func TestARestoreMarksItsLogouts(t *testing.T) {
 				f.wantRestored(true)
 			}
 		})
+	}
+}
+
+// A release from before the mark would leave it standing after a password change, so none may start
+// on a database that can hold one.
+func TestOlderReleasesRefuseADatabaseWithRestoredMarks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restored.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	all := migrations
+	t.Cleanup(func() { migrations = all })
+	i := slices.IndexFunc(all, func(m migration) bool { return m.version == restoredLogoutsVersion })
+	if i < 0 {
+		t.Fatal("no schema version for the mark")
+	}
+	migrations = all[:i]
+	if old, err := New(path); err == nil || !strings.Contains(err.Error(), "knows only up to 82") {
+		if old != nil {
+			old.Close()
+		}
+		t.Fatalf("a build that knows version 82 opened the database: %v", err)
 	}
 }
 

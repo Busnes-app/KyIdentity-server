@@ -102,8 +102,17 @@ const LogoutAccessRevoked = "access_revoked"
 // restoredLogout stands in session_id for a login that a restore ended (applyRestoredStateTx): its
 // session is gone with every other, so no event can name it any more. Only a LogoutSignInAgain has
 // it, and it goes as soon as anything else ends that login too (settleLogoutReasonSQL). No session's
-// ID looks like it. A release that doesn't know it sends the logout without ky_restored.
+// ID looks like it. A release that doesn't know it would leave it in place after such an event, so
+// restoredLogoutsVersion keeps those off the database.
 const restoredLogout = "restored"
+
+// restoredLogoutsVersion is the first schema version whose servers all know restoredLogout. The
+// commands that write the mark run with every server stopped and bring the schema to this version
+// first, and an older release refuses to start on it: none ever writes beside a mark.
+const restoredLogoutsVersion = 83
+
+// migrateRestoredLogouts changes nothing in the database; its number is the point.
+func migrateRestoredLogouts(*sql.Tx) error { return nil }
 
 // restoredLogoutSQL holds for such a delivery.
 const restoredLogoutSQL = `(reason='` + LogoutSignInAgain + `' AND session_id='` + restoredLogout + `')`
