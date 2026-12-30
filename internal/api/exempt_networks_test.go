@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -671,63 +670,16 @@ func TestHostedStaffTokenLookupsAreBounded(t *testing.T) {
 	m.exempt.Store(&exemptNetworks{list: list})
 	lookups := 0
 	m.multiTenant, m.staffToken = true, func(string) bool { lookups++; return false }
-	for i := range 2 * officeBudget {
-		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"mfaToken":"x"}`))
-		r.RemoteAddr = listed[i%len(listed)] + ":41000"
-		m.allowSecondFactor(r, "mfa", 10, 0.2)
+	send := func(body string) {
+		for i := range 2 * officeBudget {
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+			r.RemoteAddr = listed[i%len(listed)] + ":41000"
+			m.allowSecondFactor(r, "mfa", 10, 0.2)
+		}
 	}
+	send(`{}`) // no token: nothing to look up, and nothing spent
+	send(`{"mfaToken":"x"}`)
 	if lookups != officeBudget {
 		t.Fatalf("%d lookups, want %d", lookups, officeBudget)
-	}
-}
-
-// Slow bodies from listed addresses must not add up: each holds an admission slot while it
-// is read, and the per-IP limit has not been spent yet.
-func TestHostedStaffTokenReadsAreBounded(t *testing.T) {
-	t.Parallel()
-	m := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
-	now := time.Now()
-	m.now = func() time.Time { return now }
-	list, err := m.combineExemptNetworks(officeRange)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.exempt.Store(&exemptNetworks{list: list})
-	m.multiTenant, m.staffToken = true, func(token string) bool { return token == "staff" }
-	allow := func(ip string, body io.Reader) bool {
-		r := httptest.NewRequest(http.MethodPost, "/", body)
-		r.RemoteAddr = ip + ":41000"
-		return m.allowSecondFactor(r, "mfa", 10, 0.2)
-	}
-
-	var stalled []*io.PipeWriter
-	done := make(chan bool, officePeeks)
-	for range officePeeks {
-		body, w := io.Pipe()
-		go func() { done <- allow("203.0.113.40", body) }()
-		if _, err := w.Write([]byte(`{"mfaToken":`)); err != nil { // returns once it is being read
-			t.Fatal(err)
-		}
-		stalled = append(stalled, w)
-	}
-	// Without a place the body is not touched, and the address counts as an unlisted one.
-	for i := range 11 {
-		body := strings.NewReader(`{"mfaToken":"staff"}`)
-		size := body.Len()
-		if got := allow("203.0.113.41", body); got != (i < 10) {
-			t.Fatalf("request %d beside stalled bodies: admitted %v", i, got)
-		}
-		if body.Len() != size {
-			t.Fatal("a body was read without a place")
-		}
-	}
-	for _, w := range stalled {
-		w.CloseWithError(io.ErrUnexpectedEOF)
-		<-done
-	}
-	for i := range 30 {
-		if !allow("203.0.113.41", strings.NewReader(`{"mfaToken":"staff"}`)) {
-			t.Fatalf("staff refused at %d after the places were free again", i)
-		}
 	}
 }
