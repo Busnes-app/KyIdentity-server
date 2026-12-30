@@ -162,6 +162,32 @@ func TestEraseWaitsForAMemberWithAnEndDate(t *testing.T) {
 	}
 }
 
+// The page counts only members who can export. An open invitation still makes the deletion wait.
+func TestErasureScopeCountsWhoCanExport(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	for org, c := range map[string]struct {
+		members map[string]string
+		others  int
+		waits   bool
+	}{
+		"alone":   {map[string]string{"off": "disabled"}, 0, false},
+		"invited": {map[string]string{"new": "pending"}, 0, true},
+		"both":    {map[string]string{"new": "pending", "kid": "active"}, 1, true},
+	} {
+		erasureOrg(t, s, org, c.members)
+		scope, err := s.Org(OrgID{org}).ErasureScope(org + "-holder")
+		if err != nil || *scope != (ErasureScope{Holder: true, OtherMembers: c.others, Waits: c.waits}) {
+			t.Errorf("%s: the page says %+v, %v", org, scope, err)
+		}
+		out, err := erase(t, s, org, org+"-holder", "totp")
+		if err != nil || out.Deleted == c.waits || out.Notices != c.others {
+			t.Errorf("%s: %+v, %v", org, out, err)
+		}
+	}
+}
+
 // A holder alone: the org is deleted now, every org row goes, and the tombstones stay.
 func TestEraseHolderAlone(t *testing.T) {
 	s, cleanup := setupTestStore(t)

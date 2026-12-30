@@ -133,6 +133,9 @@ func TestSuspendedTerminationGrantOnlyDeletesOnce(t *testing.T) {
 	var grant string
 	select {
 	case m := <-mail:
+		if !strings.HasPrefix(m.body, "This code deletes your organisation and its data. This can't be undone. Your own access ends at once. Other members who can still sign in have up to 7 days to take their data out. If there are none, everything is deleted at once. The code cannot sign you in.\r\n\r\nEnter it only in the billing portal ") {
+			t.Fatalf("the mail says %q", m.body)
+		}
 		fields := strings.Fields(m.body)
 		grant = fields[len(fields)-1]
 		if m.to != holderEmail || !strings.HasPrefix(grant, store.TerminationGrantPrefix) || strings.Contains(m.body, "?token=") {
