@@ -73,7 +73,7 @@ func (h *OnboardingHandler) terminationGrantMail(email, ip, ua string, send func
 	if grant == nil {
 		return nil
 	}
-	body := "This code deletes your organisation and its data. This can't be undone. Your own access ends at once. Other members who can still sign in have up to 7 days to take their data out. If there are none, everything is deleted at once. The code cannot sign you in.\r\n\r\nEnter it only in the billing portal if you asked to terminate your organisation. It expires in 10 minutes.\r\n\r\n" + grant.Raw + "\r\n"
+	body := "This code deletes your organisation and its data. This can't be undone. Your own access ends at once. Other members who can still sign in have up to 7 days to take their data out. If there are none, the deletion starts at once. The code cannot sign you in.\r\n\r\nEnter it only in the billing portal if you asked to terminate your organisation. It expires in 10 minutes.\r\n\r\n" + grant.Raw + "\r\n"
 	return &outgoing{
 		send: func() error { return send(grant.Proof, grant.Email, "Code to delete your organisation", body) },
 		done: func(err error) {
