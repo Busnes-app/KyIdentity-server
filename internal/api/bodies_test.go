@@ -2,15 +2,18 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -164,7 +167,7 @@ func TestSlowBodiesMakeWay(t *testing.T) {
 	if res, body := post("192.0.2.2"); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("one address used up another's places: %d %s", res.StatusCode, body)
 	}
-	startBody(t, addr, "192.0.2.3", "POST", path)
+	single := startBody(t, addr, "192.0.2.3", "POST", path)
 	startBody(t, addr, "192.0.2.4", "POST", path)
 	if !srv.bodies.settle(4) {
 		t.Fatal("the places are not full")
@@ -178,7 +181,7 @@ func TestSlowBodiesMakeWay(t *testing.T) {
 	if res, body := post("192.0.2.2"); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("no slow body made way: %d %s", res.StatusCode, body)
 	}
-	busy(readAnswer(t, first)) // the oldest
+	busy(readAnswer(t, first)) // the oldest of the address with the most
 	if n := srv.bodies.count(); n != 3 {
 		t.Errorf("%d bodies left, want 3", n)
 	}
@@ -189,6 +192,19 @@ func TestSlowBodiesMakeWay(t *testing.T) {
 	if res, body := post("192.0.2.1"); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("the address's own slow body did not make way: %d %s", res.StatusCode, body)
 	}
+	// All full again: an address with one body, older than the others' newest, keeps it.
+	startBody(t, addr, "192.0.2.1", "POST", path)
+	if !srv.bodies.settle(4) {
+		t.Fatal("the places are not full")
+	}
+	time.Sleep(bodyGrace)
+	if res, body := post("192.0.2.2"); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("the address with the most did not make way: %d %s", res.StatusCode, body)
+	}
+	_, _ = io.WriteString(single, `"0123456789012}`)
+	if res, body := readAnswer(t, single); res.StatusCode != http.StatusBadRequest || strings.Contains(body, "server_busy") {
+		t.Errorf("a single body was pushed out: %d %s", res.StatusCode, body)
+	}
 }
 
 // An office behind one address signs in at once, next to slow senders at the same address.
@@ -197,7 +213,7 @@ func TestManyBodiesFromOneAddress(t *testing.T) {
 	defer cleanup()
 	addr := listen(t, srv.httpServer)
 	const path = "/api/auth/opaque/login/start"
-	for range srv.bodies.share / 2 {
+	for range srv.bodies.share / 2 { // the rest is more than the browsers need
 		startBody(t, addr, "192.0.2.1", "POST", path)
 	}
 	if !srv.bodies.settle(srv.bodies.share / 2) {
@@ -275,6 +291,7 @@ func TestALargeBodyHoldsNoSlot(t *testing.T) {
 	defer cleanup()
 	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
 	c, other := newSeenHTTP(t, srv, db, "kydrive"), newSeenHTTP(t, srv, db, "kydrive")
+	srv.httpServer.ReadTimeout = 2 * time.Second // net/http waits as long for the rest of an unread body
 	addr := listen(t, srv.httpServer)
 	srv.largeBodies.share = 1
 
@@ -317,8 +334,69 @@ func TestALargeBodyHoldsNoSlot(t *testing.T) {
 	if res, body := readAnswer(t, conn); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("with a slot: %d %s", res.StatusCode, body)
 	}
+	srv.largeWork = newDBAdmissionWithQueue(1, 0) // as many are being worked on as may be
+	srv.largeWork.active <- struct{}{}
+	conn = put(c)
+	_, _ = io.WriteString(conn, `"0123456789012}`)
+	if res, body := readAnswer(t, conn); res.StatusCode != http.StatusServiceUnavailable || res.Header.Get("Retry-After") != "1" {
+		t.Errorf("no place to work: %d %s", res.StatusCode, body)
+	}
+	if n := len(srv.largeWork.active); n != 1 {
+		t.Errorf("%d places to work taken, want the test's own", n)
+	}
 	if !srv.largeBodies.settle(0) || len(srv.admission.active) != 0 {
 		t.Errorf("%d places and %d slots still taken", srv.largeBodies.count(), len(srv.admission.active))
+	}
+}
+
+// Half of the platform's places stay free whatever one address sends.
+func TestAPlatformAddressHasAShare(t *testing.T) {
+	ps := newPlatformSuiteWithMail(t, "", oneSlot, func(c *config.Config) { c.PlatformListen = "127.0.0.1:5868" })
+	token := "Authorization: Bearer " + ps.token(store.ScopeOrgsWrite)
+	platform := listen(t, ps.srv.platformServer)
+	for range 20 { // more than all places, none old enough to make way
+		startBody(t, platform, "192.0.2.1", "POST", "/platform/v1/orgs", token)
+	}
+	time.Sleep(200 * time.Millisecond)
+	conn := startBody(t, platform, "192.0.2.2", "POST", "/platform/v1/orgs", token)
+	_, _ = io.WriteString(conn, `"0123456789012}`)
+	if res, body := readAnswer(t, conn); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("another address: %d %s", res.StatusCode, body)
+	}
+}
+
+// One of the largest entries takes at most entryMemory from its last byte to its answer, besides
+// its body. With the numbers in NewServer that keeps everything below what the hashes leave.
+func TestTheMemoryOfALargeBody(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, oneSlot)
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	c, dev := newSeenHTTP(t, srv, db, "kydrive"), p256Device(t)
+	account, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := bytes.Repeat([]byte{1}, store.SeenHeadsMaxSealed/4*3)
+	link := seenLink(1, "", full)
+	body := c.appendBody(account, 0, true, 0, link, full)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res := c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, body)
+	runtime.ReadMemStats(&after)
+	c.want(res, http.StatusOK)
+	const entryMemory = 16 << 20
+	used := int(after.TotalAlloc-before.TotalAlloc) - len(body)
+	t.Logf("%d KiB", used>>10)
+	if used > entryMemory {
+		t.Errorf("%d MiB, want at most %d", used>>20, entryMemory>>20)
+	}
+	inflight := 56 // the standard hosted server's
+	total := (srv.bodies.places+16+inflight)*maxRequestBody + srv.largeBodies.places*seenHeadsMaxBody + cap(srv.largeWork.active)*entryMemory
+	if total > 192<<20 {
+		t.Errorf("%d MiB of bodies at most, more than the hashes leave", total>>20)
+	}
+	if len(srv.largeWork.active) != 0 {
+		t.Error("a place to work is still taken")
 	}
 }
 

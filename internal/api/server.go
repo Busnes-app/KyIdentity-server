@@ -55,6 +55,7 @@ type Server struct {
 	purge        purgeQueue
 	bodies       *bodyQueue    // every request body but the large ones, a share per address
 	largeBodies  *bodyQueue    // sealed KyDrive record entries, a share per person
+	largeWork    *dbAdmission  // how many of those are worked on at once, for their memory
 	notes        chan struct{} // SuiteHandler.Storage's places for its notes
 	mux          *http.ServeMux
 	// answerMinimum is the least time a route that takes a name needs for its answer
@@ -128,11 +129,14 @@ func NewServer(
 	}
 	srv.answerMinimum = answerMinimum
 	srv.purge = newPurgeQueue(srv.admission)
-	// At most 64 MiB of bodies that arrive (256 times maxRequestBody), and as much again for each
-	// 256 requests that hold a slot or wait for one. Entries: 97 MiB (48 times seenHeadsMaxBody),
-	// from their first byte to their answer.
-	srv.bodies = newBodyQueue(256, 32, bodyTime)
-	srv.largeBodies = newBodyQueue(48, 4, largeBodyTime)
+	// Together these stay below the 192 MiB that auth.argonReserve leaves for all but the hashes:
+	// 32 MiB of bodies that arrive (128 times maxRequestBody), as much again for each 128 requests
+	// that hold a slot or wait for one, 49 MiB of entries (24 times seenHeadsMaxBody, from their
+	// first byte to their answer), and what decoding four entries at once takes
+	// (TestTheMemoryOfALargeBody).
+	srv.bodies = newBodyQueue(128, 32, bodyTime)
+	srv.largeBodies = newBodyQueue(24, 4, largeBodyTime)
+	srv.largeWork = newDBAdmissionWithQueue(4, 20)
 	srv.notes = make(chan struct{}, 2)
 	srv.sweptAt.Store(time.Now().UnixNano())
 

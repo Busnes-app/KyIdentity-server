@@ -116,7 +116,7 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("POST /platform/v1/orgs/{id}/kypost/org-blocks-grant", store.ScopeKyPostOrgBlocks, h.holderWrite(h.issueOrgBlocksGrant))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { platformError(w, http.StatusNotFound, "not_found", nil) })
 	// Its own places: what the public listener receives never keeps billing out. 4 MiB at most.
-	bodies := newBodyQueue(16, 16, bodyTime)
+	bodies := newBodyQueue(16, 8, bodyTime)
 	return withDeadline(limitRequestBody(bodies.wrap(h.middleware.rateLimitIP, h.admission.wrap(mux))), mux, requestDeadline)
 }
 

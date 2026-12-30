@@ -60,7 +60,7 @@ func (s *Server) DBMetrics() http.Handler {
 		fmt.Fprintf(w, "kyidentity_name_answers_total %d\n", s.answers.Load())
 		fmt.Fprintf(w, "kyidentity_name_answers_late_total %d\n", s.lateAnswers.Load())
 		// Bodies refused for want of a place, and bodies that did not arrive in time.
-		fmt.Fprintf(w, "kyidentity_request_bodies_refused_total %d\n", s.bodies.refused.Load()+s.largeBodies.refused.Load())
+		fmt.Fprintf(w, "kyidentity_request_bodies_refused_total %d\n", s.bodies.refused.Load()+s.largeBodies.refused.Load()+s.largeWork.rejected.Load())
 		fmt.Fprintf(w, "kyidentity_request_bodies_late_total %d\n", s.bodies.late.Load()+s.largeBodies.late.Load())
 		if s.pow != nil {
 			s.pow.WriteMetrics(w)

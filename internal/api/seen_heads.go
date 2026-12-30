@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -352,7 +353,7 @@ func (h *seenHeadsHandler) seenVerifier(req seenHeadsRequest, sig, op string, fi
 
 // strictJSON decodes one JSON object with no unknown fields.
 func strictJSON(body []byte, v any) bool {
-	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	return dec.Decode(v) == nil && !dec.More()
 }
@@ -394,19 +395,34 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 		}
 		// The large body is read here, once the sender is known, and without the request's slot.
 		if largeRequest(r) {
-			done := func() {}
-			defer func() { done() }()
+			done, working := func() {}, false
+			defer func() {
+				if working {
+					<-h.s.largeWork.active
+				}
+				done()
+			}()
 			if !h.s.admission.without(w, r, func() (ok bool) {
-				done, ok = h.s.largeBodies.read(w, r, sub)
-				return ok
+				if done, ok = h.s.largeBodies.read(w, r, sub); !ok {
+					return false
+				}
+				if working = h.s.largeWork.acquire(r); !working && r.Context().Err() == nil {
+					h.s.largeWork.busy(w)
+				}
+				return working
 			}) {
 				return
 			}
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, seenHeadsMaxBody))
-		if err != nil {
-			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "The request body is too large.")
-			return
+		var body []byte
+		if b, ok := r.Body.(*bodyInMemory); ok {
+			body = b.data // not copied: an entry is large
+		} else {
+			var err error
+			if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, seenHeadsMaxBody)); err != nil {
+				writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "The request body is too large.")
+				return
+			}
 		}
 		if refusedPassword(w, body) {
 			return

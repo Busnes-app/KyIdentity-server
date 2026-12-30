@@ -26,9 +26,10 @@ const (
 // bodies have a place at once, and at most share of them for one key, which bounds the memory they
 // use to places times the body limit.
 //
-// When the places or the share are used up, the oldest body that has had bodyGrace gives its
-// place to the new one: a body normally arrives within that, so slow senders make way for the
-// others. If none has, the new one is refused.
+// When the places or the share are used up, a body that has had bodyGrace gives its place to the
+// new one: a body normally arrives within that, so slow senders make way for the others. It is the
+// oldest of the key with the most bodies arriving, so a key with few is not pushed out by one with
+// many. If that body has not had bodyGrace, the new one is refused.
 type bodyQueue struct {
 	places, share int
 	limit         time.Duration
@@ -55,23 +56,25 @@ func newBodyQueue(places, share int, limit time.Duration) *bodyQueue {
 func (q *bodyQueue) enter(b *bodyRead) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	var oldest, own *bodyRead
-	n := 0
+	arriving, own := map[string]int{}, 0
 	for o := range q.reading {
-		if !o.arrived && (oldest == nil || o.start.Before(oldest.start)) {
-			oldest = o
+		if !o.arrived {
+			arriving[o.key]++
 		}
 		if o.key == b.key {
-			n++
-			if !o.arrived && (own == nil || o.start.Before(own.start)) {
-				own = o
-			}
+			own++
 		}
 	}
-	if full := n >= q.share; full || len(q.reading) >= q.places {
-		give := oldest
-		if full {
-			give = own
+	if full := own >= q.share; full || len(q.reading) >= q.places {
+		var give *bodyRead
+		for o := range q.reading {
+			if o.arrived || full && o.key != b.key {
+				continue
+			}
+			if give == nil || arriving[o.key] > arriving[give.key] ||
+				arriving[o.key] == arriving[give.key] && o.start.Before(give.start) {
+				give = o
+			}
 		}
 		if give == nil || b.start.Sub(give.start) < bodyGrace || give.stop(time.Now()) != nil {
 			return false
@@ -131,12 +134,12 @@ func (q *bodyQueue) read(w http.ResponseWriter, r *http.Request, key string) (do
 			done()
 		}
 	}()
-	body, err := io.ReadAll(r.Body)
+	body, err := readWhole(r)
 	gaveWay := q.finish(b)
 	if err == nil && !gaveWay {
 		// The listener's ReadTimeout ends with the body; requestDeadline bounds what follows.
 		_ = b.stop(time.Time{})
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.Body = &bodyInMemory{bytes.NewReader(body), body}
 		return done, true
 	}
 	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge && !gaveWay {
@@ -157,6 +160,27 @@ func (q *bodyQueue) read(w http.ResponseWriter, r *http.Request, key string) (do
 	}
 	return done, false
 }
+
+// readWhole reads r's body, into a buffer of its declared size if that is within the limit.
+func readWhole(r *http.Request) ([]byte, error) {
+	if n := r.ContentLength; n > 0 && n <= requestBodyLimit(r) {
+		body := make([]byte, n)
+		got, err := io.ReadFull(r.Body, body)
+		if err == nil { // net/http ends the body, and starts to watch the connection, at EOF
+			_, err = io.Copy(io.Discard, r.Body)
+		}
+		return body[:got], err
+	}
+	return io.ReadAll(r.Body)
+}
+
+// bodyInMemory is a body that bodyQueue has read; data is all of it.
+type bodyInMemory struct {
+	*bytes.Reader
+	data []byte
+}
+
+func (*bodyInMemory) Close() error { return nil }
 
 type failedReader struct{ err error }
 
