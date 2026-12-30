@@ -630,7 +630,8 @@ second `emails` entry:
 - **It stays while Calendar or Vault has the member too.** KyCalendar's keys are signed for the
   address, and KyVault keeps the first one for good. Once the connector linked to the
   `kycalendar` or `kyvault` app has a record of the member, also a disabled one or one who lost
-  the app, a change gets `409 calendar_address_in_use` or `409 vault_address_in_use`. With
+  the app, or the member has signed in to the app (kept for 33 days after that login ended), a
+  change gets `409 calendar_address_in_use` or `409 vault_address_in_use`. With
   several apps the answer names one: Mail, then Calendar, then Vault. Setting the first address
   is never refused for this.
 - KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once

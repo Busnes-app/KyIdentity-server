@@ -161,6 +161,47 @@ func TestMailboxAddressStaysWhileAnAppKeepsIt(t *testing.T) {
 	}
 }
 
+// A sign-in tells the app the address as well, also where no connector is paired: while the
+// login lives, once its browser session is gone, and once it was revoked.
+func TestMailboxAddressStaysAfterASignInToAnApp(t *testing.T) {
+	t.Parallel()
+	for client, want := range map[string]error{"kycalendar": ErrCalendarAddressInUse, "kyvault": ErrVaultAddressInUse, "kynotes": nil} {
+		for name, end := range map[string]func(*Store, *OrgStore, *User) error{
+			"signed in":    func(*Store, *OrgStore, *User) error { return nil },
+			"session over": func(s *Store, _ *OrgStore, _ *User) error { _, err := s.db.Exec(`DELETE FROM sessions`); return err },
+			"signed out":   func(_ *Store, o *OrgStore, u *User) error { return o.SignOut(u.ID, "login", moveAudit(u)) },
+		} {
+			t.Run(client+" "+name, func(t *testing.T) {
+				t.Parallel()
+				s, org, u := mailboxFixture(t, "example.com")
+				colleague := testOrgUser(t, org, "user")
+				seedLogoutClient(t, s, client, "https://app.example/bc")
+				now := time.Now().UTC()
+				if err := s.CreateSession(&Session{ID: "login", UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.EnsureClientSession(client, "login", u.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := end(s, org, u); err != nil {
+					t.Fatal(err)
+				}
+				for i, address := range []string{"first@example.com", "second@example.com"} {
+					_, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u))
+					if i == 0 && err != nil || i == 1 && !errors.Is(err, want) {
+						t.Errorf("%s: %v", address, err)
+					}
+				}
+				for _, address := range []string{"third@example.com", "fourth@example.com"} {
+					if _, _, err := org.SetMailboxAddress(colleague.ID, address, true, moveAudit(colleague)); err != nil {
+						t.Errorf("a colleague who never signed in, %s: %v", address, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // In a single-tenant install Mail makes the mailbox at the sign-in email. Its change needs an
 // administrator's word. An offboarding always goes through and leaves the email as it is.
 func TestSignInEmailStaysWhileMailHasIt(t *testing.T) {

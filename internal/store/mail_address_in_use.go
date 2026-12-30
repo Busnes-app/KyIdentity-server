@@ -116,8 +116,10 @@ func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
 var addressKeepers = map[string]error{"kycalendar": ErrCalendarAddressInUse, "kyvault": ErrVaultAddressInUse}
 
 // checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail or one of
-// addressKeepers was told of them. The app's connector keeps its record when the account loses
-// the app or is disabled; except for Mail, a deleted connector takes the record with it. An
+// addressKeepers was told of them, by its connector or by a sign-in: Calendar's ID token names
+// the address, also where no connector is paired. A connector keeps its record when the account
+// loses the app or is disabled; except for Mail, a deleted one takes the record with it, and
+// then only the sign-ins are left (AppSessionLinkRetention after the login ended). An
 // address changed before this rule is settled by hand (docs/RUNBOOKS.md, "Mailbox addresses
 // that stay unavailable"): nothing here says which one Mail was told first.
 func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {
@@ -127,7 +129,10 @@ func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {
 		return ErrMailAddressInUse
 	}
 	apps, err := scanStrings(tx.Query(`SELECT a.client_id FROM sync_resource_state st JOIN app_registry a ON a.system_id=st.system_id
- WHERE st.org_id=? AND st.resource_id=? AND st.kind='user' AND a.client_id IS NOT NULL ORDER BY a.client_id`, org, userID))
+ WHERE st.org_id=? AND st.resource_id=? AND st.kind='user' AND a.client_id IS NOT NULL
+ UNION SELECT client_id FROM oidc_client_sessions WHERE user_id=?
+ UNION SELECT client_id FROM app_session_links WHERE user_id=?
+ UNION SELECT client_id FROM logout_deliveries WHERE org_id=? AND user_id=? ORDER BY 1`, org, userID, userID, userID, org, userID))
 	if err != nil {
 		return err
 	}
