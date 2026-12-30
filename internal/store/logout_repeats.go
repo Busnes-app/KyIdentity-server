@@ -54,18 +54,21 @@ func migrateLogoutRepeatsPostgres(tx *sql.Tx) error {
 // doesn't count.
 const logoutRepeatsSQL = `(CASE WHEN repeat_tried_at>created_at THEN COALESCE(repeats,0) ELSE 0 END)`
 
-// logoutRepeatDueSQL holds for a delivered logout to send again, in case the app lost it: it names
+// logoutRepeatTrueSQL holds for a delivered logout that is still true as it was sent: it names
 // one login, which is over here too, nothing stronger or newer is known of it, and the person
-// still has access of their own (else the reason would be wrong). Arguments: logoutRepeatArgs.
-var logoutRepeatDueSQL = `client_id=? AND status='delivered' AND reason='` + LogoutSignInAgain + `' AND sid<>'' AND ` + loginSIDSQL + `
- AND next_attempt_at>? AND created_at>?
- AND ((` + logoutRepeatsSQL + `=0 AND created_at<=?) OR (` + logoutRepeatsSQL + `=1 AND created_at<=?))
- AND (repeat_tried_at IS NULL OR repeat_tried_at<=?) AND (lease_until IS NULL OR lease_until<=?) AND ` + logoutClientOnSQL + `
+// still has access of their own (else the reason would be wrong).
+var logoutRepeatTrueSQL = `status='delivered' AND reason='` + LogoutSignInAgain + `' AND sid<>'' AND ` + loginSIDSQL + ` AND ` + logoutClientOnSQL + `
  AND NOT EXISTS(SELECT 1 FROM oidc_client_sessions l WHERE l.sid=logout_deliveries.sid)
  AND NOT EXISTS(SELECT 1 FROM app_session_links l WHERE l.sid=logout_deliveries.sid)
  AND NOT EXISTS(SELECT 1 FROM logout_deliveries o WHERE o.client_id=logout_deliveries.client_id AND o.sid=logout_deliveries.sid AND o.id<>logout_deliveries.id
   AND (o.reason IN ('','` + LogoutAccessRevoked + `') OR o.created_at>logout_deliveries.created_at))
  AND ` + ownAppAccessSQL("logout_deliveries.user_id", "logout_deliveries.client_id")
+
+// logoutRepeatDueSQL holds for one to send again now, in case the app lost it. Arguments:
+// logoutRepeatArgs.
+var logoutRepeatDueSQL = `client_id=? AND next_attempt_at>? AND created_at>?
+ AND ((` + logoutRepeatsSQL + `=0 AND created_at<=?) OR (` + logoutRepeatsSQL + `=1 AND created_at<=?))
+ AND (repeat_tried_at IS NULL OR repeat_tried_at<=?) AND (lease_until IS NULL OR lease_until<=?) AND ` + logoutRepeatTrueSQL
 
 func logoutRepeatArgs(clientID string, now time.Time) []any {
 	oldest := now.Add(-logoutRepeatUntil)
@@ -118,6 +121,15 @@ func (p *PlatformStore) ClaimLogoutRepeat(clientID string, lease time.Duration) 
 		return nil, false, err
 	}
 	return d, false, tx.Commit()
+}
+
+// LogoutRepeatHolds says whether a claimed repeat may still go out, asked directly before it is
+// sent: not if a stronger cause was recorded since, or if it isn't true any more. A cause recorded
+// later than this can't overtake it: the repeat holds the app's one place, so that logout is sent
+// after it.
+func (p *PlatformStore) LogoutRepeatHolds(d *LogoutDelivery) (bool, error) {
+	return p.s.hasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE id=? AND claim_token=? AND claim_token<>'' AND lease_until>? AND `+logoutRepeatTrueSQL+`)`,
+		d.ID, d.ClaimToken, time.Now().UTC())
 }
 
 // FinishLogoutRepeat records a repeat's outcome. One that the app didn't confirm is due again after

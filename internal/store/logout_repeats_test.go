@@ -160,7 +160,19 @@ func TestLogoutRepeatGivesWayToTheEndOfAccess(t *testing.T) {
 		d := f.signedOut()
 		f.aged(d.ID, 13*time.Hour)
 		repeat := f.nextRepeat()
+		holds := func() bool {
+			t.Helper()
+			ok, err := f.s.Platform().LogoutRepeatHolds(repeat)
+			f.ok(err)
+			return ok
+		}
+		if !holds() {
+			t.Fatal("may not go out")
+		}
 		f.disable()
+		if holds() {
+			t.Fatal("may still go out after the end of access")
+		}
 		f.want("app", "queued:"+LogoutAccessRevoked)
 		f.finishRepeat(repeat, confirmed)
 		if got := f.deliver()["app"]; got != LogoutAccessRevoked {

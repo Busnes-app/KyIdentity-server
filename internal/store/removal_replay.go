@@ -270,6 +270,33 @@ func (s *Store) dropRoleReplayTx(tx *sql.Tx, ev AccountSyncEvent, all bool) (boo
 	return true, err
 }
 
+// DropStaleRoleReplay ends the attempt of a repeat about somebody active if they, or what they
+// have, changed since it was queued, and reports whether it did: asked directly before the request,
+// so that the change goes out alone. A change recorded later than this waits behind the attempt
+// and has a higher version.
+func (s *Store) DropStaleRoleReplay(ev AccountSyncEvent) (bool, error) {
+	if ev.Removal() {
+		return false, nil
+	}
+	stale := `id=? AND claim_token=? AND replay AND ` + s.createOrUpdateSQL() + ` AND NOT EXISTS(SELECT 1 FROM sync_resource_state st
+ WHERE st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id AND st.active AND st.revision=account_sync_events.revision)`
+	if is, err := s.hasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE `+stale+`)`, ev.ID, ev.ClaimToken); err != nil || !is {
+		return false, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE `+stale, ev.ID, ev.ClaimToken); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM sync_delivery_attempts WHERE token=?`, ev.ClaimToken); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // replayBatch queues those of people who are still due: removals, or active people with their
 // roles.
 func (s *Store) replayBatch(systemID string, people []string, active, first, last bool, audit *AuditEvent, now time.Time, run *RemovalReplay) error {

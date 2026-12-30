@@ -212,6 +212,55 @@ func TestLostRoleGivesWayToWhatChangesNow(t *testing.T) {
 	}
 }
 
+// A repeat whose request hasn't begun gives way too, to a removal and to another change.
+func TestLostRoleRepeatUnderWayGivesWay(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"disabled", "new role", "nothing"} {
+		t.Run(strings.ReplaceAll(name, " ", "-"), func(t *testing.T) {
+			t.Parallel()
+			f, assign := roleFixture(t)
+			assign(true)
+			f.deliverAll()
+			f.earlier(time.Hour)
+			assign(false)
+			f.deliverAll()
+			f.earlier(13 * time.Hour)
+			if run := f.replay(); run.Accounts.Active != 1 {
+				t.Fatalf("%+v", run)
+			}
+			events, err := f.s.ClaimDueSyncEvents(50, time.Minute)
+			f.ok(err)
+			if len(events) != 1 {
+				t.Fatalf("%d events", len(events))
+			}
+			if ok, err := f.s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			switch name {
+			case "disabled":
+				f.disable()
+			case "new role":
+				assign(true)
+			}
+			dropped, err := f.s.DropStaleRoleReplay(events[0])
+			f.ok(err)
+			if dropped != (name != "nothing") {
+				t.Fatalf("dropped=%v", dropped)
+			}
+			if !dropped {
+				f.ok(f.s.FinishSyncDelivery(events[0], "delivered", "", 1, nil))
+				return
+			}
+			if n := count(t, f.s, `SELECT COUNT(*) FROM account_sync_events WHERE replay`) + count(t, f.s, `SELECT COUNT(*) FROM sync_delivery_attempts`); n != 0 {
+				t.Errorf("%d rows left", n)
+			}
+			if f.memberTold() != 1 {
+				t.Error("not told of the change at once")
+			}
+		})
+	}
+}
+
 // Whatever becomes of a repeat, the connector isn't failing, and the next run sends it again.
 func TestLostRoleRepeatRaisesNoAlarm(t *testing.T) {
 	t.Parallel()

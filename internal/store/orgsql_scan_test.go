@@ -161,6 +161,7 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 var orgSQLAllowlist = map[string]string{
 	"Store.dueReplaysSQL":                     "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.roleLosses":                        "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"Store.DropStaleRoleReplay":               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.dropRoleReplayTx":                  "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"dueRoleReplaysSQL":                       "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.replayBatch":                       "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
@@ -258,8 +259,9 @@ var orgSQLAllowlist = map[string]string{
 	"OrgStore.DeleteSCIMConnector":                  "keyed by a connector it first finds in the org (requireOrgConnectorTx)",
 	"PlatformStore.ClaimLogoutDelivery":             "platform: the back-channel delivery worker, over every org; each delivery carries its org_id",
 	"PlatformStore.ClaimLogoutRepeat":               "platform: the back-channel delivery worker, over every org; each delivery carries its org_id",
+	"PlatformStore.LogoutRepeatHolds":               "platform: the back-channel delivery worker, over every org; each delivery carries its org_id",
 	"PlatformStore.FinishLogoutRepeat":              "platform: the back-channel delivery worker, over every org; each delivery carries its org_id",
-	"logoutRepeatDueSQL":                            "platform: the back-channel delivery worker, over every org; each delivery carries its org_id",
+	"logoutRepeatTrueSQL":                           "platform: the back-channel delivery worker, over every org; each delivery carries its org_id",
 	"logoutClientBusySQL":                           "platform: the back-channel delivery worker, over every org; each delivery carries its org_id",
 	"logoutLeasedIndex":                             "migration: index over every org",
 	"PlatformStore.FinishLogoutDelivery":            "platform: the back-channel delivery worker, over every org; each delivery carries its org_id",

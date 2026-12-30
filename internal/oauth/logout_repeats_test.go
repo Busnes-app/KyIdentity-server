@@ -125,4 +125,21 @@ func TestLogoutWorkerRepeatsAConfirmedLogout(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("one request too many: %+v", <-got)
 	}
+	// The person's access ends between the claim and the request: the app hears only of that.
+	if _, err := raw.Exec(`CREATE TRIGGER revoked_now AFTER UPDATE OF repeat_tried_at ON logout_deliveries WHEN NEW.lease_until IS NOT NULL BEGIN
+ UPDATE logout_deliveries SET reason='access_revoked',status='queued',attempts=0,created_at=NEW.repeat_tried_at,updated_at=NEW.repeat_tried_at,next_attempt_at=NEW.repeat_tried_at WHERE id=NEW.id; END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE logout_deliveries SET repeats=NULL WHERE client_id='kydrive'`); err != nil {
+		t.Fatal(err)
+	}
+	age()
+	if r := next(http.StatusOK); r.app != "kydrive" || r.reason != store.LogoutAccessRevoked {
+		t.Fatalf("sent %+v", r)
+	}
+	settled(0)
+	time.Sleep(300 * time.Millisecond)
+	if len(got) != 0 {
+		t.Fatalf("one request too many: %+v", <-got)
+	}
 }

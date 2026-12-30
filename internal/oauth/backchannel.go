@@ -176,6 +176,16 @@ func (e *Engine) repeatLogouts(ctx context.Context, clientID string) error {
 			}
 			continue
 		}
+		holds, err := p.LogoutRepeatHolds(d)
+		if err != nil {
+			return err
+		}
+		if !holds {
+			if err := p.FinishLogoutRepeat(d, false); err != nil {
+				return err
+			}
+			continue
+		}
 		attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason, d.Restored)
 		if err := p.FinishLogoutRepeat(d, attemptErr == nil); err != nil {
 			return err
