@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -33,9 +34,9 @@ func TestPlatformWritesDoNotHoldTheWriterLockAcrossMail(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	api.mailer = func() (func(to, subject, body string) error, error) {
+	api.mailer = func() (platformSend, error) {
 		check("mailer()")
-		return func(to, subject, body string) error {
+		return func(_ mail.Kind, _, to, subject, body string) error {
 			check("send " + subject)
 			ps.mu.Lock()
 			defer ps.mu.Unlock()
@@ -77,12 +78,12 @@ func TestPlatformWritesDoNotHoldTheWriterLockAcrossMail(t *testing.T) {
 func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 	ps := newPlatformSuite(t)
 	api := newPlatformAPI(ps.srv)
-	api.mailer = func() (func(to, subject, body string) error, error) {
+	api.mailer = func() (platformSend, error) {
 		// As mail.Load does: a settings read on the write pool.
 		if _, err := ps.db.GetSetting("ki2-contention-probe"); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
-		return func(to, subject, body string) error {
+		return func(_ mail.Kind, _, to, subject, body string) error {
 			time.Sleep(50 * time.Millisecond) // the relay
 			ps.mu.Lock()
 			defer ps.mu.Unlock()

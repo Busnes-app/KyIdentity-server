@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 )
 
 // Delivery leases one message just before it sends it: a batch-wide lease could lapse
@@ -13,7 +15,7 @@ func TestRecoveryDeliveryLeasesOneMessageAtATime(t *testing.T) {
 	ps, _ := newGuidedSuite(t)
 	user := startGuided(t, ps, "leased").holder().ID
 	for _, to := range []string{"one@elsewhere.test", "two@elsewhere.test"} {
-		m, err := ps.srv.recoveryMessage("email", to, "subject", "body", time.Now().Add(time.Hour))
+		m, err := ps.srv.recoveryMessage(mail.Notice, "email", to, "subject", "body", time.Now().Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +49,7 @@ func TestRecoverySMSDoesNotWaitForMail(t *testing.T) {
 		if channel == "sms" {
 			to = "+12125550123"
 		}
-		m, err := ps.srv.recoveryMessage(channel, to, "subject", "body", time.Now().Add(time.Hour))
+		m, err := ps.srv.recoveryMessage(mail.Notice, channel, to, "subject", "body", time.Now().Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}

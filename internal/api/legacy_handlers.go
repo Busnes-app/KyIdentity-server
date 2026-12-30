@@ -51,7 +51,7 @@ func newLegacyUpgrades(encKey []byte, src mail.Source) *legacyUpgrades {
 			if err != nil || settings == nil {
 				return nil, err
 			}
-			return settings.Send, nil
+			return settings.For(mail.Notice), nil
 		},
 	}
 }

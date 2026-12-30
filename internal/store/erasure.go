@@ -307,8 +307,12 @@ func setAuditDetails(audit *AuditEvent, details map[string]any) {
 
 // ErasureScope is what the signed-in user's Delete everything would delete.
 type ErasureScope struct {
-	Holder       bool `json:"holder"`
-	OtherMembers int  `json:"otherMembers"`
+	Holder bool `json:"holder"`
+	// OtherMembers may sign in to export until the deletion; an invited person can't.
+	OtherMembers int `json:"otherMembers"`
+	// Waits: the deletion comes erasureGrace later, as Erase does it with anybody else in the
+	// org, an open invitation included.
+	Waits bool `json:"waits"`
 }
 
 // ErasureScope answers for the button; ErrErasureRefused when it does not apply.
@@ -319,8 +323,10 @@ func (o *OrgStore) ErasureScope(userID string) (*ErasureScope, error) {
 	}
 	var kind, status, holder string
 	var others int
+	var waits bool
 	err = o.s.db.QueryRow(`SELECT kind,status,COALESCE(account_holder_user_id,''),
- (SELECT COUNT(*) FROM users u WHERE u.org_id=orgs.id AND u.id<>? AND `+otherMemberRow("u", "unixepoch()")+`) FROM orgs WHERE id=?`, userID, o.org).Scan(&kind, &status, &holder, &others)
+ (SELECT COUNT(*) FROM users u WHERE u.org_id=orgs.id AND u.id<>? AND NOT u.pending AND `+otherMemberRow("u", "unixepoch()")+`),
+ `+otherMemberSQL("orgs.id", "?", "unixepoch()")+` FROM orgs WHERE id=?`, userID, userID, o.org).Scan(&kind, &status, &holder, &others, &waits)
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +336,7 @@ func (o *OrgStore) ErasureScope(userID string) (*ErasureScope, error) {
 	if holder != userID {
 		return &ErasureScope{}, nil
 	}
-	return &ErasureScope{Holder: true, OtherMembers: others}, nil
+	return &ErasureScope{Holder: true, OtherMembers: others, Waits: waits}, nil
 }
 
 // eraseUsersTx deletes accounts of org and tells every app to delete their data: user.erased
@@ -477,7 +483,14 @@ func (s *Store) offboardErasedTx(tx *sql.Tx, org string, users []string, now tim
 			return err
 		}
 	}
-	theirs, ids := inListSQL(`user_id`, users)
+	// A disabled connector hears nothing now: what its app confirmed was an earlier removal, and
+	// ReplayRemovals tells it of this one once it is enabled.
+	theirs, ids := inListSQL(`resource_id`, users)
+	if _, err := tx.Exec(`UPDATE sync_resource_state SET removed_at=?,offboarded_at=NULL WHERE org_id=? AND kind='user' AND NOT active
+ AND system_id IN (SELECT id FROM paired_systems WHERE status='disabled') AND `+theirs, now, org, ids); err != nil {
+		return err
+	}
+	theirs, ids = inListSQL(`user_id`, users)
 	// Delivered profiles hold the name and email. An attempt in flight keeps its payload:
 	// held evidence is never rewritten. forgetProfileTx takes them out once it ends.
 	_, err = tx.Exec(`DELETE FROM account_sync_events WHERE org_id=? AND `+theirs+` AND status='delivered'`, org, ids)

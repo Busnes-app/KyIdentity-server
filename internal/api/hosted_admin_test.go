@@ -21,7 +21,6 @@ import (
 // these settings. The backup routes are the ones of docs/RESTORE.md, for self-hosted servers.
 var hostedRefused = strings.Fields(`
 DELETE:/api/admin/clients/{id}
-PUT:/api/admin/clients/{id}/launcher
 PUT:/api/admin/systems/{id}/connection
 PUT:/api/admin/systems/{id}/active-directory
 POST:/api/admin/systems/{id}/active-directory/agent-token
@@ -78,6 +77,7 @@ PUT:/api/admin/app-registry/{id}/staff-org
 GET:/api/admin/clients
 POST:/api/admin/clients
 PUT:/api/admin/clients/{id}
+PUT:/api/admin/clients/{id}/launcher
 GET:/api/admin/clients/{id}/regions
 PUT:/api/admin/clients/{id}/regions
 GET:/api/admin/systems

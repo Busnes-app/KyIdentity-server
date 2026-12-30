@@ -174,14 +174,59 @@ resubmits while polling. `COMPLETED` does **not** mean delivered. Templates are 
 message content is supplied separately as recipient variables, with HTML text escaped.
 
 The hosted build sends system mail only through this adapter, configured by three Secret
-files ([RUNNING.md](RUNNING.md#hosted-twilio-email)); it refuses to start without them and
-never falls back to SMTP. Self-hosted SMTP is unchanged. The recovery queue uses each
+files ([RUNNING.md](RUNNING.md#hosted-twilio-email)); it refuses to start without them. SMTP is
+used only for the [second try](#second-try), if one is configured. Self-hosted SMTP is unchanged. The recovery queue uses each
 message's ID as the delivery ID, marks it attempted before the POST, and stores the operation
 ID on its send reservation. An operation ID cannot deduplicate a POST whose response was lost,
 so an uncertain message stays held, never resubmitted. Other system mail is one POST per
-request under a fresh delivery ID; an uncertain erasure notice counts as sent. Operation IDs
-are stored or logged but not yet polled. The adapter's fixed errors contain no provider body
-or credentials.
+request under a fresh delivery ID; an uncertain erasure notice counts as sent. The
+adapter's fixed errors contain no provider body or credentials.
+
+### What became of a message
+
+KyIdentity asks Twilio what became of each accepted message: 20 and 40 seconds after sending,
+then after 1, 2, 5 and 15 minutes, then hourly, until there is a result or 24 hours have
+passed. Every replica does this; the database hands each message to one of them. If Twilio
+answers 429, no replica asks again before the time it names, or for 5 minutes. Only the
+counters decide: `undelivered` or `failed` above zero is **undelivered**, otherwise
+`delivered` above zero is **delivered**. `opened`, which exists only with open tracking,
+counts as delivered when the other three are zero. Neither the status `COMPLETED` nor the counter `sent`
+says that a message arrived. Without a result after 24 hours it is **unknown**, and so is
+every message still open when a backup is restored.
+
+The table `mail_results` keeps the operation ID, the kind of message, the times (also how
+long Twilio asked to wait) and the result for 7 days. It holds no address, name, subject, organisation or account. The results
+show up in three places:
+
+- the [metrics](RUNNING.md#postgresql-connection-budget);
+- a platform alert, `mail_undelivered`, on the Alerts page while a message of the last 24
+  hours is undelivered. It is never mailed;
+- the guided sign-up page, which tells its holder that the address did not accept the code.
+
+The pages for a forgotten password show nothing of this, because the answer would tell
+whether an account exists. No contact or account changes.
+
+### Second try
+
+If the deployment [names an SMTP server for it](RUNNING.md#second-try-over-smtp), KyIdentity sends
+a message once more over SMTP when all of this holds:
+
+- Twilio's result is **undelivered**. While it is open or unknown, nothing is sent.
+- The message has a code or link: sign-up code, recovery link, password reset, invitation or
+  deletion code. Notices are not repeated.
+- The code or link still works for at least 3 minutes. It is the same one with the same expiry,
+  and the message says that there is no extra time. A deletion code also ends when its organisation,
+  account holder or their address changes.
+- The day's limit for mail is not used up; a second try counts towards it.
+
+One replica gets the message from the database, and only once: if it stops in the middle, or
+the SMTP server refuses, also for a limit of its own, there is no third try. The guided sign-up page says that the code was
+sent again.
+
+Until then the table `mail_second_tries` keeps the message encrypted, address included, with the
+hash of its code or link. Both are deleted when the message arrived, was sent again, or stays
+without a result, and within a minute after its code or link was used or replaced, or stopped working. A
+restore deletes them too. The row itself goes after 7 days with the result.
 
 Twilio's current settings documentation describes bounce and spam-report forwarding
 **by email**, not an authenticated HTTP event webhook. Its suppression guide documents
@@ -206,7 +251,9 @@ receipts), so few reports are expected. Production email readiness no longer wai
 - If a report looks like abuse, the operator checks the account in KyIdentity's own records,
   never from the mail's content. Any change to the account goes through the normal
   identity-checked support process.
-- KyIdentity and billing act on nothing automatically: no webhook, no polling of reports.
+- KyIdentity and billing act on no report automatically: there is no webhook and no reading
+  of complaints. KyIdentity does look up
+  [what became of its own messages](#what-became-of-a-message), and only shows it.
   Forwarded mail alone is never authority, for systems or people, to suppress a contact or
   change an account; Twilio's Console record is. No privileged feedback callback is
   introduced.
@@ -218,7 +265,7 @@ If a supported webhook is selected later, validate Twilio's standard request sig
 before effects.
 
 Use the **restricted Twilio Email API key** that KyIdentity shares with billing: it can
-send mail and has no account read (owner, 5 Dec). Never use the Verify key, a Standard key or
+send mail and read what became of it, and has no account read (owner, 5 and 30 Dec). Never use the Verify key, a Standard key or
 an account-wide replacement key. Each service mounts its own copy of the key files.
 
 ## Network and qualification

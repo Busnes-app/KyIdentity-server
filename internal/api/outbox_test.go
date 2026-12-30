@@ -98,7 +98,7 @@ func TestHangingMailKeepsNoDatabasePlace(t *testing.T) {
 
 	settings, dialed, hangUp := silentRelay(t)
 	ps.srv.onboarding.mailSource = func() (*mail.Settings, error) { return settings, nil }
-	ps.srv.recoveryMail = func() (func(to, subject, body string) error, error) { return settings.Send, nil }
+	ps.srv.recoveryMail = func() (func(to, subject, body string) error, error) { return settings.For(mail.Recovery), nil }
 	for i, tc := range []struct {
 		path string
 		body map[string]string

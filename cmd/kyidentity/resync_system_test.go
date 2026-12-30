@@ -145,6 +145,24 @@ func TestResyncSystem(t *testing.T) {
 		t.Fatal("each resync audits once", n)
 	}
 
+	// For a timer: only removals confirmed a day ago, once, and exit 0 while they are on their way.
+	if r, err := run("--client", "kyq-app", "--removed-only"); err != nil || r.Status != "queued" || r.Accounts != (store.ResyncCounts{}) || r.Pending != 0 {
+		t.Fatal("nothing due", r, err)
+	}
+	if _, err := raw.Exec(`UPDATE sync_resource_state SET offboarded_at=? WHERE system_id='target'`, time.Now().UTC().Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := run("--client", "kyq-app", "--removed-only"); err != nil || r.Status != "queued" || r.Accounts != (store.ResyncCounts{Inactive: 1}) || r.Pending != 1 {
+		t.Fatal("removals only", r, err)
+	}
+	if r, err := run("--client", "kyq-app", "--removed-only", "--wait", "5s"); err != nil || r.Status != "skipped" || r.Accounts != (store.ResyncCounts{}) || r.Pending != 1 {
+		t.Fatal("still on its way", r, err)
+	}
+	if n := count(audits + ` AND details_json LIKE '%"removedOnly":"true"%'`); n != 1 {
+		t.Fatal("one run queued something", n)
+	}
+	deliver()
+
 	// A remote write whose outcome is unknown needs an operator: fail now, not at the deadline.
 	if _, err := run("--client", "kyq-app"); err != nil {
 		t.Fatal(err)
@@ -171,6 +189,9 @@ func TestResyncSystem(t *testing.T) {
 	}
 	if r, err := run("--client", "kyq-app", "--wait", "5s"); err == nil || r.Status != "blocked" || r.Blocked != "held" {
 		t.Fatal("held", r, err)
+	}
+	if r, err := run("--client", "kyq-app", "--removed-only"); err == nil || r.Status != "blocked" || r.Blocked != "held" {
+		t.Fatal("removals only, held", r, err)
 	}
 }
 

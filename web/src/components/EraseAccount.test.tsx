@@ -7,18 +7,21 @@ import type { EnrollmentStatus } from '../types';
 
 describe('Delete everything', () => {
   it('parses the options answer and refuses anything else', () => {
-    const scope = { holder: true, otherMembers: 2, address: 'alex@mail.example' };
+    const scope = { holder: true, otherMembers: 2, waits: true, address: 'alex@mail.example' };
     expect(parseEraseScope(scope)).toEqual(scope);
-    for (const bad of [null, {}, { ...scope, holder: 'yes' }, { holder: true, otherMembers: 2 }, { ...scope, address: '' }]) {
+    for (const bad of [null, {}, { ...scope, holder: 'yes' }, { holder: true, otherMembers: 2, waits: true }, { ...scope, waits: undefined }, { ...scope, address: '' }]) {
       expect(() => parseEraseScope(bad)).toThrow();
     }
   });
 
   it('says what each click deletes', () => {
-    expect(eraseSummary({ holder: false, otherMembers: 0 })).toMatch(/^Deletes your account .*organisation keeps their data/);
-    expect(eraseSummary({ holder: true, otherMembers: 0 })).toBe('Deletes your account and everything in it, in every app.');
-    expect(eraseSummary({ holder: true, otherMembers: 1 })).toMatch(/The other member has 7 days to export/);
-    expect(eraseSummary({ holder: true, otherMembers: 3 })).toMatch(/The other 3 members have 7 days/);
+    expect(eraseSummary({ holder: false, otherMembers: 0, waits: false })).toMatch(/^Deletes your account .*organisation keeps their data/);
+    expect(eraseSummary({ holder: true, otherMembers: 0, waits: false })).toBe('Deletes your account and everything in it, in every app.');
+    const invited = eraseSummary({ holder: true, otherMembers: 0, waits: true });
+    expect(invited).toMatch(/^Deletes your organisation\. .*deleted after 7 days/);
+    expect(invited).not.toMatch(/export/);
+    expect(eraseSummary({ holder: true, otherMembers: 1, waits: true })).toMatch(/The other member has up to 7 days to export/);
+    expect(eraseSummary({ holder: true, otherMembers: 3, waits: true })).toMatch(/The other 3 members have up to 7 days/);
   });
 
   it('never says stored data is gone at the click', () => {
@@ -28,7 +31,7 @@ describe('Delete everything', () => {
     }
     expect(erasedMessage(false, true)).toContain('removed from storage within about 32 days');
     expect(erasedMessage(false, false)).not.toContain('32 days');
-    expect(erasedMessage(true, true)).toBe('You have been signed out. The other members have 7 days to export their own data.');
+    expect(erasedMessage(true, true)).toBe('You have been signed out. Everything is deleted after 7 days. Until then, other members who can still sign in can export their own data.');
   });
 
   it('reads exportOnly only when the server says true', () => {

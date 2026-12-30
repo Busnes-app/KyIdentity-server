@@ -89,7 +89,10 @@ administrators** (holders of the app's administrator role, or KyIdentity adminis
 the app has none). It is display only: a hidden card's app still signs the user in, and
 tokens and provisioning are unchanged. `PUT /api/admin/clients/{id}/launcher` takes
 `launcherName` and `launcherAudience` (`everyone`|`admins`) alongside `description` and
-`iconName`; omitted fields keep their value. The suite directory applies both.
+`iconName`; omitted fields keep their value. The suite directory applies both. On a hosted
+server only staff administrators can call it, and it takes `launcherAudience` alone: `admins`
+hides a card, such as billing's, from every customer's launcher and app switcher, and
+`everyone` shows it again. Signing in to the app isn't affected.
 
 OAuth authorization and token exchange both enforce current access. Losing effective
 access revokes online tokens and invalidates authorization codes in the same transaction.

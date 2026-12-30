@@ -77,7 +77,7 @@ export function AdminAlerts({ access, onSaved }: { access?: Access; onSaved?: ()
   return <div className="admin-page">
     {stepUpPrompt}
     <div className="page-header"><div><h1 className="page-title">Alerts</h1>
-      <p>Privilege changes, recovery use, connector credential changes, repeated login failures, possible password spraying (many accounts each failing a few times), failed access removal and provisioning outages. Repeats fold into one alert; an acknowledged alert reopens on the next occurrence and an outage resolves itself when deliveries succeed again.</p></div></div>
+      <p>Privilege changes, recovery use, connector credential changes, repeated login failures, possible password spraying (many accounts each failing a few times), failed access removal, provisioning outages and mail that was not delivered (shown here only, never mailed). Repeats fold into one alert; an acknowledged alert reopens on the next occurrence and an outage resolves itself when deliveries succeed again.</p></div></div>
     {(error || loadError) && <div className="alert-box error" role="alert">{error || loadError} <button className="secondary-btn sm" onClick={reload}>Refresh</button></div>}
     {notice && <div className="alert-box" role="status">{notice}</div>}
     <div className="form-group"><label className="form-label" htmlFor="alert-status">Show</label>

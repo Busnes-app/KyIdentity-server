@@ -157,6 +157,9 @@ type desiredState struct {
 	// erased, with deleted, announces Delete everything: the receiver deletes the
 	// person's data (user.erased). Suite webhooks only.
 	erased bool
+	// replay repeats a removal the app was told of before (ReplayRemovals). One batch is all
+	// replays or none.
+	replay bool
 }
 
 // UpdateAccessEnded is the reason of an inactive account update when the person's own access
@@ -247,6 +250,12 @@ type queuedState struct {
 	Type     string `json:"type"`
 	Payload  string `json:"payload"`
 	Revision int    `json:"revision"`
+	Replay   bool   `json:"replay"`
+}
+
+// lostOwnAccess: somebody inactive for a reason of their own, not only the organisation's or the app's.
+func (r queuedState) lostOwnAccess(kind string) bool {
+	return kind == "user" && !r.Active && r.Reason != LogoutOrgNotActive
 }
 
 // accountsGoneTx says which of the inactive users a signed webhook must hear are gone, and
@@ -293,14 +302,24 @@ func announceGoneTx(tx *sql.Tx, system string, states []desiredState) ([]desired
 		return states, err
 	}
 	out := make([]desiredState, 0, len(states))
+	var now []string // wanted now, though their deletion waits as a replay
 	for _, d := range states {
 		if erased, ok := gone[d.resourceID]; ok && !d.active && !d.deleted {
 			if waits[d.resourceID] {
+				if !d.replay {
+					now = append(now, d.resourceID)
+				}
 				continue
 			}
 			d.deleted, d.erased = true, erased
 		}
 		out = append(out, d)
+	}
+	if len(now) > 0 {
+		theirs, list := inListSQL(`user_id`, now)
+		if _, err := tx.Exec(`UPDATE account_sync_events SET replay=FALSE WHERE system_id=? AND replay AND status='pending' AND `+theirs, system, list); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -364,7 +383,7 @@ func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, n
 	}
 	rows := make([]queuedState, len(states))
 	for i, d := range states {
-		r := queuedState{Resource: d.resourceID, Org: orgs[d.resourceID], Active: d.active, Members: d.members, Event: uuid.NewString(), Type: "user.updated"}
+		r := queuedState{Resource: d.resourceID, Org: orgs[d.resourceID], Active: d.active, Members: d.members, Event: uuid.NewString(), Type: "user.updated", Replay: d.replay}
 		if r.Org == "" {
 			return errors.New("store: no org for resource " + d.resourceID)
 		}
@@ -389,7 +408,7 @@ func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, n
 		}
 		rows[i] = r
 	}
-	revisions, err := recordStatesTx(tx, system, kind, rows)
+	revisions, err := recordStatesTx(tx, system, kind, rows, now)
 	if err != nil {
 		return err
 	}
@@ -400,8 +419,8 @@ func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, n
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO account_sync_events (org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision)
- SELECT r.value->>'org',r.value->>'event',r.value->>'resource',?,r.value->>'type',r.value->>'payload',0,'pending',?,?,CAST(r.value->>'revision' AS INTEGER)
+	if _, err := tx.Exec(`INSERT INTO account_sync_events (org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision,replay)
+ SELECT r.value->>'org',r.value->>'event',r.value->>'resource',?,r.value->>'type',r.value->>'payload',0,'pending',?,?,CAST(r.value->>'revision' AS INTEGER),CAST(r.value->>'replay' AS BOOLEAN)
  FROM json_each(?, '$') r ORDER BY r.value->>'resource'`, system, now, now, string(batch)); err != nil {
 		return err
 	}
@@ -412,15 +431,26 @@ func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, n
 }
 
 // recordStatesTx writes the new desired states and returns their revisions by resource.
-func recordStatesTx(tx *sql.Tx, system, kind string, states []queuedState) (map[string]int, error) {
+// removed_at is when a person lost access of their own, or was deleted or erased after that: a
+// suspended organisation neither sets, moves nor clears it. A replay leaves the app's last
+// confirmation in place.
+func recordStatesTx(tx *sql.Tx, system, kind string, states []queuedState, now time.Time) (map[string]int, error) {
 	batch, err := json.Marshal(states)
 	if err != nil {
 		return nil, err
 	}
+	confirmed := `NULL`
+	if len(states) > 0 && states[0].Replay {
+		confirmed = `sync_resource_state.offboarded_at`
+	}
 	rows, err := tx.Query(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,members,reason)
  SELECT r.value->>'org',?,r.value->>'resource',?,CAST(r.value->>'active' AS BOOLEAN),1,r.value->>'members',r.value->>'reason'
  FROM json_each(?, '$') r WHERE TRUE ORDER BY r.value->>'resource'
- ON CONFLICT(system_id,resource_id) DO UPDATE SET active=excluded.active,revision=sync_resource_state.revision+1,members=excluded.members,reason=excluded.reason,offboarded_at=NULL RETURNING resource_id,revision`,
+ ON CONFLICT(system_id,resource_id) DO UPDATE SET active=excluded.active,revision=sync_resource_state.revision+1,members=excluded.members,reason=excluded.reason,
+ offboarded_at=`+confirmed+`,
+ removed_at=CASE WHEN excluded.active OR sync_resource_state.active
+  OR (sync_resource_state.reason='`+LogoutOrgNotActive+`' AND excluded.reason<>'`+LogoutOrgNotActive+`')
+  OR (sync_resource_state.reason<>'' AND excluded.reason='') THEN NULL ELSE sync_resource_state.removed_at END RETURNING resource_id,revision`,
 		system, kind, string(batch))
 	if err != nil {
 		return nil, err
@@ -435,7 +465,32 @@ func recordStatesTx(tx *sql.Tx, system, kind string, states []queuedState) (map[
 		}
 		revisions[id] = revision
 	}
-	return revisions, rows.Err()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	var lost, erased []string
+	for _, r := range states {
+		if r.lostOwnAccess(kind) {
+			lost = append(lost, r.Resource)
+		}
+		if r.Type == "user.erased" {
+			erased = append(erased, r.Resource)
+		}
+	}
+	if len(erased) > 0 { // before the first time they are not in erased_subjects yet
+		at := `COALESCE((SELECT e.erased_at FROM erased_subjects e WHERE e.subject=sync_resource_state.resource_id),?)`
+		theirs, list := inListSQL(`resource_id`, erased)
+		if _, err := tx.Exec(`UPDATE sync_resource_state SET removed_at=`+at+` WHERE system_id=? AND removed_at<`+at+` AND `+theirs, now, system, now, list); err != nil {
+			return nil, err
+		}
+	}
+	if len(lost) > 0 {
+		theirs, list := inListSQL(`resource_id`, lost)
+		if _, err := tx.Exec(`UPDATE sync_resource_state SET removed_at=? WHERE system_id=? AND removed_at IS NULL AND `+theirs, now, system, list); err != nil {
+			return nil, err
+		}
+	}
+	return revisions, nil
 }
 
 // forgetGroupsTx drops the inactive groups that were never created, nor may have been, and
@@ -686,6 +741,10 @@ func eachSystem(pairs []resourcePair, do func(system string, resources []string)
 // queueUserStatesTx queues the current profile of each of users at one connector, with active
 // as its state. Somebody no longer in the directory gets a bare one.
 func queueUserStatesTx(tx *sql.Tx, system string, users []string, active bool, now time.Time) error {
+	return userStatesTx(tx, system, users, active, false, now)
+}
+
+func userStatesTx(tx *sql.Tx, system string, users []string, active, replay bool, now time.Time) error {
 	for ids := range slices.Chunk(users, desiredStateBatch) {
 		theirs, list := inListSQL(`id`, ids)
 		found, err := scanUsers(tx.Query(`SELECT `+userColumns+` FROM users WHERE `+theirs, list))
@@ -698,7 +757,7 @@ func queueUserStatesTx(tx *sql.Tx, system string, users []string, active bool, n
 		}
 		states := make([]desiredState, len(ids))
 		for i, id := range ids {
-			states[i] = desiredState{systemID: system, resourceID: id, kind: "user", active: active, payload: profiles[id]}
+			states[i] = desiredState{systemID: system, resourceID: id, kind: "user", active: active, payload: profiles[id], replay: replay}
 			if states[i].payload == nil {
 				states[i].payload = scimInactivePayload(id)
 			}
@@ -790,6 +849,10 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org, system string, resourc
 		return err
 	}
 	if err := reconcileGroupsTx(tx, now, org, system, resources); err != nil {
+		return err
+	}
+	scope, args = repairScopeSQL("st.resource_id", resources)
+	if _, err := tx.Exec(`UPDATE sync_resource_state AS st SET removed_at=? WHERE `+unrecordedRemovalSQL+` AND (?='' OR st.org_id=?) AND (?='' OR st.system_id=?)`+scope, append([]any{now, org, org, system, system}, args...)...); err != nil {
 		return err
 	}
 	// Exhausted work that still describes current desired state re-enters backoff: desired

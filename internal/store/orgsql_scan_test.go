@@ -159,6 +159,15 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
+	"Store.dueReplaysSQL":                     "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"Store.replayBatch":                       "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"announceGoneTx":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"countReplaysTx":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"eventTimeTx":                             "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"recordStatesTx":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"userStatesTx":                            "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"migrateRemovalReplayPostgres":            "migration: dates the removals every org made before it",
+	"recordEarlierRemovalsTx":                 "migration: dates the removals every org made before it",
 	"lastAudit":                               "platform: the newest audit row of the whole install, any org, dates one database against another",
 	"Store.settleCarry":                       "platform: the operator command asks for the one audit row it wrote itself, by its new ID",
 	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",
@@ -416,7 +425,6 @@ var orgSQLAllowlist = map[string]string{
 	"followResetsTx":                                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"forgetGroupsTx":                                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"queueStateBatchTx":                             "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
-	"queueUserStatesTx":                             "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"takeResetsTx":                                  "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"unsentSQL":                                     "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"offboardUsersTx":                               "keyed by users its caller resolved in the org",

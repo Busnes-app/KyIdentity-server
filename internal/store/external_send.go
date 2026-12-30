@@ -5,7 +5,13 @@ import (
 	"time"
 )
 
-const externalSendRamp = 7 * 24 * time.Hour
+const (
+	externalSendRamp = 7 * 24 * time.Hour
+	// maxExternalSendGrant is how far ahead billing may set the end of a grant.
+	maxExternalSendGrant = 400 * 24 * time.Hour
+	// A member's outside mail under a grant, whatever the plan.
+	grantedSendPerHour, grantedRecipientsPerDay = 10, 30
+)
 
 func migrateExternalSendPayment(tx *sql.Tx) error {
 	var exists bool
@@ -59,4 +65,41 @@ func externalSendState(at sql.NullInt64, now time.Time) (string, *int64) {
 		return "ramp", &at.Int64
 	}
 	return "plan", &at.Int64
+}
+
+const externalSendUntilColumn = `external_send_until BIGINT NOT NULL DEFAULT 0 CHECK (external_send_until >= 0)`
+
+// Schema version 86: orgs.external_send_until is when outside mail without a payment ends; 0 is
+// no grant.
+func migrateExternalSendUntil(tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('orgs') WHERE name='external_send_until')`).Scan(&exists); err != nil || exists {
+		return err
+	}
+	_, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN ` + externalSendUntilColumn)
+	return err
+}
+
+func migrateExternalSendUntilPostgres(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS ` + externalSendUntilColumn)
+	return err
+}
+
+// recordExternalSendUntilTx keeps the end of a grant that billing sent and reports whether it
+// changed. A time already past is no grant and no error: billing repeats what it stored. It is
+// never a payment.
+func recordExternalSendUntilTx(tx *sql.Tx, org string, until *int64, now time.Time) (bool, error) {
+	if until == nil {
+		return false, nil
+	}
+	if *until < 0 || *until > now.Add(maxExternalSendGrant).Unix() {
+		return false, InputError("external_send_until must be 0 or a time at most 400 days ahead")
+	}
+	res, err := tx.Exec(`UPDATE orgs SET external_send_until=?,revision=`+nextOrgRevisionSQL+`,updated_at=?
+ WHERE id=? AND kind='customer' AND external_send_until<>?`, *until, now, org, *until)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }

@@ -215,6 +215,25 @@ func TestKeyringHandoffAlreadySignedInAndCancel(t *testing.T) {
 		t.Fatal("signed-in handoff did not issue a Secure binding cookie")
 	}
 
+	// A completion that took the interaction first leaves nothing to cancel.
+	rawDB := rawWriter(t, srv)
+	defer rawDB.Close()
+	keep, stop := `CREATE TRIGGER taken BEFORE DELETE ON authorization_interactions BEGIN SELECT RAISE(IGNORE); END`, `DROP TRIGGER taken`
+	if store.OnPostgresTest() {
+		keep = `CREATE FUNCTION taken() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+ CREATE TRIGGER taken BEFORE DELETE ON authorization_interactions FOR EACH ROW EXECUTE FUNCTION taken()`
+		stop += ` ON authorization_interactions`
+	}
+	if _, err := rawDB.Exec(keep); err != nil {
+		t.Fatal(err)
+	}
+	if r := browser("DELETE", "/api/user/keyring/handoff/"+raw, nil); r.Code != http.StatusNotFound || strings.Contains(r.Body.String(), "redirect_uri") {
+		t.Fatalf("cancel after completion: %d %s", r.Code, r.Body.String())
+	}
+	if _, err := rawDB.Exec(stop); err != nil {
+		t.Fatal(err)
+	}
+
 	// Cancel deletes the interaction and returns redirect_uri + state.
 	r = browser("DELETE", "/api/user/keyring/handoff/"+raw, nil)
 	if r.Code != http.StatusOK {
