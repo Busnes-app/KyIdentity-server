@@ -333,10 +333,11 @@ sessions in the app itself.
    ```
 
 3. Do it. `--confirm` takes the host name of `KYIDENTITY_ISSUER_URL`; the reason goes to the
-   audit log, so put a ticket number there and no names:
+   audit log, so put a ticket number there and no names. It has 3 to 100 characters: plain
+   letters, digits, spaces and `. _ : / # -`, no comma:
 
    ```bash
-   kyidentity fence-restored-database --confirm id.example.com --reason "restore, ticket 1234"
+   kyidentity fence-restored-database --confirm id.example.com --reason "restore ticket 1234"
    ```
 
 4. If the database from before the restore still exists, carry people's keyrings over now, before any
@@ -408,7 +409,7 @@ until it is done, so no server can change them. Use the role that owns the table
 3. Do it:
 
    ```bash
-   kyidentity carry-keyrings --confirm id.example.com --reason "restore, ticket 1234"
+   kyidentity carry-keyrings --confirm id.example.com --reason "restore ticket 1234"
    ```
 
 **Who is carried:** everybody with a keyring in the old database who has the same account in both:
