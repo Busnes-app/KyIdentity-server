@@ -322,7 +322,7 @@ func TestCarryKeyringsOfSeveralOrganisations(t *testing.T) {
 		for name, row := range map[string]struct {
 			org, target, actor, action, details string
 			at                                  time.Time
-			drop                                string // the fence's own row, so that this one is no second one
+			drop                                string // the fence's own row, put away so that this one is no second one
 		}{
 			"a sign-in":                    {orgs[0], "somebody", "somebody", "auth.login", `{}`, fenced, ""},
 			"a second row":                 {orgs[0], orgs[0], "system", restoreOrgAction, details, fenced, ""},
@@ -336,7 +336,8 @@ func TestCarryKeyringsOfSeveralOrganisations(t *testing.T) {
 		} {
 			id, away := uuid.NewString(), fenced.Add(-240*time.Hour)
 			if row.drop != "" {
-				carryExec(t, restored, `UPDATE audit_events SET created_at=?,action='test.away' WHERE org_id=? AND action=? AND created_at=?`, away, row.drop, restoreOrgAction, fenced)
+				// A system.* row is no use of the database, so only the row below can refuse.
+				carryExec(t, restored, `UPDATE audit_events SET created_at=?,action='system.away' WHERE org_id=? AND action=? AND created_at=?`, away, row.drop, restoreOrgAction, fenced)
 			}
 			carryExec(t, restored, `INSERT INTO audit_events(org_id,id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES (?,?,?,'',?,?,'org','','','success',?,?)`,
 				row.org, id, row.actor, row.action, row.target, row.details, row.at)
@@ -344,7 +345,7 @@ func TestCarryKeyringsOfSeveralOrganisations(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 			carryExec(t, restored, `DELETE FROM audit_events WHERE id=?`, id)
-			carryExec(t, restored, `UPDATE audit_events SET created_at=?,action=? WHERE action='test.away'`, fenced, restoreOrgAction)
+			carryExec(t, restored, `UPDATE audit_events SET created_at=?,action=? WHERE action='system.away'`, fenced, restoreOrgAction)
 			if err := trial(); err != nil {
 				t.Fatalf("after %s: %v", name, err)
 			}
