@@ -1421,16 +1421,15 @@ func (o *OrgStore) SuspendDenylistedOfficeNetwork(id string, audit *AuditEvent) 
 	return err == nil, err
 }
 
-// OfficeHolderEmail is the org's active account holder's email, for best-effort notices;
+// OfficeHolderEmail is the org's active account holder and their email, for best-effort notices;
 // "" when there is none.
-func (o *OrgStore) OfficeHolderEmail() (string, error) {
-	var email string
-	err := o.s.rdb.QueryRow(`SELECT u.email FROM orgs o JOIN users u ON u.id=o.account_holder_user_id AND u.org_id=o.id
- WHERE o.id=? AND u.status='active' AND NOT u.pending`, o.org).Scan(&email)
+func (o *OrgStore) OfficeHolderEmail() (id, email string, err error) {
+	err = o.s.rdb.QueryRow(`SELECT u.id,u.email FROM orgs o JOIN users u ON u.id=o.account_holder_user_id AND u.org_id=o.id
+ WHERE o.id=? AND u.status='active' AND NOT u.pending`, o.org).Scan(&id, &email)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return "", "", nil
 	}
-	return email, err
+	return id, email, err
 }
 
 // AccountHolder reports whether userID is this org's account holder, pending or not.

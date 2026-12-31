@@ -862,26 +862,26 @@ func (e *Engine) runAlerts(worker context.Context) {
 		log.Printf("alert mail settings unreadable: %v", err)
 		return
 	}
-	send := alertSender(settings, mail.Alert)
+	var from store.NoticeSource
+	each := func(source store.NoticeSource) { from = source }
 	if _, err := e.store.DeliverAlerts(ctx, now, func(to, subject, body string) error {
-		if err := send(to, subject, body); err != nil {
-			return errors.New(mail.SafeError(err)) // stored and shown: a relay's answer can repeat the address
+		if err := alertSender(settings.Once(from), mail.Alert)(to, subject, body); err != nil {
+			return mail.Safe(err) // stored and shown: a relay's answer can repeat the address
 		}
 		return nil
-	}); err != nil && ctx.Err() == nil {
+	}, each); err != nil && ctx.Err() == nil {
 		log.Printf("alert delivery failed: %v", err)
 	}
 	if settings == nil {
 		return
 	}
-	notice := alertSender(settings, mail.Notice)
 	if err := e.store.DeliverHeldNotices(ctx, now, func(to, subject, body string) error {
-		err := notice(to, subject, body)
+		err := alertSender(settings.Once(from), mail.Notice)(to, subject, body)
 		if err != nil {
 			log.Printf("sending a held notice failed: %s", mail.SafeError(err))
 		}
 		return err
-	}); err != nil && ctx.Err() == nil {
+	}, each); err != nil && ctx.Err() == nil {
 		log.Printf("held notices: %v", err)
 	}
 	// A budget of their own: neither a backlog of these nor one of the others keeps the rest waiting.
@@ -1010,14 +1010,15 @@ func (e *Engine) SendEraseNotices(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	var from store.NoticeSource
 	_, err = e.store.Platform().SendEraseNotices(ctx, now, func(n store.EraseNotice) error {
 		to, err := e.noticeAddress(n)
 		if err != nil {
 			return err
 		}
 		n.Email = to
-		return sendEraseNotice(settings, e.issuerURL, n)
-	})
+		return sendEraseNotice(settings.Once(from), e.issuerURL, n)
+	}, func(source store.NoticeSource) { from = source })
 	return err
 }
 
@@ -1030,8 +1031,8 @@ func (e *Engine) noticeAddress(n store.EraseNotice) (string, error) {
 	return string(to), err
 }
 
-// sendEraseNotice fails so the notice is retried, except after an uncertain Twilio Email
-// submission, which is never resubmitted.
+// sendEraseNotice fails so the notice is retried, except after an uncertain submission, which is
+// never repeated.
 func sendEraseNotice(settings *mail.Settings, issuer string, n store.EraseNotice) error {
 	if settings == nil {
 		return errors.New("mail not configured")

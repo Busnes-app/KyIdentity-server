@@ -36,7 +36,7 @@ func TestPlatformWritesDoNotHoldTheWriterLockAcrossMail(t *testing.T) {
 	}
 	api.mailer = func() (platformSend, error) {
 		check("mailer()")
-		return func(_ mail.Kind, _, to, subject, body string) error {
+		return func(_ mail.Kind, _, _, to, subject, body string) error {
 			check("send " + subject)
 			ps.mu.Lock()
 			defer ps.mu.Unlock()
@@ -83,7 +83,7 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 		if _, err := ps.db.GetSetting("ki2-contention-probe"); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
-		return func(_ mail.Kind, _, to, subject, body string) error {
+		return func(_ mail.Kind, _, _, to, subject, body string) error {
 			time.Sleep(50 * time.Millisecond) // the relay
 			ps.mu.Lock()
 			defer ps.mu.Unlock()

@@ -71,13 +71,17 @@ type Alert struct {
 const (
 	alertHeldBack = "held back: the recipient's email is not settled"
 	alertNoReader = "recipient may no longer read alerts"
+	alertRestored = "ended by a restore: it may have been sent before"
 )
 
 // AlertNotTried reports whether a stored delivery error is one of the fixed reasons above.
-func AlertNotTried(text string) bool { return text == alertHeldBack || text == alertNoReader }
+func AlertNotTried(text string) bool {
+	return text == alertHeldBack || text == alertNoReader || text == alertRestored
+}
 
 // AlertDelivery summarises the mail queued for one alert; LastError is the latest send
 // failure (or, failing that, skip reason) so a broken relay stays visible on the inbox.
+// Delivered means handed to the mail service, whichever it is: not that the mail arrived.
 type AlertDelivery struct {
 	Pending   int    `json:"pending"`
 	Delivered int    `json:"delivered"`
@@ -950,13 +954,13 @@ func alertMail(product, kind, title, summary, severity, status string, count int
 // ends, and returns how many were attempted. A recipient who can no longer read alerts is skipped, one
 // whose email is unsettled gets the message once it is settled, a failed send is retried with growing delay, and a message that keeps failing is
 // marked failed rather than retried forever. The message names the alert, never the
-// audit details behind it.
-func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, subject, body string) error) (int, error) {
+// audit details behind it. each hears before a send which message it is.
+func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, subject, body string) error, each ...func(NoticeSource)) (int, error) {
 	type due struct {
 		id                                       int64
 		userID, kind, title, summary, sev, state string
 		attempts, count                          int
-		first, last                              time.Time
+		first, last, created                     time.Time
 	}
 	// Claim before sending, as ClaimDueSyncEvents does: the outer WHERE re-checks the lease,
 	// so two replicas never hold the same row. A claim a dead replica left expires.
@@ -996,8 +1000,8 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	for _, id := range ids {
 		unreached[id] = true
 		d := due{id: id}
-		if err := s.rdb.QueryRow(`SELECT d.user_id, d.kind, d.attempts, a.title, a.summary, a.severity, a.status, a.count, a.first_seen, a.last_seen
- FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id WHERE d.id=?`, id).Scan(&d.userID, &d.kind, &d.attempts, &d.title, &d.summary, &d.sev, &d.state, &d.count, &d.first, &d.last); err != nil {
+		if err := s.rdb.QueryRow(`SELECT d.user_id, d.kind, d.attempts, a.title, a.summary, a.severity, a.status, a.count, a.first_seen, a.last_seen, d.created_at
+ FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id WHERE d.id=?`, id).Scan(&d.userID, &d.kind, &d.attempts, &d.title, &d.summary, &d.sev, &d.state, &d.count, &d.first, &d.last, &d.created); err != nil {
 			return 0, err
 		}
 		batch = append(batch, d)
@@ -1037,17 +1041,27 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		delete(unreached, d.id)
 		subject, body := alertMail(config.ProductName(config.HostedBuild), d.kind, d.title, d.summary, d.sev, d.state, d.count, d.first, d.last)
 		sent++
+		for _, tell := range each {
+			tell(NoticeSource{User: d.userID, ID: fmt.Sprintf("alert:%d:%d", d.id, d.created.UnixMilli())})
+		}
 		sendErr := send(email, subject, body)
 		attempts := d.attempts + 1
+		// A server that is away for hours neither uses the attempts up nor holds an alert back for
+		// long after it is there again.
+		waits := errors.Is(sendErr, ErrMailLater) && now.Sub(d.created) < queuedNoticeLife
+		wait := alertBackoff(attempts)
+		if waits {
+			wait = min(wait, queuedNoticeRetryMax)
+		}
 		switch {
 		case sendErr == nil:
 			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET status='delivered', attempts=?, last_error='', delivered_at=?, updated_at=? WHERE id=?`, attempts, now, now, d.id)
-		case attempts >= alertDeliveryAttempts:
+		case attempts >= alertDeliveryAttempts && !waits || errors.Is(sendErr, ErrMailRefused) || errors.Is(sendErr, ErrMailUnknown):
 			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET status='failed', attempts=?, last_error=?, updated_at=? WHERE id=?`, attempts, alertText(sendErr.Error()), now, d.id)
 		default:
-			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(alertBackoff(attempts)), now, d.id)
+			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(wait), now, d.id)
 		}
-		if err != nil {
+		if err != nil || errors.Is(sendErr, ErrMailRouteDown) {
 			return sent, err
 		}
 	}

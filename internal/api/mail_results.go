@@ -165,6 +165,33 @@ func (c *mailChecks) failing() bool {
 	return c.refused || !c.since.IsZero() && c.now().Sub(c.since) >= mailCheckSilence
 }
 
+// writeMailRoute says which way system mail takes. Through the deployment's own SMTP server there
+// are no results to look up, so their metrics are absent rather than 0.
+func (s *Server) writeMailRoute(w io.Writer) {
+	if s.email == nil && s.direct == nil {
+		return
+	}
+	for route, on := range map[string]bool{"smtp": s.direct != nil, "twilio_email": s.email != nil} {
+		n := 0
+		if on {
+			n = 1
+		}
+		fmt.Fprintf(w, "kyidentity_mail_route{route=%q} %d\n", route, n)
+	}
+	if s.direct == nil {
+		return
+	}
+	mail.WriteHandovers(w)
+	now := time.Now()
+	if oldest, err := s.store.OldestWaitingMail(now); err == nil {
+		age := 0.0
+		if !oldest.IsZero() {
+			age = max(0, now.Sub(oldest).Seconds())
+		}
+		fmt.Fprintf(w, "kyidentity_mail_oldest_waiting_seconds %.0f\n", age)
+	}
+}
+
 func (c *mailChecks) writeMetrics(w io.Writer) {
 	if counts, err := c.store.MailResultCounts(); err == nil {
 		for _, kind := range mail.Kinds {

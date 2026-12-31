@@ -386,7 +386,7 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 	tenancyExec(t, s, `CREATE TABLE mfa_reset_requests (user_id TEXT PRIMARY KEY, requested_by TEXT NOT NULL, created_at `+stamp+` NOT NULL)`,
 		`ALTER TABLE users ADD COLUMN admin_since `+stamp, `ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at `+stamp,
 		`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`, `CREATE TABLE user_authority (user_id TEXT, version BIGINT, ended BIGINT NOT NULL DEFAULT 0)`, `CREATE TABLE session_authority (session_id TEXT, version BIGINT)`, `CREATE TABLE opaque_records (org_id TEXT, user_id TEXT, version INTEGER, record TEXT, created_at BIGINT)`,
-		`CREATE TABLE recovery_proofs (org_id TEXT, user_id TEXT)`, `CREATE TABLE recovery_outbox (user_id TEXT, notice BOOLEAN)`,
+		`CREATE TABLE recovery_proofs (org_id TEXT, user_id TEXT)`, `CREATE TABLE recovery_outbox (user_id TEXT, notice BOOLEAN, proof_id TEXT)`,
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at `+stamp, `ALTER TABLE account_sync_events ADD COLUMN busy_since `+stamp,
 		`ALTER TABLE account_tokens ADD COLUMN recipient TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`,

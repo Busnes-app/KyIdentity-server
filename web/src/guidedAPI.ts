@@ -96,16 +96,19 @@ async function step(path: string, body: object) {
   return isRecord(v) && v.completed === true;
 }
 
+const MAIL_RESULTS = ['delivered', 'undelivered', 'sent_again', 'waiting', 'unknown'] as const;
+
 export const guided = {
   /** Resolves to whether this number may be called instead. */
   sendCode: async (kind: 'email' | 'sms', contact: string, delivery: 'sms' | 'call' = 'sms') => {
     const v = await send('recovery/start', { kind, contact, delivery });
     return isRecord(v) && v.call === true;
   },
-  /** What became of the mail with the code; '' while that isn't known, 'sent_again' after a second try. */
+  /** What became of the mail with the code: '' while there is nothing to say, 'sent_again' after a
+   *  second try, 'waiting' while it isn't sent yet, 'unknown' if nobody can tell whether it was. */
   mailResult: async () => {
     const v = await send('recovery/mail');
-    return isRecord(v) && (v.result === 'delivered' || v.result === 'undelivered' || v.result === 'sent_again') ? v.result : '';
+    return (isRecord(v) && MAIL_RESULTS.find((r) => r === v.result)) || '';
   },
   verifyCode: (code: string) => step('recovery/verify', { code }),
   passkeyBegin: async () => parseBeginRegistration(await send('passkey/begin', {})),
@@ -128,16 +131,19 @@ export const guided = {
 };
 
 /** Calls refused if the mail with the code is, while a page waits for that code; returns how to
- *  stop. Asks every 10 seconds, for 15 minutes at most. */
-export function onMailRefused(refused: (sentAgain: boolean) => void) {
+ *  stop. Asks every 10 seconds, for 15 minutes at most. unsent hears 'waiting' while the mail isn't
+ *  sent yet, '' once it is no longer waiting, and 'unknown', which is final. */
+export function onMailRefused(refused: (sentAgain: boolean) => void, unsent: (state: '' | 'waiting' | 'unknown') => void = () => {}) {
   let left = 90;
   let over = false;
   const stop = () => { over = true; clearInterval(timer); };
   const timer = setInterval(() => {
     if (left-- === 0) { stop(); return; }
     guided.mailResult().then((result) => {
-      if (over || !result) return;
+      if (over) return;
+      if (result === '' || result === 'waiting') { unsent(result); return; }
       stop();
+      if (result === 'unknown') { unsent(result); return; }
       if (result !== 'delivered') refused(result === 'sent_again');
     }, () => { /* the next one may work */ });
   }, 10_000);

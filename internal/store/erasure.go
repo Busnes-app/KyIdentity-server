@@ -693,6 +693,19 @@ func queueDeletionNoticesTx(tx *sql.Tx, org string, now time.Time) (int, error) 
 // eraseNoticeLease is how long a claimed notice waits before another pass may retry it.
 const eraseNoticeLease = 10 * time.Minute
 
+// eraseNoticesOwedSQL picks the notices whose organisation still waits for its deletion and whose
+// reader still has an account. Its arguments are the time in seconds and the time.
+func eraseNoticesOwedSQL() string {
+	return ` FROM erase_notices n JOIN users u ON u.id=n.user_id JOIN orgs o ON o.id=n.org_id
+ LEFT JOIN recovery_contacts c ON c.org_id=u.org_id AND c.user_id=u.id AND c.kind='email'
+ WHERE o.status='deletion_scheduled' AND o.restore_hold='' AND ` + orgExportSQL("o") + ` AND o.delete_after>? AND u.status='active' AND (u.ends_at IS NULL OR u.ends_at>?)`
+}
+
+// eraseNoticeBackoff is the wait after a failed attempt that followed attempts others.
+func eraseNoticeBackoff(attempts int) time.Duration {
+	return min(time.Minute<<min(attempts, 6), time.Hour)
+}
+
 // SendEraseNotices mails the owed notices of orgs open for exports, at least once each: one
 // blocked for abuse gets none. A notice is claimed before send is called. After it succeeds
 // it waits for the reminder, exportReminder before the date, or is deleted if that is less
@@ -703,15 +716,13 @@ const eraseNoticeLease = 10 * time.Minute
 // claim, right before the mail, so a member or org changed during the pass counts, and what
 // follows a mail names the claim: a deletion scheduled anew meanwhile keeps its own notice.
 // It stops claiming once ctx is done; the rest wait for the next pass.
-func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, send func(EraseNotice) error) (int, error) {
+func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, send func(EraseNotice) error, each ...func(NoticeSource)) (int, error) {
 	type due struct {
 		org, user, holder string
 		attempts          int
 		n                 EraseNotice
 	}
-	owed := ` FROM erase_notices n JOIN users u ON u.id=n.user_id JOIN orgs o ON o.id=n.org_id
- LEFT JOIN recovery_contacts c ON c.org_id=u.org_id AND c.user_id=u.id AND c.kind='email'
- WHERE o.status='deletion_scheduled' AND o.restore_hold='' AND ` + orgExportSQL("o") + ` AND o.delete_after>? AND u.status='active' AND (u.ends_at IS NULL OR u.ends_at>?)`
+	owed := eraseNoticesOwedSQL()
 	rows, err := p.s.db.Query(`SELECT n.org_id,n.user_id`+owed+` AND n.next_attempt_at<=? ORDER BY n.org_id,n.user_id LIMIT 50`, now.Unix(), now.Unix(), now)
 	if err != nil {
 		return 0, err
@@ -768,7 +779,14 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 			d.n.RecoveryID, d.n.RecoverySealed = "", ""
 		}
 		unreachable := hosted && d.n.RecoveryID == ""
-		if !unreachable && send(d.n) == nil {
+		var sendErr error
+		if !unreachable {
+			for _, tell := range each {
+				tell(NoticeSource{User: d.user, ID: fmt.Sprintf("erase:%s:%s:%d:%t", d.org, d.user, at, d.n.Reminder)})
+			}
+			sendErr = send(d.n)
+		}
+		if !unreachable && sendErr == nil {
 			if again := d.n.DeleteAfter.Add(-exportReminder); !d.n.Reminder && again.After(now.Add(24*time.Hour)) {
 				_, err = p.s.db.Exec(`UPDATE erase_notices SET reminder=TRUE,attempts=0,next_attempt_at=? WHERE org_id=? AND user_id=? AND next_attempt_at=?`, again, d.org, d.user, claim)
 			} else {
@@ -780,18 +798,21 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 			sent++
 			continue
 		}
-		backoff := min(time.Minute<<min(d.attempts, 6), time.Hour)
+		ended := unreachable || errors.Is(sendErr, ErrMailRefused)
 		err = p.s.auditedTx(nil, func(tx *sql.Tx) error {
 			missed := map[string]any{"member": d.user}
-			if unreachable {
+			if ended {
 				missed["reason"] = "no_address"
+				if !unreachable {
+					missed["reason"] = "refused"
+				}
 				if _, err := tx.Exec(`DELETE FROM erase_notices WHERE org_id=? AND user_id=? AND next_attempt_at=?`, d.org, d.user, claim); err != nil {
 					return err
 				}
-			} else if _, err := tx.Exec(`UPDATE erase_notices SET attempts=attempts+1,next_attempt_at=? WHERE org_id=? AND user_id=? AND next_attempt_at=?`, now.Add(backoff), d.org, d.user, claim); err != nil {
+			} else if _, err := tx.Exec(`UPDATE erase_notices SET attempts=attempts+1,next_attempt_at=? WHERE org_id=? AND user_id=? AND next_attempt_at=?`, now.Add(eraseNoticeBackoff(d.attempts)), d.org, d.user, claim); err != nil {
 				return err
 			}
-			if d.holder == "" || d.attempts > 0 && !unreachable {
+			if d.holder == "" || d.attempts > 0 && !ended {
 				return nil
 			}
 			details, _ := json.Marshal(missed)
@@ -800,6 +821,9 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 		})
 		if err != nil {
 			errs = append(errs, err)
+		}
+		if errors.Is(sendErr, ErrMailRouteDown) {
+			break // the others wait for the next pass, as nothing gets through now
 		}
 	}
 	return sent, errors.Join(errs...)

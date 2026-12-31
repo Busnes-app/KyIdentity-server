@@ -140,18 +140,22 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
   const [sent, setSent] = useState(false);
   const [callable, setCallable] = useState(false);
   const [code, setCode] = useState('');
-  const [refused, setRefused] = useState<'' | 'final' | 'sentAgain'>('');
+  const [refused, setRefused] = useState<'' | 'final' | 'sentAgain' | 'waiting' | 'unknown'>('');
+  const [sends, setSends] = useState(0);
   useEffect(() => {
     setRefused('');
-    if (sent && kind === 'email') return onMailRefused((again) => setRefused(again ? 'sentAgain' : 'final'));
-  }, [sent, kind]);
+    if (sent && kind === 'email') return onMailRefused((again) => setRefused(again ? 'sentAgain' : 'final'), setRefused);
+  }, [sent, kind, sends]);
 
   if (sent) {
     return (
       <form className="ky-auth-step" aria-busy={busy} onSubmit={(e) => { e.preventDefault(); void run(async () => onDone(await guided.verifyCode(code.trim())), 'Could not check the code.'); }}>
         <Progress n={2} label="Recovery contact" />
         <h2>Enter your code</h2>
-        <p className="ky-auth-note">We sent a 6-digit code to {contact}.</p>
+        <p className="ky-auth-note">{refused === 'waiting' || refused === 'unknown' ? 'Your 6-digit code goes to' : 'We sent a 6-digit code to'} {contact}.</p>
+        {refused === 'waiting' && <p className="ky-auth-note" role="status">The mail with your code isn’t sent yet. We keep trying, so you can wait here{setup.sms ? ' or use a mobile number' : ''}.</p>}
+        {refused === 'unknown' && <><p className="ky-auth-note" role="status">We can’t tell whether the mail with your code was sent. If it isn’t there in a few minutes, ask for a new code.</p>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => { void run(async () => { await guided.sendCode('email', contact.trim()); setCode(''); setSends((n) => n + 1); }, 'Could not send a new code.'); }}>Send a new code</button></>}
         {kind === 'email' && !refused && <p className="ky-auth-note">Nothing after a few minutes? Look in the spam folder, or use a different contact.</p>}
         {refused === 'sentAgain' && <p className="ky-auth-note" role="status">The first mail didn’t arrive, so we sent the same code again another way. If it isn’t there in a few minutes, use a different address{setup.sms ? ' or a mobile number' : ''}.</p>}
         {refused === 'final' && <div className="alert-box error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>This address didn’t accept our mail. Use a different address{setup.sms ? ' or a mobile number' : ''}.</span></div>}

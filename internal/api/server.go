@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -84,6 +85,8 @@ type Server struct {
 	recoveryMail func() (func(to, subject, body string) error, error)
 	// email, when set, sends the recovery queue's mail through Twilio Email, fenced per message.
 	email mail.DeliverySender
+	// direct is the deployment's own SMTP server as the main way; nil unless it is.
+	direct *mail.Direct
 	// mailChecks looks up what became of the mail Twilio Email accepted; nil without it.
 	mailChecks *mailChecks
 	// second keeps queued mail for its second try; nil without one.
@@ -96,6 +99,9 @@ type Server struct {
 	// multi-tenant mode (nil in single-tenant mode).
 	orgStepUpScope func(operation string) routeScope
 }
+
+// hostedSMTPRoots replaces the system roots for the hosted SMTP server in tests.
+var hostedSMTPRoots *x509.CertPool
 
 func NewServer(
 	cfg *config.Config,
@@ -154,6 +160,13 @@ func NewServer(
 		srv.email = email
 		srv.second = email.Second(cfg.EncryptionKey)
 		srv.mailChecks = &mailChecks{store: s, email: email, second: srv.second, now: time.Now}
+	}
+	srv.direct, err = mail.DeploymentSMTP(cfg.HostedSMTP, cfg.HostedDKIM, cfg.IssuerURL, hostedSMTPRoots)
+	if err != nil {
+		panic("invalid hosted SMTP configuration")
+	}
+	if srv.direct != nil {
+		srv.mailSource = srv.direct.Source(s, cfg.EncryptionKey)
 	}
 	srv.office = newOfficeNetworks(cfg, s, auditLogger, mm, srv.mailSource)
 	srv.recoveryMail = func() (func(to, subject, body string) error, error) {

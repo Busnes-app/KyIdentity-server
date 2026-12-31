@@ -78,7 +78,7 @@ func (h *OnboardingHandler) terminationGrantMail(email, ip, ua string, send func
 		send: func() error { return send(grant.Proof, grant.Email, "Code to delete your organisation", body) },
 		done: func(err error) {
 			if err != nil {
-				h.audit.Observe("account.termination_grant_delivery", "", "", grant.UserID, "user", ip, ua, "failure", nil)
+				h.audit.Observe("account.termination_grant_delivery", "", "", grant.UserID, "user", ip, ua, "failure", map[string]any{"reason": mail.SafeError(err)})
 			}
 		},
 	}

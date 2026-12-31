@@ -1,0 +1,3 @@
+Added
+
+- **Hosted system mail can use an SMTP server instead of Twilio Email (no schema change).** Set `KYIDENTITY_HOSTED_SMTP_FILE` together with the new `KYIDENTITY_HOSTED_SMTP_DKIM_FILE`. KyIdentity signs each message, keeps what the server doesn't take yet and tries it again while it is of use, and never sends a message again that may already be out. Twilio Email works as before; a deployment has one of the two, and changing it means stopping every replica first. New metrics, among them the age of the oldest waiting mail, are in `docs/RUNNING.md`. Self-hosted installations with their own relay see no change.

@@ -340,6 +340,15 @@ Running `fence-restored-database` a second time doesn't add `ky_restored`. Only 
 long as no server was started since: restore the database again, close the sessions, and run the command
 with `--again`; or run `kyidentity restore` again with `-replace-database` and a new empty directory.
 
+<a id="mail-that-waited-in-the-backup"></a>
+**Mail that waited in the backup isn't sent** where system mail goes through
+`KYIDENTITY_HOSTED_SMTP_FILE` with `KYIDENTITY_HOSTED_SMTP_DKIM_FILE`, because it may have gone out
+since. That covers codes and links, alert mails, held notices, and new-device and deletion notices;
+only a deletion reminder that is still to come stays. `carry-keyrings` brings the new-device notices
+that the old database still owed. Run `kyidentity restore` and `fence-restored-database` with the mail
+settings of the servers in their environment, or they can't tell. The audit entry of the restore says
+how many messages were ended.
+
 **Start no server, above all none of an older release, until the command is done.** It doesn't look for
 other sessions again once it has begun to write the restore. Afterwards only this release or a newer one may run on that database.
 With SQLite the command can't see other sessions at all.
