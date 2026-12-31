@@ -291,6 +291,8 @@ the whole person.
 - Every retry carries it. It is gone once anything else ends that login too: a password change, for
   example, or the end of the person's access. The logout then comes again without it, also when the
   first one was acknowledged. Clear the keys then, so remember the `sid` for which a browser kept them.
+  One exception: if the same person has already signed in again in that browser after the `ky_restored`
+  logout, it may keep the keys when an older logout for the previous sign-in arrives late.
 - A restore on PostgreSQL leaves it out while other sessions use the database. That server may be of a
   release that doesn't know the claim and wouldn't take it back.
 - A logout that was already waiting when the backup was made had another cause and doesn't carry it.
