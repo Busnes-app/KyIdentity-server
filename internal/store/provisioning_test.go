@@ -427,11 +427,12 @@ func TestProvisioningBackfillMarksExistingPairsProvisioned(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT active,provisioned FROM sync_resource_state WHERE system_id='target' AND resource_id=?`, u.ID).Scan(&active, &provisioned); err != nil || !active || !provisioned {
 		t.Fatal("backfill", active, provisioned, err)
 	}
-	// Live reconciliation runs after the migrations add the scope and reason columns.
+	// Live reconciliation runs after the migrations add the scope, reason and removal date columns.
 	if _, err := s.db.Exec(`ALTER TABLE sync_resource_state ADD COLUMN ` + orgIDColumn("sync_resource_state")); err != nil {
 		t.Fatal(err)
 	}
 	tenancyExec(t, s, `ALTER TABLE sync_resource_state ADD COLUMN reason TEXT NOT NULL DEFAULT ''`)
+	tenancyExec(t, s, `ALTER TABLE sync_resource_state ADD COLUMN removed_at DATETIME`)
 	if err := s.ReconcileProvisioning(); err != nil {
 		t.Fatal(err)
 	}

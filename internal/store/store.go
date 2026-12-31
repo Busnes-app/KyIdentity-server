@@ -1697,7 +1697,7 @@ func (s *Store) DeletePairedSystem(systemID string, audit *AuditEvent) (bool, er
 	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE system_id = ?`, systemID); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(`DELETE FROM system_settings WHERE key = ?`, recoveryResyncSetting+systemID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM system_settings WHERE key IN (?,?)`, recoveryResyncSetting+systemID, removalReplaySetting+systemID); err != nil {
 		return false, err
 	}
 	if err := recordAuditTx(tx, audit); err != nil {
@@ -1784,7 +1784,7 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil
 	}
 
-	rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` AND NOT `+s.slowedSQL()+`
+	rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` AND NOT replay AND NOT `+s.slowedSQL()+`
 		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, slowSince, limit)
 	if err != nil {
 		return nil, err
@@ -1793,6 +1793,18 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	if err != nil {
 		return nil, err
 	}
+	// Repeated removals come after everything new, and few at a time: whatever changes now
+	// waits at most for those already claimed.
+	rows, err = tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` AND replay
+		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, min(limit, replaysPerClaim))
+	if err != nil {
+		return nil, err
+	}
+	replays, err := scanSyncEvents(rows)
+	if err != nil {
+		return nil, err
+	}
+	events = append(events, replays...)
 	// A connector that was busy lately gets one create or update per claim, outside the limit, so
 	// its backlog takes no place from the others.
 	slow, err := scanStrings(tx.Query(`SELECT id FROM paired_systems WHERE busy_until>? AND busy_until<=? AND status<>'disabled' ORDER BY id`, slowSince, now))

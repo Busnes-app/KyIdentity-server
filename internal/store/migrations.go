@@ -108,7 +108,8 @@ var migrations = []migration{
 	{version: 84, name: "mail_results", up: migrateMailResults},
 	{version: 85, name: "mail_second_tries", up: migrateMailSecondTries},
 	{version: 86, name: "external_send_until", up: migrateExternalSendUntil, pgUp: migrateExternalSendUntilPostgres},
-	{version: 87, name: "keyring_notices", up: migrateKeyringNotices, pgUp: migrateKeyringNoticesPostgres}, // number to be confirmed before the merge
+	{version: 87, name: "removal_replay", up: migrateRemovalReplay, pgUp: migrateRemovalReplayPostgres},
+	{version: 88, name: "keyring_notices", up: migrateKeyringNotices, pgUp: migrateKeyringNoticesPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live

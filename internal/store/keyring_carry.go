@@ -308,11 +308,67 @@ func (s *Store) readCarrySource() (*keyringSnapshot, time.Time, error) {
 	return snap, last, err
 }
 
-// lastAudit is the time of the newest audit row that isn't an operator's or a start's own.
+// lastAudit is the time of the newest audit row that isn't an operator's, a start's or the fence's own.
 func lastAudit(tx *sql.Tx) (time.Time, error) {
 	var at sql.NullTime
-	err := tx.QueryRow(`SELECT MAX(created_at) FROM audit_events WHERE action NOT LIKE 'system.%' AND action<>'admin.replica_config_accepted'`).Scan(&at)
-	return at.Time, err
+	if err := tx.QueryRow(`SELECT MAX(created_at) FROM audit_events WHERE action NOT LIKE 'system.%' AND action NOT IN ('admin.replica_config_accepted',?)`, restoreOrgAction).Scan(&at); err != nil {
+		return time.Time{}, err
+	}
+	held, err := lastForeignHold(tx)
+	if err != nil || at.Time.After(held) {
+		return at.Time, err
+	}
+	return held, nil
+}
+
+// lastForeignHold is the time of the newest restoreOrgAction row that isn't from a run of the
+// fence. A run writes one for each customer organisation, all with its own time and with the
+// generation that its system.restored row gives.
+func lastForeignHold(tx *sql.Tx) (time.Time, error) {
+	var last time.Time
+	marks, err := scanStrings(tx.Query(`SELECT COALESCE(details_json,'') FROM audit_events WHERE action='system.restored' AND actor_id='kyidentity-cli' AND outcome='success'`))
+	if err != nil {
+		return last, err
+	}
+	runs := map[string]time.Time{}
+	for _, details := range marks {
+		var mark struct {
+			Source     string    `json:"source"`
+			RestoredAt time.Time `json:"restoredAt"`
+		}
+		if json.Unmarshal([]byte(details), &mark) == nil && mark.Source == FenceSource && !mark.RestoredAt.IsZero() {
+			runs[restoreGeneration(mark.RestoredAt)] = time.Time{}
+		}
+	}
+	rows, err := tx.Query(`SELECT a.created_at,COALESCE(a.org_id,''),COALESCE(a.details_json,''),
+ a.actor_id='system' AND a.outcome='success' AND a.target_type='org' AND a.target_id=a.org_id AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=a.org_id AND o.kind='customer')
+ FROM audit_events a WHERE a.action=? ORDER BY a.created_at,a.id`, restoreOrgAction)
+	if err != nil {
+		return last, err
+	}
+	defer rows.Close()
+	seen := map[[2]string]bool{}
+	for rows.Next() {
+		var at time.Time
+		var org, details string
+		var own sql.NullBool
+		if err := rows.Scan(&at, &org, &details, &own); err != nil {
+			return last, err
+		}
+		var hold struct {
+			Restore string `json:"restore"`
+		}
+		if json.Unmarshal([]byte(details), &hold) == nil && own.Bool {
+			began, known := runs[hold.Restore]
+			row := [2]string{hold.Restore, org}
+			if known && !seen[row] && (began.IsZero() || began.Equal(at)) {
+				runs[hold.Restore], seen[row] = at, true
+				continue
+			}
+		}
+		last = at // in the order of time
+	}
+	return last, rows.Err()
 }
 
 // carryTarget refuses a database that wasn't fenced, that a server has used since, or that is

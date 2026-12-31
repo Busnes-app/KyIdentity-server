@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
 )
 
 func fence(t *testing.T, args ...string) (string, error) {
@@ -220,18 +223,153 @@ func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
 }
 
 func TestFenceRestoredDatabaseOfAnOlderRelease(t *testing.T) {
-	url, _ := replicaEnv(t)
+	dbURL, _ := replicaEnv(t)
 	t.Setenv("KYIDENTITY_REPLICATED", "false")
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil }
 	anySessions = otherSessions
 	t.Cleanup(func() {
 		otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
 	})
-	raw, err := sql.Open("kypg", url)
+	raw, err := sql.Open("kypg", dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	testFenceOlderSchema(t, raw)
+}
+
+// A session that is there once the schema is updated stops the command before the fence, whoever's it
+// is: a pooler keeps the command's own, and a server's look the same. In a database of its own, so
+// that the real counts are used. Through a pooler (scripts/test-pgbouncer.sh) they are the command's own.
+func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
+	replicaEnv(t)
+	t.Setenv("KYIDENTITY_REPLICATED", "false")
+	base := os.Getenv("KYIDENTITY_TEST_DATABASE_URL")
+	admin, err := sql.Open("pgx", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	name := "kt_fence_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	if _, err := admin.Exec(`CREATE DATABASE ` + name + ` TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = admin.Exec(`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`) }()
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal("the test database address is not a URL")
+	}
+	u.Path = "/" + name
+	t.Setenv("KYIDENTITY_DATABASE_URL", u.String())
+	// A closed connection's session ends a moment later.
+	alone := func() {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			var n int
+			if err := admin.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=$1`, name).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n == 0 {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%d sessions are still open", n)
+			}
+		}
+	}
+	open := func() *store.Store {
+		t.Helper()
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := openStore(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	store.WithOlderSchemaForTest(func() {
+		s := open()
+		raw, err := sql.Open("kypg", u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		// Plain SQL, as this release's own code may need the version that is missing here.
+		now := time.Now().UTC()
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO users(id,org_id,username,display_name,email,password_hash,role,status,created_at,updated_at)
+ SELECT 'u1',id,'copied','Copied','copied@example.test','x','user','active',?,? FROM orgs WHERE kind='default'`, []any{now, now}},
+			{`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES('s1','u1','h1','','',?,?,?)`, []any{now.Add(time.Hour), now, now}},
+			{`INSERT INTO oauth_clients(id,client_name,client_type,redirect_uris_json,allowed_scopes_json,backchannel_logout_uri,had_logout_receiver,enabled,created_at)
+ VALUES('app','App','public','["https://app.example/cb"]','["openid"]','https://app.example/bc',TRUE,TRUE,?)`, []any{now}},
+			{`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='app'`, nil},
+			{`INSERT INTO oidc_client_sessions(sid,client_id,session_id,user_id,created_at) VALUES('sid1','app','s1','u1',?)`, []any{now}},
+		} {
+			if res, err := raw.Exec(q.sql, q.args...); err != nil {
+				t.Fatal(err)
+			} else if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("%d rows, %v: %s", n, err, q.sql)
+			}
+		}
+		_ = s.Close()
+	})
+	alone()
+
+	// The session comes after the first look, as a pooler's does.
+	pooled := os.Getenv("KYIDENTITY_TEST_POOLED") != ""
+	var kept *sql.DB
+	otherSessions = func(s *store.Store, app string) (int, error) {
+		n, err := s.OtherSessions(app)
+		if err == nil && n == 0 && kept == nil && !pooled {
+			if kept, err = sql.Open("pgx", u.String()); err == nil {
+				err = kept.Ping()
+			}
+		}
+		return n, err
+	}
+	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	fences := func() (n int) {
+		t.Helper()
+		db, err := sql.Open("pgx", u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action='system.restored'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	confirm := []string{"--confirm", "localhost", "--reason", "restore ticket 1"}
+	out, err := fence(t, confirm...)
+	if !refusedWith(err, "nothing is fenced yet") || !refusedWith(err, "wait 70 seconds") || !pooled && !refusedWith(err, ": 1 other sessions use the database") || strings.Contains(out, "Done.") || fences() != 0 {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	s := open()
+	err = checkDatabaseMark(s, t.Logf)
+	_ = s.Close()
+	if !errors.Is(err, store.ErrFencePending) {
+		t.Fatal("a server starts before the fence:", err)
+	}
+	if _, err := fence(t, confirm...); !refusedWith(err, "refusing: ") || fences() != 0 {
+		t.Fatal("with the session still open:", err)
+	}
+	if kept != nil {
+		_ = kept.Close()
+	}
+	alone()
+	if out, err := fence(t, confirm...); err != nil || !strings.Contains(out, "Done.") || strings.Contains(out, "other sessions") {
+		t.Fatalf("after closing it: %v:\n%s", err, out)
+	}
+	s = open()
+	defer func() { _ = s.Close() }()
+	if d := onlyLogout(t, s); d.Reason != store.LogoutSignInAgain || !d.Restored {
+		t.Fatalf("the app isn't told about the restore: %+v", d)
+	}
 }
 
 func TestFenceRestoredDatabaseOfAnOlderReleaseOnSQLite(t *testing.T) {
