@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -27,6 +28,7 @@ type scriptedSMTP struct {
 	roots  *x509.CertPool
 	mu     sync.Mutex
 	answer map[string]string // by verb; "drop" closes the connection. TEXT is the end of the message
+	atData func()            // runs before DATA is answered
 	mails  []string
 }
 
@@ -82,6 +84,9 @@ func (s *scriptedSMTP) serve(c net.Conn) {
 			return
 		}
 		verb := strings.ToUpper(strings.Fields(line + " -")[0])
+		if verb == "DATA" && s.atData != nil {
+			s.atData()
+		}
 		usual := map[string]string{"EHLO": "250-fake\r\n250 AUTH PLAIN", "AUTH": "235 ok", "DATA": "354 go"}[verb]
 		if usual == "" {
 			usual = "250 ok"
@@ -302,11 +307,11 @@ type fakeQueue struct {
 	calls  []string
 	sealed []store.QueuedMail
 	finish error
-	stale  bool            // the link was replaced
+	stale  atomic.Bool     // the link was replaced
 	begun  map[string]bool // notices whose attempt is on record
 }
 
-func (q *fakeQueue) LinkWorks(string) (bool, error) { return !q.stale, nil }
+func (q *fakeQueue) LinkWorks(string) (bool, error) { return !q.stale.Load(), nil }
 
 func (q *fakeQueue) BeginNotice(id, user string) error {
 	if q.begun[id] {
@@ -410,7 +415,9 @@ func TestDeploymentSMTPSettings(t *testing.T) {
 func TestDirectSendsNoReplacedLink(t *testing.T) {
 	captureLog(t)
 	s := startScripted(t)
-	q := &fakeQueue{smtp: s, stale: true}
+	q := &fakeQueue{smtp: s}
+	// Even once the server has said that it will take a text.
+	s.atData = func() { q.stale.Store(true) }
 	settings, _ := s.direct(t).Source(q, make([]byte, 32))()
 	err := settings.SendCode(PasswordReset, "hash", "to@example.test", "Subject", "text")
 	if len(s.mails) != 0 || Outcome(err) != store.MailRefused || errors.Is(err, ErrQueued) {

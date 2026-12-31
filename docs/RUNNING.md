@@ -377,11 +377,13 @@ What is kept waits in the database, encrypted, and one replica at a time tries i
   in the queues they already have. An attempt is noted before it starts, so if a replica stops in
   the middle of one, that message counts as unknown and isn't sent again.
 
-A code or link is checked once more right before its text goes to the server, so one that was used or
-replaced in the meantime isn't sent. The encrypted text of a message that may be out is deleted
+A code or link is checked once more right before the server is told that the message is complete, so
+one that was used or replaced in the meantime isn't sent. The encrypted text of a message that may be out is deleted
 within minutes.
 
-A restore ends what waited in the backup. Watch
+A restore ends what waited in the backup, as it may have been sent since: codes and links, alert
+mails, held notices, and new-device and deletion notices. A reminder of a deletion that is still to
+come stays. More in [RESTORE.md](RESTORE.md#mail-that-waited-in-the-backup). Watch
 [`kyidentity_mail_oldest_waiting_seconds`](#postgresql-connection-budget) from outside: KyIdentity's
 own alert mails take the same way, so they can't report that it is closed.
 

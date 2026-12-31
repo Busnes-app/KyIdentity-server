@@ -104,6 +104,12 @@ type carryFixture struct {
 // one goes on, and the copy is fenced.
 func newCarryFixture(t *testing.T) *carryFixture {
 	t.Helper()
+	return newCarryFixtureWith(t, func(*Store) {})
+}
+
+// newCarryFixtureWith is newCarryFixture whose restored store is prepared before the fence.
+func newCarryFixtureWith(t *testing.T, prepare func(restored *Store)) *carryFixture {
+	t.Helper()
 	_, create := carryDatabases(t)
 	open := func(dbURL string) *Store {
 		t.Helper()
@@ -141,6 +147,7 @@ func newCarryFixture(t *testing.T) *carryFixture {
 	f.people["later"] = createTestUserNamed(t, f.old, "later")
 	carryRing(t, f.old, f.people["later"], "f", "notes")
 
+	prepare(f.restored)
 	if _, err := f.restored.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil {
 		t.Fatal(err)
 	}
@@ -261,6 +268,35 @@ func TestCarryKeyringsTakesTheNotices(t *testing.T) {
 		if got := wrappers(f.restored, who); got != want {
 			t.Errorf("%s: %q, want %q", who, got, want)
 		}
+	}
+}
+
+// Where a restore ends the notices of the backup, what the old database still owes comes along all the
+// same, and an attempt that was cut off there isn't repeated.
+func TestCarryKeyringsAfterTheNoticesEnded(t *testing.T) {
+	t.Parallel()
+	f := newCarryFixtureWith(t, (*Store).EndRestoredNotices)
+	owed := func(s *Store) int { return countRows(t, s, `SELECT COUNT(*) FROM keyring_notices`) }
+	if n := owed(f.restored); n != 0 {
+		t.Fatalf("%d notices of the backup are left", n)
+	}
+	if err := f.old.BeginNotice("cut-off", f.people["changed"].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.carry(KeyringCarryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range []string{"same", "newkey", "changed"} {
+		q := `SELECT COUNT(*) FROM keyring_notices WHERE user_id='` + f.people[who].ID + `'`
+		if got, want := countRows(t, f.restored, q), countRows(t, f.old, q); got != want || want == 0 {
+			t.Errorf("%s: %d carried, want %d", who, got, want)
+		}
+	}
+	if err := f.restored.BeginNotice("cut-off", f.people["changed"].ID); !errors.Is(err, ErrMailUnknown) {
+		t.Errorf("a notice that may be out goes out again: %v", err)
+	}
+	if err := f.restored.BeginNotice("another", f.people["changed"].ID); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -54,8 +54,8 @@ type Settings struct {
 	user string
 	// source names the message of a queue that sends its own (Once).
 	source store.NoticeSource
-	// With links set, nothing is sent unless they say that proof still works once the server has
-	// taken the recipient.
+	// With links set, a message counts as sent only if they say that proof still works once its text
+	// is written: otherwise the server is never told that the message is complete, so it drops it.
 	links Links
 	proof string
 }
@@ -193,8 +193,8 @@ type stage int
 const (
 	stageConnect stage = iota // connecting, TLS, greeting or login: nothing about the message yet
 	stageSender               // the sender was named, the same for every message
-	stageMessage              // the recipient was named, but the server has none of the text
-	stageText                 // some of the text went out, or all of it without a clear answer
+	stageMessage              // the recipient was named, and the server has not been given a whole message
+	stageText                 // the text went out, wholly or in part, without a clear answer
 )
 
 // errUnsendable is a message no server could take.
@@ -261,6 +261,15 @@ func (s *Settings) transmit(id, to, subject, body, page string) (stage, error) {
 	if err := c.Rcpt(to); err != nil {
 		return stageMessage, err
 	}
+	w, err := c.Data()
+	if err != nil {
+		return stageMessage, err
+	}
+	if _, err := w.Write(msg); err != nil {
+		return stageText, err
+	}
+	// As late as it can be: the server takes nothing before the final dot, which only Close writes.
+	// Going without it drops the connection, and the text with it.
 	if s.links != nil {
 		works, err := s.links.LinkWorks(s.proof)
 		if err == nil && !works {
@@ -269,13 +278,6 @@ func (s *Settings) transmit(id, to, subject, body, page string) (stage, error) {
 		if err != nil {
 			return stageMessage, err
 		}
-	}
-	w, err := c.Data()
-	if err != nil {
-		return stageMessage, err
-	}
-	if _, err := w.Write(msg); err != nil {
-		return stageText, err
 	}
 	if err := w.Close(); err != nil {
 		return stageText, err

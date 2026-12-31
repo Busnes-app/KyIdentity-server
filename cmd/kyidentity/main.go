@@ -273,6 +273,9 @@ func main() {
 	auditLogger := audit.NewLogger(dbStore)
 	// A restored directory is applied before anything can authenticate against it or
 	// deliver from it.
+	if direct != nil {
+		dbStore.EndRestoredNotices()
+	}
 	if err := applyRestoreMarker(cfg.DataDir, dbStore, auditLogger); err != nil {
 		log.Fatalf("Applying the restored state failed, refusing to start: %v", err)
 	}
@@ -1230,8 +1233,12 @@ func restoredEvent(l *audit.Logger, marker restoreMarker) *audit.Pending {
 }
 
 func describeRestore(report store.RestoreReport) string {
+	notices := ""
+	if report.NoticesEnded > 0 {
+		notices = fmt.Sprintf("; %d notice(s) or alert mail(s) of the backup won't be sent, as they may be out already", report.NoticesEnded)
+	}
 	return fmt.Sprintf("Restored directory applied: %d credential(s) invalidated, %d queued delivery/deliveries closed, %d directory password(s) discarded, %d back-channel logout(s) queued for the logins it ended and %d for whole persons, one for each app, provisioning held on %v until each is reconciled; review their stored credentials for rotation",
-		report.Credentials, report.QueuedDeliveries, report.ADEntriesDiscarded, report.LogoutsQueued, report.PeopleLoggedOut, report.Connectors)
+		report.Credentials, report.QueuedDeliveries, report.ADEntriesDiscarded, report.LogoutsQueued, report.PeopleLoggedOut, report.Connectors) + notices
 }
 
 // sha256Hex is a capsule's digest as KyRecovery records it at deposit.
@@ -1376,7 +1383,7 @@ func restoreIntoPostgres(databaseURL, target, capsulePath, digest, app string, r
 	dbPath := filepath.Join(target, "data", "kyidentity.db")
 	restoreLogger := audit.NewLoggerWithHasher(nil, nil)
 	event := restoredEvent(restoreLogger, restoreMarker{Capsule: filepath.Base(capsulePath), Digest: digest, RestoredAt: time.Now().UTC()})
-	res, err := store.ImportSQLite(databaseURL, dbPath, store.ImportOptions{Replace: replace, Restored: event.Row, App: app})
+	res, err := store.ImportSQLite(databaseURL, dbPath, store.ImportOptions{Replace: replace, Restored: event.Row, EndNotices: config.OwnSMTPIsMainWay(), App: app})
 	if err != nil {
 		return fmt.Errorf("loading the capsule's database into Postgres at %s failed; the database is unchanged: %w", pgdialect.Describe(databaseURL), err)
 	}

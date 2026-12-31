@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -397,6 +399,102 @@ func TestRestoreEndsQueuedMail(t *testing.T) {
 	}
 	if n := q.rows(); n != 0 {
 		t.Errorf("%d messages from the backup would go out", n)
+	}
+}
+
+// Where mail is never repeated, a restore also ends the notices whose queues are their own: the server
+// that made the backup may have sent them since. Elsewhere they wait on.
+func TestRestoreEndsNoticesOfTheBackup(t *testing.T) {
+	t.Parallel()
+	for _, ends := range []bool{true, false} {
+		s, cleanup := setupTestStore(t)
+		t.Cleanup(cleanup)
+		if err := s.SetSetting(TenancySetting, "multi"); err != nil {
+			t.Fatal(err)
+		}
+		u := createTestUserNamed(t, s, "ada")
+		now := time.Now().UTC().Truncate(time.Second)
+		mustExec(t, s, `UPDATE users SET role='admin',email='ada@example.test' WHERE id=?`, u.ID)
+		mustExec(t, s, `INSERT INTO alerts(id,org_id,rule,key,severity,status,title,summary,count,first_seen,last_seen) VALUES('a',?,'r','a','warning','open','t','s',1,?,?)`, DefaultOrgID, now, now)
+		mustExec(t, s, `INSERT INTO alert_deliveries(alert_id,user_id,kind,status,next_attempt_at,created_at,updated_at) VALUES('a',?,'opened','pending',?,?,?)`, u.ID, now, now, now)
+		if err := s.HoldNotice(u.ID, "s", "b", now); err != nil {
+			t.Fatal(err)
+		}
+		queueKeyringNotice(t, s, u.ID)
+		// Deletions: just announced, reminder still to come, reminder due, first notice too late for one.
+		dates := map[string]time.Time{"new": now.Add(30 * 24 * time.Hour), "told": now.Add(20 * 24 * time.Hour), "due": now.Add(6 * 24 * time.Hour), "late": now.Add(5 * 24 * time.Hour)}
+		for org, date := range dates {
+			erasureOrg(t, s, org, map[string]string{"ann": "active"})
+			mustExec(t, s, `UPDATE orgs SET status='deletion_scheduled',delete_after=? WHERE id=?`, date.Unix(), org)
+			at, reminder := now, org == "told" || org == "due"
+			if reminder {
+				at = date.Add(-exportReminder)
+			}
+			mustExec(t, s, `INSERT INTO erase_notices(org_id,user_id,next_attempt_at,reminder) VALUES(?,?,?,?)`, org, org+"-ann", at, reminder)
+		}
+		if ends {
+			s.EndRestoredNotices()
+		}
+		event := &AuditEvent{ID: "restored", Action: "system.restored", Outcome: "success", CreatedAt: now}
+		report, err := s.ApplyRestoredState(now.Add(time.Second), event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (report.NoticesEnded > 0) != ends || strings.Contains(event.DetailsJSON, "noticesEnded") != ends {
+			t.Errorf("report %+v", report)
+		}
+		// The holds would keep all deletion notices back.
+		mustExec(t, s, `UPDATE orgs SET restore_hold=''`)
+		pass := func(at time.Time) (sent map[string]int) {
+			t.Helper()
+			sent = map[string]int{}
+			count := func(what string) func(string, string, string) error {
+				return func(string, string, string) error { sent[what]++; return nil }
+			}
+			if _, err := s.DeliverAlerts(t.Context(), at, count("alert")); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DeliverHeldNotices(t.Context(), at, count("held")); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DeliverKeyringNotices(t.Context(), at, func(KeyringNotice) error { sent["device"]++; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Platform().SendEraseNotices(t.Context(), at, func(n EraseNotice) error {
+				for org, date := range dates {
+					if n.DeleteAfter.Equal(date) {
+						sent[fmt.Sprintf("%s %t", org, n.Reminder)]++
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return sent
+		}
+		first := pass(now.Add(time.Minute))
+		if ends && len(first) != 0 {
+			t.Errorf("sent after the restore: %v", first)
+		}
+		if !ends {
+			for _, what := range []string{"alert", "held", "device", "new false", "due true", "late false"} {
+				if first[what] == 0 {
+					t.Errorf("%s no longer goes out: %v", what, first)
+				}
+			}
+		}
+		for org, after := range map[string]time.Duration{"new": 23, "told": 13} {
+			date := dates[org].Add(-exportReminder)
+			if got := pass(date.Add(-time.Hour)); got[org+" true"] != 0 {
+				t.Errorf("%s: reminder before day %d: %v", org, after, got)
+			}
+			if got := pass(date.Add(time.Minute)); got[org+" true"] != 1 {
+				t.Errorf("ends %t, %s: no reminder on day %d: %v", ends, org, after, got)
+			}
+		}
+		if n := countRows(t, s, `SELECT COUNT(*) FROM alert_deliveries WHERE status='skipped'`); (n == 1) != ends {
+			t.Errorf("%d alert mails marked as not sent", n)
+		}
 	}
 }
 

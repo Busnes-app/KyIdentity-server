@@ -71,13 +71,17 @@ type Alert struct {
 const (
 	alertHeldBack = "held back: the recipient's email is not settled"
 	alertNoReader = "recipient may no longer read alerts"
+	alertRestored = "ended by a restore: it may have been sent before"
 )
 
 // AlertNotTried reports whether a stored delivery error is one of the fixed reasons above.
-func AlertNotTried(text string) bool { return text == alertHeldBack || text == alertNoReader }
+func AlertNotTried(text string) bool {
+	return text == alertHeldBack || text == alertNoReader || text == alertRestored
+}
 
 // AlertDelivery summarises the mail queued for one alert; LastError is the latest send
 // failure (or, failing that, skip reason) so a broken relay stays visible on the inbox.
+// Delivered means handed to the mail service, whichever it is: not that the mail arrived.
 type AlertDelivery struct {
 	Pending   int    `json:"pending"`
 	Delivered int    `json:"delivered"`

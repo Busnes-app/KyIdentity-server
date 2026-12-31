@@ -100,3 +100,23 @@ func TestHostedDKIMFile(t *testing.T) {
 		t.Error("a fingerprint without a key names it")
 	}
 }
+
+func TestOwnSMTPIsMainWay(t *testing.T) {
+	for _, tc := range []struct {
+		tenancy, smtp, dkim string
+		want                bool
+	}{
+		{"multi", "/smtp", "/dkim", true},
+		{"single", "/smtp", "/dkim", false},
+		{"", "/smtp", "/dkim", false},
+		{"multi", "/smtp", "", false},
+		{"multi", "", "/dkim", false},
+	} {
+		t.Setenv("KYIDENTITY_TENANCY", tc.tenancy)
+		t.Setenv(HostedSMTPFileEnv, tc.smtp)
+		t.Setenv(HostedSMTPDKIMFileEnv, tc.dkim)
+		if got := OwnSMTPIsMainWay(); got != tc.want {
+			t.Errorf("%+v: %t", tc, got)
+		}
+	}
+}

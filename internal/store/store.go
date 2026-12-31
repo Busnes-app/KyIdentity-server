@@ -39,6 +39,8 @@ type Store struct {
 	provisioningRepairs atomic.Int64
 	// lastMark is the time of the last databaseMark this process wrote (MarkDatabase).
 	lastMark atomic.Int64
+	// endsRestoredNotices is set by EndRestoredNotices.
+	endsRestoredNotices bool
 	// postgres is set on the shared Postgres backend (NewPostgres); migrationKey is its
 	// schema migration advisory lock and onlineIndexKey is its separate advisory lock for
 	// non-transactional CONCURRENTLY index builds.
