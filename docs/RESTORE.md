@@ -322,10 +322,15 @@ organisations of a multi-tenant install, and numbers the lists for the apps anew
 Either way the apps are told with `ky_restored` that a restore ended these sign-ins
 ([INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). Each app is also told once for every person to
 end all their sessions, so sign-ins made after the restore point end too. See
-[Everybody is signed out of the apps](#everybody-is-signed-out-of-the-apps). `ky_restored` is left out, and browsers may have to unlock their keys again,
-if another session used the database in PostgreSQL during `kyidentity restore` or
-`fence-restored-database`; the command then says so. Sessions of every login count: a server, a
-connection pooler's, monitoring, an open `psql`. So close them first. This lists them, itself left out:
+[Everybody is signed out of the apps](#everybody-is-signed-out-of-the-apps).
+
+**Close every other session of the database first.** Beside one the apps can't be told that it was a
+restore, so browsers delete their keys, and KyMessages messages that aren't in the key backup yet can
+be lost. Sessions of every login count: a server, a connection pooler's, monitoring, an open `psql`.
+`fence-restored-database` refuses beside them before it writes anything, and names them;
+`--allow-other-sessions` makes it go on all the same, at that price. `kyidentity restore` doesn't
+refuse: it warns before it reads the shares, so stop it there and close them. This lists them, itself
+left out:
 
 ```sql
 SELECT pid, usename, application_name FROM pg_stat_activity
@@ -336,8 +341,8 @@ Running `fence-restored-database` a second time doesn't add `ky_restored`. Only 
 long as no server was started since: restore the database again, close the sessions, and run the command
 with `--again`; or run `kyidentity restore` again with `-replace-database` and a new empty directory.
 
-**Start no server, above all none of an older release, until the command is done.** It looks for other
-sessions once, before it writes. Afterwards only this release or a newer one may run on that database.
+**Start no server, above all none of an older release, until the command is done.** It doesn't look for
+other sessions again once it has begun to write the restore. Afterwards only this release or a newer one may run on that database.
 With SQLite the command can't see other sessions at all.
 
 1. Stop every KyIdentity server, restore the database, and leave the servers stopped. Pause monitoring
@@ -369,8 +374,8 @@ With SQLite the command can't see other sessions at all.
    they had. Delete them again, and do the rest of [What you reapply by hand](#what-you-reapply-by-hand),
    before you let people in. Then go on with the sections below, as after a capsule.
 
-It needs the servers' full environment, and refuses when another session of the same database role
-is open, when the configuration isn't the one recorded in the database, and when a newer release
+It needs the servers' full environment, and refuses when another session of the database is open
+(of the same database role also with `--allow-other-sessions`), when the configuration isn't the one recorded in the database, and when a newer release
 wrote the schema. A connection pooler keeps sessions of stopped servers for its idle time. Run a
 second time, it says that this restore was done already; after one more restore, add `--again`.
 
@@ -385,8 +390,7 @@ the command's own sessions. Then:
 2. Look again, as in step 2 above. Find and close every session it still names; the query above lists
    them.
 3. Run the same command again, without `--again` if you didn't use it before. It goes on from there
-   and sets `ky_restored`. Don't skip the look: this run no longer stops at a session of another
-   login, but leaves `ky_restored` out.
+   and sets `ky_restored`.
 
 If the command fails after it began, no server of this release starts on the database; run the
 command again.

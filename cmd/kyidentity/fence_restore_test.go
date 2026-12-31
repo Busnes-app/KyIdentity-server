@@ -62,7 +62,7 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 	// Tests share one database, so other sessions are always there.
 	sessions := 1
 	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
-	anySessions = otherSessions
+	anySessions = strangers(&sessions)
 	t.Cleanup(func() {
 		otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
 	})
@@ -85,6 +85,7 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 		"no reason":                {[]string{"--confirm", "localhost"}, "needs --reason"},
 		"an address in the reason": {[]string{"--confirm", "localhost", "--reason", "asked by a@example.test"}, "needs --reason"},
 		"an argument":              {[]string{"now"}, "check the options"},
+		"others and not a restore": {[]string{"--allow-other-sessions", "--not-a-restore"}, "check the options"},
 		"again and not a restore":  {[]string{"--again", "--not-a-restore"}, "check the options"},
 		"a trial run":              {nil, "nothing was changed"},
 		"a trial run of accepting": {[]string{"--not-a-restore"}, "nothing was changed"},
@@ -222,11 +223,21 @@ func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
 	}
 }
 
+// strangers answers for anySessions: n sessions of a login of their own.
+func strangers(n *int) func(*store.Store, string) ([]store.DatabaseSession, error) {
+	return func(*store.Store, string) (found []store.DatabaseSession, _ error) {
+		for i := range *n {
+			found = append(found, store.DatabaseSession{PID: int64(4000 + i), Login: "monitor", App: "grafana\n"})
+		}
+		return found, nil
+	}
+}
+
 func TestFenceRestoredDatabaseOfAnOlderRelease(t *testing.T) {
 	dbURL, _ := replicaEnv(t)
 	t.Setenv("KYIDENTITY_REPLICATED", "false")
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil }
-	anySessions = otherSessions
+	anySessions = strangers(new(int))
 	t.Cleanup(func() {
 		otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
 	})
@@ -346,7 +357,7 @@ func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
 	}
 	confirm := []string{"--confirm", "localhost", "--reason", "restore ticket 1"}
 	out, err := fence(t, confirm...)
-	if !refusedWith(err, "nothing is fenced yet") || !refusedWith(err, "wait 70 seconds") || !pooled && !refusedWith(err, ": 1 other sessions use the database") || strings.Contains(out, "Done.") || fences() != 0 {
+	if !refusedWith(err, "nothing is fenced yet") || !refusedWith(err, "wait 70 seconds") || !pooled && !refusedWith(err, ". 1 other sessions use this database") || strings.Contains(out, "Done.") || fences() != 0 {
 		t.Fatalf("%v:\n%s", err, out)
 	}
 	s := open()

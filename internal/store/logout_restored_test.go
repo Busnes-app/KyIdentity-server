@@ -275,10 +275,10 @@ func TestPostgresRestoreMarksItsLogoutsOnlyAlone(t *testing.T) {
 	t.Cleanup(func() { importSessions = count })
 	real := 0
 	for _, alone := range []bool{true, false} {
-		importSessions = func(tx *sql.Tx, app string) (int, error) {
+		importSessions = func(tx *sql.Tx, app string) ([]DatabaseSession, error) {
 			n, err := count(tx, app)
-			if real = n; alone { // tests share one database, so there are always others
-				n = 0
+			if real = len(n); alone { // tests share one database, so there are always others
+				n = nil
 			}
 			return n, err
 		}
@@ -326,10 +326,10 @@ func TestAnyOtherSessions(t *testing.T) {
 	// Other tests' sessions come and go, so look only at this server's.
 	if err := s.inTx(func(tx *sql.Tx) error {
 		var seen, mine int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+strings.Replace(otherSessionsSQL, "COUNT(*)", "application_name", 1)+`) o WHERE application_name=?`, "another name", role).Scan(&seen); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+otherSessionsSQL+`) AS o(pid, login, app) WHERE app=?`, "another name", role).Scan(&seen); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+strings.Replace(otherSessionsSQL, "COUNT(*)", "application_name", 1)+`) o WHERE application_name=?`, role, role).Scan(&mine); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+otherSessionsSQL+`) AS o(pid, login, app) WHERE app=?`, role, role).Scan(&mine); err != nil {
 			return err
 		}
 		if seen != 1 || mine != 0 {
@@ -339,8 +339,25 @@ func TestAnyOtherSessions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.AnyOtherSessions("another name"); err != nil || n == 0 {
-		t.Fatalf("%d sessions, %v", n, err)
+	ofRole := func(list []DatabaseSession, err error) (found []DatabaseSession) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range list {
+			if d.App == role {
+				found = append(found, d)
+			}
+		}
+		return found
+	}
+	for _, found := range [][]DatabaseSession{ofRole(s.AnyOtherSessions("another name")), ofRole(SessionsOn(os.Getenv("KYIDENTITY_TEST_DATABASE_URL"), "another name"))} {
+		if len(found) != 1 || found[0].PID == 0 || found[0].Login != role {
+			t.Fatalf("the session isn't named: %v", found)
+		}
+	}
+	if found := ofRole(SessionsOn(os.Getenv("KYIDENTITY_TEST_DATABASE_URL"), role)); len(found) != 0 {
+		t.Fatalf("the caller's own sessions are named: %v", found)
 	}
 	// The other way round: a login without any privilege sees a session of a login above it, whose
 	// state PostgreSQL hides from it.
@@ -367,7 +384,7 @@ func TestAnyOtherSessions(t *testing.T) {
 	if err := server.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE application_name=? AND backend_type IS NULL AND state IS NULL`, app).Scan(&hidden); err != nil || hidden != 1 {
 		t.Fatalf("%d sessions with a hidden state, %v", hidden, err)
 	}
-	if err := server.QueryRow(`SELECT EXISTS (`+strings.Replace(otherSessionsSQL, "COUNT(*)", "1", 1)+` AND application_name=?)`, role, app).Scan(&seen); err != nil || !seen {
+	if err := server.QueryRow(`SELECT EXISTS (SELECT 1 FROM (`+otherSessionsSQL+`) AS o(pid, login, app) WHERE app=?)`, role, app).Scan(&seen); err != nil || !seen {
 		t.Fatalf("a login without privileges misses the session: %v", err)
 	}
 }

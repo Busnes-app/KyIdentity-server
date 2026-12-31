@@ -264,22 +264,59 @@ func (s *Store) OtherSessions(app string) (n int, err error) {
 // PostgreSQL shows every login the database, pid, usesysid and application_name of other logins'
 // sessions, but not their state or backend_type, so don't filter on those. Only autovacuum has no
 // usesysid. A name it doesn't show counts as another session.
-const otherSessionsSQL = `SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND usesysid IS NOT NULL AND application_name IS DISTINCT FROM ?`
+const otherSessionsSQL = `SELECT pid, COALESCE(usename,''), COALESCE(application_name,'') FROM pg_stat_activity
+ WHERE datname=current_database() AND usesysid IS NOT NULL AND application_name IS DISTINCT FROM ? ORDER BY pid`
 
-// anyOtherSessions counts every session on tx's database that doesn't carry the application name
-// app, of whatever login: more than OtherSessions, for a caller that then only does less.
-func anyOtherSessions(tx *sql.Tx, app string) (n int, err error) {
-	err = tx.QueryRow(otherSessionsSQL, app).Scan(&n)
-	return n, err
+// DatabaseSession is another session on the database, with what PostgreSQL shows every login of it.
+type DatabaseSession struct {
+	PID        int64
+	Login, App string
 }
 
-// AnyOtherSessions is anyOtherSessions outside a transaction; SQLite can't tell and answers 0.
-func (s *Store) AnyOtherSessions(app string) (n int, err error) {
-	if !s.postgres {
-		return 0, nil
+func (d DatabaseSession) String() string {
+	return fmt.Sprintf("pid %d, login %q, application %q", d.PID, d.Login, d.App)
+}
+
+// anyOtherSessions lists every session on tx's database that doesn't carry the application name
+// app, of whatever login: more than OtherSessions counts.
+func anyOtherSessions(tx *sql.Tx, app string) (found []DatabaseSession, err error) {
+	rows, err := tx.Query(otherSessionsSQL, app)
+	if err != nil {
+		return nil, err
 	}
-	err = s.inTx(func(tx *sql.Tx) (err error) { n, err = anyOtherSessions(tx, app); return err })
-	return n, err
+	defer rows.Close()
+	for rows.Next() {
+		var d DatabaseSession
+		if err := rows.Scan(&d.PID, &d.Login, &d.App); err != nil {
+			return nil, err
+		}
+		found = append(found, d)
+	}
+	return found, rows.Err()
+}
+
+// AnyOtherSessions is anyOtherSessions outside a transaction; SQLite can't tell and answers none.
+func (s *Store) AnyOtherSessions(app string) (found []DatabaseSession, err error) {
+	if !s.postgres {
+		return nil, nil
+	}
+	err = s.inTx(func(tx *sql.Tx) (err error) { found, err = anyOtherSessions(tx, app); return err })
+	return found, err
+}
+
+// SessionsOn is AnyOtherSessions on a PostgreSQL database that may still be empty. It changes nothing.
+// A pooler keeps its session, so a restore that follows has to use the same app (ImportOptions.App).
+func SessionsOn(databaseURL, app string) ([]DatabaseSession, error) {
+	named, err := WithApplicationName(databaseURL, app)
+	if err != nil {
+		return nil, err
+	}
+	s, _, err := connectPostgres(named, "", false)
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	return s.AnyOtherSessions(app)
 }
 
 // FenceRestoredDatabase does for a database restored outside this program what a start does
