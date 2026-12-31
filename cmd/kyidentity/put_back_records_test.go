@@ -221,7 +221,7 @@ func TestPutBackRecordsCommand(t *testing.T) {
 
 	// The Staff organisation, which nothing names to the app: shown, and the check ends well.
 	const staff = "0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c21"
-	if _, err := raw[restoredURL].Exec(`INSERT INTO orgs(id,slug,name,kind,status,home_region) VALUES($1,'staff-check','Staff','staff','active','eu')`, staff); err != nil {
+	if _, err := raw[restoredURL].Exec(`INSERT INTO orgs(id,name,kind,status,home_region,created_at,updated_at) VALUES($1,'Staff','staff','active','local',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, staff); err != nil {
 		t.Fatal(err)
 	}
 	const line = "Staff organisation, active in the app but not told to this app, so not counted: \"notes\"\n"
