@@ -586,15 +586,15 @@ func refreshSyncEventProfileTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	default:
 		return nil
 	}
-	if marked, err := putBackTx(tx, []string{ev.UserID}); err != nil || marked[ev.UserID] {
-		return err // putBackPayload has nothing to refresh
-	}
 	var profile map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(ev.PayloadJSON), &profile); err != nil {
 		return err
 	}
 	if profile == nil {
 		return errors.New("sync user profile must be a JSON object")
+	}
+	if profile["userName"] == nil && profile["roles"] == nil {
+		return nil // putBackPayload: it says nothing that could be out of date
 	}
 	changed := false
 	set := func(key string, value any) error {
