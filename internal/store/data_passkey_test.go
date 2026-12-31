@@ -294,6 +294,46 @@ func TestRestoreReportsAndDropsPasskeyLinks(t *testing.T) {
 	}
 }
 
+// After a restore the operator removes one passkey by the ID in the old log, never the only way
+// into an account without a password.
+func TestRemoveRestoredPasskey(t *testing.T) {
+	t.Parallel()
+	f := newDataPasskeyFixture(t)
+	user := f.own.UserID
+	left := func() int {
+		return countRows(t, f.s, `SELECT COUNT(*) FROM webauthn_credentials WHERE user_id='`+user+`'`)
+	}
+	remove := func(id string, dry bool) (*AuditEvent, error) {
+		a := &AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "system.passkey_removed", TargetType: "user", Outcome: "success", CreatedAt: time.Now().UTC(), DetailsJSON: `{}`}
+		return a, f.s.RemoveRestoredPasskey(id, a, dry)
+	}
+	audits := func() int {
+		return countRows(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE action='system.passkey_removed' AND target_id='`+user+`'`)
+	}
+	all := left()
+	if all < 2 {
+		t.Fatal("the fixture needs two passkeys")
+	}
+	if _, err := remove("nobody", false); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := remove(f.own.ID, true); err != nil || left() != all || audits() != 0 {
+		t.Fatal("trial run:", err)
+	}
+	mustExec(t, f.s, `UPDATE users SET hosted_passkey=TRUE,password_hash='',status='disabled' WHERE id='`+user+`'`)
+	if _, err := remove(f.own.ID, false); err != nil || left() != all-1 || f.wrappers(f.linked) != 0 || f.wrappers(f.device) != 1 || audits() != 1 {
+		t.Fatal("removal:", err)
+	}
+	mustExec(t, f.s, `DELETE FROM webauthn_credentials WHERE user_id='`+user+`' AND id<>'`+f.other.ID+`'`)
+	if _, err := remove(f.other.ID, false); !errors.Is(err, ErrOnlyPasskey) || left() != 1 || audits() != 1 {
+		t.Fatal("the only way to sign in:", err)
+	}
+	mustExec(t, f.s, `UPDATE users SET password_hash='x' WHERE id='`+user+`'`)
+	if _, err := remove(f.other.ID, false); err != nil || left() != 0 {
+		t.Fatal("with a password:", err)
+	}
+}
+
 func TestDataPasskeyConfirmation(t *testing.T) {
 	t.Parallel()
 	f := newDataPasskeyFixture(t)

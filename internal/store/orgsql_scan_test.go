@@ -160,6 +160,9 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
 	"lastAudit":                               "platform: the newest audit row of the whole install, any org, dates one database against another",
+	"dataPasskeyIndex":                        "migration: one wrapper per sign-in passkey, over every org",
+	"passkeyLinksTx":                          "platform: a restore counts the passkeys that open data in the whole install",
+	"Store.DropPasskeyLinks":                  "platform: the operator command after a restore takes the links of the whole install",
 	"lastForeignHold":                         "platform: the restore fence's own rows, one per run of the operator command, whichever org holds them",
 	"Store.settleCarry":                       "platform: the operator command asks for the one audit row it wrote itself, by its new ID",
 	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",

@@ -42,6 +42,7 @@ type KeyringCarryReport struct {
 	OtherAccount int // the same ID, but not the same account
 	AppKeysLeft  int // app keys left out with their OAuth client
 	PasskeysLeft int // passkeys that opened the keyring and that the restored database doesn't have
+	PasskeyLinks int // passkeys that open data in the restored database after the carry
 	AtRisk       int // app keys at risk without the carry
 	DeleteAgain  int // accounts, with or without a keyring, that are live here and deleted in the old database
 }
@@ -566,6 +567,16 @@ func missingClients(tx *sql.Tx, from, to *keyringSnapshot, leave []string) (map[
 	return missing, nil
 }
 
+// linked counts the wrappers that a sign-in passkey opens.
+func (r *keyringRows) linked() (n int) {
+	for _, w := range r.wrappers {
+		if w.signIn != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // compareKeyrings decides person by person; changed are those whose rows from replace the ones
 // in to. It takes the app keys of missing clients out of from, and the wrappers of sign-in
 // passkeys that aren't among passkeys, the restored database's.
@@ -625,6 +636,14 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool, passkey
 			// A keyring ends only with its account.
 			return report, nil, nil, refuseCarry("somebody has a keyring in the restored database and none in the old one. Is the old database really the later one?")
 		}
+	}
+	for p, rows := range to.rings {
+		if !slices.Contains(changed, p) {
+			report.PasskeyLinks += rows.linked()
+		}
+	}
+	for _, p := range changed {
+		report.PasskeyLinks += from.rings[p].linked()
 	}
 	report.AtRisk = len(atRisk)
 	atRisk = append(atRisk, noPasskey...)
@@ -694,7 +713,7 @@ func carryAudit(audit *AuditEvent, r KeyringCarryReport) error {
 		}
 	}
 	for name, n := range map[string]int{"carried": r.Carried, "unchanged": r.Unchanged, "deleted": r.Deleted, "noAccount": r.NoAccount,
-		"otherAccount": r.OtherAccount, "appKeysLeftOut": r.AppKeysLeft, "passkeysLeftOut": r.PasskeysLeft, "appKeysAtRisk": r.AtRisk, "deleteAgain": r.DeleteAgain} {
+		"otherAccount": r.OtherAccount, "appKeysLeftOut": r.AppKeysLeft, "passkeysLeftOut": r.PasskeysLeft, "passkeysForData": r.PasskeyLinks, "appKeysAtRisk": r.AtRisk, "deleteAgain": r.DeleteAgain} {
 		details[name] = n
 	}
 	body, err := json.Marshal(details)

@@ -342,3 +342,42 @@ func (s *Store) DeleteOldPasskeyBrowsers() error {
 		`DELETE FROM passkey_browsers WHERE ctid IN (SELECT ctid FROM passkey_browsers WHERE last_used_at < ? LIMIT 1000)`,
 		time.Now().Add(-PasskeyBrowserLife).Unix())
 }
+
+// RemoveRestoredPasskey deletes one passkey by its record ID, with its audit row: for after a
+// restore, when its holder had removed it and it is back. What it opened goes with it. Like an MFA
+// reset it is no way to lock somebody out: ErrOnlyPasskey if the account has no other way to
+// sign in. A dry run changes nothing.
+func (s *Store) RemoveRestoredPasskey(id string, audit *AuditEvent, dryRun bool) error {
+	err := s.auditedTx(audit, func(tx *sql.Tx) error {
+		var org, userID string
+		err := tx.QueryRow(`SELECT u.org_id,u.id FROM webauthn_credentials c JOIN users u ON u.id=c.user_id WHERE c.id=?`, id).Scan(&org, &userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM webauthn_credentials WHERE id=?`, id); err != nil {
+			return err
+		}
+		var stuck bool
+		if err := tx.QueryRow(`SELECT `+passwordlessSQL+` AND NOT EXISTS(SELECT 1 FROM webauthn_credentials c WHERE c.user_id=u.id)
+ FROM users u WHERE u.org_id=? AND u.id=?`, org, userID).Scan(&stuck); err != nil {
+			return err
+		}
+		if stuck {
+			return ErrOnlyPasskey
+		}
+		if _, err := tx.Exec(`UPDATE enrollment_deadlines SET due_at=0 WHERE user_id=?`, userID); err != nil {
+			return err
+		}
+		if dryRun {
+			return errDryRun
+		}
+		audit.TargetID = userID
+		return nil
+	})
+	if errors.Is(err, errDryRun) {
+		return nil
+	}
+	return err
+}

@@ -17,7 +17,8 @@ import (
 )
 
 const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] [--again] [--confirm HOST --reason TEXT]\n" +
-	"       kyidentity fence-restored-database --drop-passkey-links [--confirm HOST --reason TEXT]\n\n" +
+	"       kyidentity fence-restored-database --drop-passkey-links [--confirm HOST --reason TEXT]\n" +
+	"       kyidentity fence-restored-database --remove-passkey ID [--confirm HOST --reason TEXT]\n\n" +
 	"Run it once, with every server stopped and the servers' full environment, after the database\n" +
 	"was restored by its own tools (docs/RESTORE.md). It ends every session and pending link, holds\n" +
 	"the connectors and customer organisations, and lets the servers start. It updates the schema\n" +
@@ -31,7 +32,10 @@ const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] 
 	"                    a step of its own, after the fence and after carry-keyrings: no passkey\n" +
 	"                    opens its holder's data any more, all of them still sign in. For when\n" +
 	"                    nobody knows which passkeys were removed since the backup, and after a\n" +
-	"                    break-in. Each person confirms theirs again in Settings\n"
+	"                    break-in. Each person confirms theirs again in Settings\n" +
+	"  --remove-passkey ID\n" +
+	"                    also a step of its own: removes one passkey that its holder had removed\n" +
+	"                    before the restore. ID is credentialRecordId in the old activity log\n"
 
 // otherSessions is a variable because tests share one database.
 var otherSessions = (*store.Store).OtherSessions
@@ -87,13 +91,15 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	notRestored := fs.Bool("not-a-restore", false, "")
 	again := fs.Bool("again", false, "")
 	dropLinks := fs.Bool("drop-passkey-links", false, "")
+	removePasskey := fs.String("remove-passkey", "", "")
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
 	} else if err != nil {
 		return err
 	}
 	dryRun := *confirm == ""
-	if fs.NArg() != 0 || *again && *notRestored || *dropLinks && (*again || *notRestored) || !dryRun && !fenceReason.MatchString(*reason) {
+	ofItsOwn := *dropLinks || *removePasskey != "" // no fence
+	if fs.NArg() != 0 || *again && *notRestored || ofItsOwn && (*again || *notRestored) || *dropLinks && *removePasskey != "" || !dryRun && !fenceReason.MatchString(*reason) {
 		fs.Usage()
 		return errors.New("fence-restored-database: check the options; --confirm needs --reason")
 	}
@@ -132,8 +138,15 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	} else if n > 0 {
 		return fmt.Errorf("refusing: %d other sessions use this database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n)
 	}
-	if older && *dropLinks {
-		return errors.New("refusing: the database has the schema of an older release. Run fence-restored-database without --drop-passkey-links first")
+	if older && ofItsOwn {
+		return errors.New("refusing: the database has the schema of an older release. Run fence-restored-database without --drop-passkey-links or --remove-passkey first")
+	}
+	if ofItsOwn { // a server with another login could let somebody confirm a passkey for data right after
+		if n, err := anySessions(s, app); err != nil {
+			return err
+		} else if n > 0 {
+			return fmt.Errorf("refusing: %d other sessions use this database. Stop every KyIdentity server and close the others: monitoring, psql, a connection pooler's. A pooler may keep this command's own for its idle time, so wait that long, at least 70 seconds, and try again", n)
+		}
 	}
 	if older && dryRun {
 		if err := sayOtherSessions(s, app, *notRestored, out); err != nil {
@@ -150,6 +163,24 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	}
 	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
 	details := map[string]any{"reason": *reason, "via": "cli"}
+	if *removePasskey != "" {
+		details["credentialRecordId"] = *removePasskey
+		event.Action, event.TargetType, event.DetailsJSON = "system.passkey_removed", "user", jsonText(details)
+		switch err := s.RemoveRestoredPasskey(*removePasskey, event, dryRun); {
+		case errors.Is(err, store.ErrNotFound):
+			return errors.New("nothing was changed: this database has no passkey with that ID. One added after the backup isn't here")
+		case errors.Is(err, store.ErrOnlyPasskey):
+			return errors.New("nothing was changed: this account has no password, and without this passkey no way to sign in. Disable it and leave it disabled (docs/RESTORE.md, What you reapply by hand)")
+		case err != nil:
+			return err
+		}
+		if dryRun {
+			fmt.Fprintln(out, "The passkey is here and can be removed.")
+			return trialRun(host.Hostname())
+		}
+		fmt.Fprintln(out, "The passkey is removed, with what it opened. This is not the fence.")
+		return nil
+	}
 	if *dropLinks {
 		event.Action, event.TargetID, event.TargetType = "system.passkey_links_dropped", "keyrings", "system"
 		event.DetailsJSON = jsonText(details)

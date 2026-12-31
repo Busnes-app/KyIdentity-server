@@ -293,8 +293,11 @@ func TestCarryKeyringsWithDataPasskeys(t *testing.T) {
 	if err != nil || report.PasskeyLinks != 2 || links(restored, "removed") != 1 {
 		t.Fatalf("fence: %+v, %v", report, err)
 	}
-	want := KeyringCarryReport{InOld: 6, Carried: 2, Unchanged: 4, PasskeysLeft: 4}
+	want := KeyringCarryReport{InOld: 6, Carried: 2, Unchanged: 4, PasskeysLeft: 4, PasskeyLinks: 2}
 	var list []KeyringAtRisk
+	if got, err := restored.CarryKeyrings(old, carryAuditRow(), KeyringCarryOptions{DryRun: true}); err != nil || got != want {
+		t.Fatalf("trial run: %+v, %v", got, err)
+	}
 	audit := carryAuditRow()
 	if got, err := restored.CarryKeyrings(old, audit, KeyringCarryOptions{AtRisk: func(l []KeyringAtRisk) error { list = l; return nil }}); err != nil || got != want {
 		t.Fatalf("carry: %+v, %v", got, err)
