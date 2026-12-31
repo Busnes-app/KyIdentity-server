@@ -568,9 +568,11 @@ not added), the organisation ID, the user ID, and notes for staff:
   `--report FILE` the new file `FILE.refused` names them. Find out in the apps which is right.
 - *nothing tells the home region:* give it with `--home-region`. It goes for every organisation whose
   region neither billing nor the old database has.
+- *other sessions:* a server, a pooler, monitoring or a `psql` uses the restored database, under any
+  login. Stop every server and close them, also if `fence-restored-database` went on beside them.
 - *not newer than the fence:* that list was made too early, or in the same second. Make all of them
-  again. *Later than the clock:*
-  the clocks of the two database servers are more than 5 minutes apart. Set them right first.
+  again. *Later than the clock:* the clocks of the two database servers are more than 5 minutes
+  apart. Set them right first.
 - *line N:* the list isn't whole or has a field this format doesn't have. Make it again.
 
 **Check it before you let anybody in.** Apart from the logouts, the apps hear nothing while their connections are held. So do

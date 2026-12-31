@@ -121,7 +121,12 @@ func putBackRecords(load func() (*config.Config, error), args []string, out, err
 		}
 		opt.Old, sides = old, append(sides, maintained{"old", old})
 	}
-	opt.Alone = func() error { return aloneOn(app, sides) }
+	opt.Alone = func() error {
+		if err := aloneOn(app, sides); err != nil {
+			return err
+		}
+		return noStrangersOn(s, app)
+	}
 	if err := opt.Alone(); err != nil {
 		return err
 	}
@@ -201,6 +206,18 @@ func aloneOn(app string, sides []maintained) error {
 		}
 	}
 	return nil
+}
+
+// noStrangersOn refuses while a session of any role uses the restored database. What is added is
+// signed out with the word that a restore did it, and an older server, which may have a role of
+// its own, would leave that word out: fence-restored-database can have gone on beside one.
+func noStrangersOn(s *store.Store, app string) error {
+	sessions, err := anySessions(s, app)
+	if err != nil || len(sessions) == 0 {
+		return err
+	}
+	return fmt.Errorf("refusing: %d other sessions use the restored database. Beside them browsers of the added people could delete their keys. "+
+		"Stop every KyIdentity server and close them. A connection pooler closes its own, also of the command before this one, after its idle time; SELECT pg_terminate_backend(PID) closes one at once.%s", len(sessions), nameSessions(sessions))
 }
 
 // writePutBack writes the report. A client ID in the notes is free text, so whatever could end its

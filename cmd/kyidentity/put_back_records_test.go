@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,46 @@ func TestPutBackRecordsCommand(t *testing.T) {
 	sessions = 1
 	refused("a server still runs", "1 other sessions", with(confirm...)...)
 	sessions = 0
+	strange := 1 // fence-restored-database can have gone on beside it
+	anySessions = strangers(&strange)
+	stranger := `pid 4000, login "monitor", application "grafana\n"`
+	refused("a session of another role", stranger, with(confirm...)...)
+	refused("the same in a trial run", stranger, with()...)
+	anySessions = func(*store.Store, string) ([]store.DatabaseSession, error) { return nil, errors.New("no count") }
+	refused("sessions that can't be counted", "no count", with(confirm...)...)
+	asked := 0
+	anySessions = func(*store.Store, string) ([]store.DatabaseSession, error) {
+		asked++
+		strange = asked - 1 // it comes after the first look
+		return strangers(&strange)(nil, "")
+	}
+	refused("one that comes in between", stranger, with(confirm...)...)
+	// A real one, asked for while the run holds its transaction. Other tests use the same database.
+	monitorURL, err := store.WithApplicationName(restoredURL, "put-back-monitor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	monitor, err := sql.Open("kypg", monitorURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := monitor.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	looks := 0
+	anySessions = func(s *store.Store, app string) ([]store.DatabaseSession, error) {
+		if looks++; looks == 1 {
+			return nil, nil
+		}
+		all, err := s.AnyOtherSessions(app)
+		return slices.DeleteFunc(all, func(d store.DatabaseSession) bool { return d.App != "put-back-monitor" }), err
+	}
+	refused("a real session", `application "put-back-monitor"`, with(confirm...)...)
+	if err := monitor.Close(); err != nil || looks != 2 {
+		t.Fatalf("%d looks, %v", looks, err)
+	}
+	strange = 0
+	anySessions = strangers(&strange)
 	two := list(here, store.BillingList, account, strings.Replace(account, org, "0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c12", 1))
 	report := filepath.Join(dir, "refusal")
 	twice := list(here, "notes", `{"user":"`+user+`","org":"`+org+`","active":true}`, `{"user":"`+user+`","org":"0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c12","active":true}`)
