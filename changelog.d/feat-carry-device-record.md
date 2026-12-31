@@ -1,0 +1,3 @@
+Added
+
+- **`carry-keyrings` also carries people's device records (no schema change).** After a restore with PostgreSQL's own tools, KyDrive devices that had seen a later state refused the restored one until it was checked again on a device. The command now copies each person's whole record from the database before the restore. It leaves out whoever fails a check, lists them with the reason and then ends with an error, although everything else is carried. For those people the new command `kyidentity seen-heads-raise-generation` raises the generation of the record. Steps and limits: `docs/RESTORE.md`.

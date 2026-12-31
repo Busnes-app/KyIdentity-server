@@ -288,9 +288,14 @@ evidence or clears or moves a hold. So devices that follow the protocol fail clo
   KyDrive keeps the vault held;
 - if an entry drops evidence or clears or moves a hold, the other devices refuse it.
 
-Seen-heads entries live in KyIdentity's database, so every backup carries them. A
-separate change will address seen-heads backup (and revisit the per-account quota with
-it); this document will link it once it lands.
+Seen-heads entries live in KyIdentity's database, so every backup carries them. A restored
+backup is an older state, which devices that saw a later one refuse. On PostgreSQL
+`kyidentity carry-keyrings` brings each person's whole record from the database before the
+restore ([RESTORE.md](RESTORE.md#carry-the-keyrings-over)). For people it leaves out,
+`kyidentity seen-heads-raise-generation` raises `record_key.generation`
+([RESTORE.md](RESTORE.md#device-records-that-were-not-carried)). So a generation can rise by
+more than one, and an account without a record key can have one above 0: its first append
+is signed for the generation that GET returns.
 
 ## Pins and compaction
 

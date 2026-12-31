@@ -1056,8 +1056,10 @@ After a database was restored with other tools, `kyidentity fence-restored-datab
 start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)). On a multi-tenant
 install `kyidentity put-back-records` then adds who was created after the restore point again, closed
 ([RESTORE.md](RESTORE.md#put-back-who-was-created-after-the-restore-point)).
-`kyidentity carry-keyrings` copies people's keyrings from the database before the restore
-([RESTORE.md](RESTORE.md#carry-the-keyrings-over)). `kyidentity erase-restored-accounts` erases again
+`kyidentity carry-keyrings` copies people's keyrings and device records from the database before the
+restore ([RESTORE.md](RESTORE.md#carry-the-keyrings-over)). For people whose device record it had to
+leave out there is `kyidentity seen-heads-raise-generation`
+([RESTORE.md](RESTORE.md#device-records-that-were-not-carried)). `kyidentity erase-restored-accounts` erases again
 what was erased after the restore point
 ([RESTORE.md](RESTORE.md#erase-again-what-was-erased-since-the-restore-point)). `kyidentity list-app-keys` writes a
 check list of the people who have a key for one app

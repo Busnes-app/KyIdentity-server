@@ -651,6 +651,7 @@ func TestEveryPathThatLeavesAnAddressIsKnown(t *testing.T) {
 		"SetAppRoleAssignment": "the role assignment tables",
 		"exportToSQLite":       "empties a new file before the copy",
 		"importTx":             "empties a new schema before the copy",
+		"replace":              "the tables of the seen-heads record",
 		"addPerson":            "the account is new, so it leaves no address behind",
 	}
 	leaves := regexp.MustCompile(`(?is)(DELETE\s+FROM|TRUNCATE(\s+TABLE)?)\s+users\b|\bUPDATE\s+users\s+SET\b.*\bmailbox_address\s*=`)
