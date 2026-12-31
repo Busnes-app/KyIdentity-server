@@ -47,7 +47,7 @@ func resyncSystem(args []string, out io.Writer, load func() (*config.Config, err
 	flags.SetOutput(io.Discard)
 	client := flags.String("client", "", "OAuth client ID whose app owns the connector")
 	wait := flags.Duration("wait", 0, "wait up to this long for delivery; 0 returns once queued")
-	removedOnly := flags.Bool("removed-only", false, "only repeat removals that are due; safe for an hourly timer")
+	removedOnly := flags.Bool("removed-only", false, "only repeat removals and lost roles that are due; safe for an hourly timer")
 	db := flags.String("db", "", "existing database path; default KYIDENTITY_DB_PATH or data/kyidentity.db")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || !setupName.MatchString(*client) || *wait < 0 || *wait > 24*time.Hour {
 		return errors.New("usage: kyidentity resync-system --client CLIENT_ID [--removed-only] [--wait DURATION (max 24h)]")

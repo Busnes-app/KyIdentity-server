@@ -302,6 +302,20 @@ The same `sid` can come again with a stronger reason, also when the first token 
 - A logout of somebody whose own access is over always says `access_revoked`, for whatever cause it
   is sent.
 
+**A logout can come again although it was acknowledged,** in case the app lost it, for example because its
+database was restored. KyDrive, KyCalendar and KyMessages get a `sign_in_again` logout twice more, about 12
+and 36 hours after the first, as long as KyIdentity itself no longer knows that login. It is the same
+logout: same `sid`, `ky_reason` and `ky_restored`, in a new token with its own `jti`.
+
+- End only the login it names. One that is already over needs nothing but the acknowledgement.
+- Nothing is repeated later than 48 hours after the first, nor are logouts with `access_revoked` or
+  `org_not_active`, nor markers. A person whose access is over altogether is named again by account
+  updates instead ([on a timer](INSTALLER-SETUP.md#repeating-removals-on-a-timer)). If an app loses an
+  `access_revoked` logout of somebody who stays active (one session ended by an administrator,
+  or a browser removed), nothing tells it again.
+- KyPost and KyNotes get their repeats as account updates, also on that timer.
+- Nothing is repeated to an app that is switched off or whose connector is disabled.
+
 And in general:
 
 - A logout has no field for the time of its event. It ends the one login its `sid` names, however late it
@@ -323,7 +337,7 @@ And in general:
 **Update the apps before KyIdentity,** on a self-hosted install too. An older KyCalendar takes
 `access_revoked` for a value it doesn't know: it ends the session, but no longer tells a phone to
 delete its copy. A lost phone then keeps its calendar, also after KyCalendar is updated, because
-nothing is sent twice for the same login.
+an `access_revoked` logout is not repeated.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),

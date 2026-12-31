@@ -115,7 +115,18 @@ const logoutWorkers = 4
 
 var logoutPollInterval = 3 * time.Second
 
-// StartLogoutWorker delivers queued logouts until ctx ends. It returns once the requests begun by
+// logoutRepeatEvery is how often the clients of logoutRepeatClients are looked at, and
+// logoutRepeatWaits how many polls one run waits for a client that is busy.
+var logoutRepeatEvery = time.Hour
+
+const logoutRepeatWaits = 100
+
+// logoutRepeatClients are the apps that are told twice more of a login that ended, in case they
+// lost it: each ends only the login that a logout names, however often it comes. KyMessages
+// is registered under either name. KyPost and KyNotes are told by account updates (store.ReplayRemovals).
+var logoutRepeatClients = []string{"kydrive", "kycalendar", "kymessage", "kymessages"}
+
+// StartLogoutWorker delivers queued logouts, and repeats some, until ctx ends. It returns once the requests begun by
 // then have their outcome.
 func (e *Engine) StartLogoutWorker(ctx context.Context) {
 	var wg sync.WaitGroup
@@ -126,7 +137,65 @@ func (e *Engine) StartLogoutWorker(ctx context.Context) {
 			e.deliverLoop(ctx)
 		}()
 	}
+	for _, client := range logoutRepeatClients {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for wait := logoutPollInterval; pause(ctx, wait); wait = logoutRepeatEvery {
+				if err := e.repeatLogouts(ctx, client); err != nil {
+					log.Printf("back-channel logout repeat: %v", err)
+				}
+			}
+		}()
+	}
 	wg.Wait()
+}
+
+// pause waits for d and reports whether ctx is still alive.
+func pause(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// repeatLogouts sends one client the repeats that are due. It stops at the first sign that the app
+// can't take them now, and never pauses or reports the app's queue for it.
+func (e *Engine) repeatLogouts(ctx context.Context, clientID string) error {
+	p := e.store.Platform()
+	for waits := 0; ctx.Err() == nil; {
+		d, busy, err := p.ClaimLogoutRepeat(clientID, deliveryLease)
+		if err != nil {
+			return err
+		}
+		if d == nil {
+			if waits++; !busy || waits > logoutRepeatWaits || !pause(ctx, logoutPollInterval) {
+				return nil
+			}
+			continue
+		}
+		holds, err := p.LogoutRepeatHolds(d)
+		if err != nil {
+			return err
+		}
+		if !holds {
+			if err := p.FinishLogoutRepeat(d, false); err != nil {
+				return err
+			}
+			continue
+		}
+		attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason, d.Restored)
+		if err := p.FinishLogoutRepeat(d, attemptErr == nil); err != nil {
+			return err
+		}
+		var tooBusy *store.LogoutBusy
+		if errors.As(attemptErr, &tooBusy) {
+			return nil
+		}
+	}
+	return nil
 }
 
 func (e *Engine) deliverLoop(ctx context.Context) {

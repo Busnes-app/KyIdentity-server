@@ -541,6 +541,14 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			continue
 		}
 
+		if dropped, err := e.store.DropStaleRoleReplay(ev); err != nil {
+			// Nothing was sent, and the database has just failed: one try.
+			_ = e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt)
+			return err
+		} else if dropped {
+			continue
+		}
+
 		// Clone the client so simultaneous dispatchers never share outcome tracking.
 		delivery := *e
 		client := *e.httpClient
