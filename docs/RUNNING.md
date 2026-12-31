@@ -980,7 +980,9 @@ is [docs/RESTORE.md](RESTORE.md).
 After a database was restored with other tools, `kyidentity fence-restored-database` makes it safe to
 start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)), and
 `kyidentity carry-keyrings` then copies people's keyrings from the database before the restore
-([RESTORE.md](RESTORE.md#carry-the-keyrings-over)).
+([RESTORE.md](RESTORE.md#carry-the-keyrings-over)). `kyidentity fence-restored-database
+--drop-passkey-links` stops every passkey from opening data, if removed ones may be back
+([RESTORE.md](RESTORE.md#passkeys-that-open-data)).
 
 On PostgreSQL replicas, `kyidentity accept-replica-config` records a deliberate change to a
 shared setting once every replica has it; see

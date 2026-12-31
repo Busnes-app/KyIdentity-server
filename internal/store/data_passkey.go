@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -123,6 +124,40 @@ func keyringProof(q rowQuerier, org, user, session string, ev KeyringEvidence) (
 		return KeyringDeviceProof, nil
 	}
 	return KeyringNoProof, nil
+}
+
+func passkeyLinksTx(tx *sql.Tx) (n int, err error) {
+	err = tx.QueryRow(`SELECT COUNT(*) FROM keyring_wrappers WHERE sign_in_credential IS NOT NULL`).Scan(&n)
+	return n, err
+}
+
+// DropPasskeyLinks takes from every data passkey what opens its holder's keyring, with its audit
+// row, and says from how many. They still sign in; trusted browsers and Emergency Kits stay. It is
+// for after a restore, when nobody knows which passkeys were removed since the backup. A dry
+// run only counts.
+func (s *Store) DropPasskeyLinks(audit *AuditEvent, dryRun bool) (n int, err error) {
+	err = s.auditedTx(audit, func(tx *sql.Tx) (err error) {
+		if n, err = passkeyLinksTx(tx); err != nil {
+			return err
+		}
+		if dryRun {
+			return errDryRun
+		}
+		if _, err = tx.Exec(`DELETE FROM keyring_wrappers WHERE sign_in_credential IS NOT NULL`); err != nil {
+			return err
+		}
+		details := map[string]any{}
+		if err = json.Unmarshal([]byte(audit.DetailsJSON), &details); err != nil {
+			return err
+		}
+		details["passkeysForData"] = n
+		setAuditDetails(audit, details)
+		return nil
+	})
+	if errors.Is(err, errDryRun) {
+		err = nil
+	}
+	return n, err
 }
 
 // lockSessionTx keeps a renewal of the session, also by an older server, out until tx ends.

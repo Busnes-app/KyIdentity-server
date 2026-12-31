@@ -77,6 +77,12 @@ type RestoreReport struct {
 	HeldConnectors int
 	Connectors     []string
 	HeldOrgs       int `json:",omitempty"`
+	// PasskeyLinks counts the sign-in passkeys that also open their holder's data. One removed
+	// after the backup is among them again. DropPasskeyLinks takes that from all of them.
+	PasskeyLinks int `json:",omitempty"`
+	// LastActivity is the newest entry of the restored audit log that a person or an app caused,
+	// zero if there is none: the backup isn't older.
+	LastActivity time.Time `json:",omitzero"`
 }
 
 // endKeptLoginsTx tells every app to end the logins it was told, or is still owed, to end for
@@ -138,6 +144,12 @@ func (s *Store) applyRestoredState(now time.Time, audit *AuditEvent, mark bool) 
 func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEvent, mark bool) (RestoreReport, error) {
 	report := RestoreReport{}
 	var err error
+	if report.LastActivity, err = lastAudit(tx); err != nil { // before this adds its own
+		return report, err
+	}
+	if report.PasskeyLinks, err = passkeyLinksTx(tx); err != nil {
+		return report, err
+	}
 	report.HeldOrgs, err = holdRestoredOrgsTx(tx, now, audit)
 	if err != nil {
 		return report, err
@@ -335,6 +347,7 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 			if report.HeldOrgs > 0 {
 				details["customerOrgsHeld"] = report.HeldOrgs
 			}
+			details["passkeysForData"] = report.PasskeyLinks
 			details["credentialsInvalidated"] = report.Credentials
 			details["queuedDeliveriesClosed"] = report.QueuedDeliveries
 			details["directoryPasswordsDiscarded"] = report.ADEntriesDiscarded

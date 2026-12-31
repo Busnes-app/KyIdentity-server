@@ -161,7 +161,7 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	refused("a client that is there", "--without-client notes", append(confirm, "--without-client", "notes")...)
 
 	out, err := carry(t, "--at-risk", list)
-	if !refusedWith(err, "trial run") || !strings.Contains(out, "To carry over: 1\n") || !strings.Contains(out, "lacked: 1\n") || carried() != 0 {
+	if !refusedWith(err, "trial run") || !strings.Contains(out, "To carry over: 1\n") || !strings.Contains(out, "lacked: 1\n") || !strings.Contains(out, "not in the restored database: 0\n") || carried() != 0 {
 		t.Fatalf("trial run: %q, %v", out, err)
 	}
 	info, err := os.Stat(list)

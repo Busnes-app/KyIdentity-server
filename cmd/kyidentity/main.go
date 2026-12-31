@@ -1192,6 +1192,7 @@ func applyRestoreMarker(dataDir string, s *store.Store, auditLogger *audit.Logge
 	}
 	event.Committed()
 	log.Print(describeRestore(report))
+	log.Print(describeUndone(report))
 	log.Printf("Scheduled backup deposits are off; turn them back on (Disaster recovery, Schedule) once this server is the one in service")
 	return os.Remove(path)
 }
@@ -1345,6 +1346,7 @@ func restoreIntoPostgres(databaseURL, target, capsulePath, digest string, replac
 	event.Committed()
 	printCounts(stdout, res.Rows)
 	fmt.Fprintln(stdout, describeRestore(res.Restore))
+	fmt.Fprintln(stdout, describeUndone(res.Restore))
 	if res.OtherSessions > 0 {
 		fmt.Fprintln(stdout, plainLogouts(res.OtherSessions)+" If no server was started since, close the sessions and restore again with -replace-database to change that.")
 	}

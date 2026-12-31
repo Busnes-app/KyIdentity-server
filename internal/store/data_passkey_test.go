@@ -231,6 +231,69 @@ func TestDataPasskeyAndItsWrapperGoTogether(t *testing.T) {
 }
 
 // A passkey opens the keyring only by proof of that very passkey, once.
+// Without a carry a restore brings a removed passkey back with what it opens. The report says how
+// many there are and how old the backup is; DropPasskeyLinks closes them all.
+func TestRestoreReportsAndDropsPasskeyLinks(t *testing.T) {
+	t.Parallel()
+	f := newDataPasskeyFixture(t)
+	separate := keyringTestWrapper("prf")
+	separate.CredentialID = "separate"
+	if err := f.o.AddKeyringWrapper(f.p, f.ring, separate, f.grant(f.p), nil); err != nil {
+		t.Fatal(err)
+	}
+	last := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	for action, at := range map[string]time.Time{"auth.login": last, "auth.logout": last.Add(-time.Minute), "system.started": last.Add(time.Minute),
+		"admin.replica_config_accepted": last.Add(time.Minute)} {
+		if err := f.s.auditedTx(&AuditEvent{ID: uuid.NewString(), Action: action, Outcome: "success", CreatedAt: at}, func(*sql.Tx) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // its own rows don't count as activity
+		audit := fenceAudit()
+		report, err := f.s.FenceRestoredDatabase(audit, true, false, true)
+		if err != nil || report.PasskeyLinks != 1 || !report.LastActivity.Equal(last) || !strings.Contains(audit.DetailsJSON, `"passkeysForData":1`) {
+			t.Fatalf("fence: %+v, %v, %s", report, err, audit.DetailsJSON)
+		}
+	}
+	opens := func() KeyringProof {
+		t.Helper()
+		p, _ := f.signIn(f.own, true, "")
+		return f.proof(p, KeyringEvidence{Passkey: f.linked.CapabilityHash})
+	}
+	if opens() != KeyringPasskeyProof {
+		t.Fatal("the restored passkey should open data until its link goes")
+	}
+	audits := func() int {
+		return countRows(t, f.s, `SELECT COUNT(*) FROM audit_events WHERE action='system.passkey_links_dropped'`)
+	}
+	drop := func(dry bool) (int, *AuditEvent, error) {
+		audit := fenceAudit()
+		audit.Action = "system.passkey_links_dropped"
+		n, err := f.s.DropPasskeyLinks(audit, dry)
+		return n, audit, err
+	}
+	if n, _, err := drop(true); err != nil || n != 1 || audits() != 0 || opens() != KeyringPasskeyProof {
+		t.Fatalf("trial run: %d, %v", n, err)
+	}
+	n, audit, err := drop(false)
+	if err != nil || n != 1 || audits() != 1 || !strings.Contains(audit.DetailsJSON, `"passkeysForData":1`) || !strings.Contains(audit.DetailsJSON, `"reason":"test"`) {
+		t.Fatalf("drop: %d, %v, %s", n, err, audit.DetailsJSON)
+	}
+	if opens() != KeyringNoProof { // it signed in, though
+		t.Fatal("the passkey still opens data")
+	}
+	if f.wrappers(f.linked) != 0 || f.wrappers(separate) != 1 || f.wrappers(f.device) != 1 ||
+		countRows(t, f.s, `SELECT COUNT(*) FROM keyring_wrappers WHERE kind='recovery'`) != 1 {
+		t.Fatal("not only the linked wrapper is gone")
+	}
+	if n, _, err := drop(false); err != nil || n != 0 {
+		t.Fatalf("second run: %d, %v", n, err)
+	}
+	if report, err := f.s.FenceRestoredDatabase(fenceAudit(), true, true, true); err != nil || report.PasskeyLinks != 0 {
+		t.Fatalf("fence afterwards: %+v, %v", report, err)
+	}
+}
+
 func TestDataPasskeyConfirmation(t *testing.T) {
 	t.Parallel()
 	f := newDataPasskeyFixture(t)
