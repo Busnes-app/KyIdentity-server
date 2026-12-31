@@ -219,7 +219,7 @@ func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 	}
 	older(at)
 	// An erasure notice keeps no time of its own: its attempts and the next one's time give it.
-	rows, err := s.rdb.Query(`SELECT n.attempts,n.next_attempt_at`+eraseNoticesOwedSQL()+` AND (n.attempts>0 OR n.next_attempt_at<=?)`, now.Unix(), now, now)
+	rows, err := s.rdb.Query(`SELECT n.attempts,n.next_attempt_at`+eraseNoticesOwedSQL()+` AND (n.attempts>0 OR n.next_attempt_at<=?)`, now.Unix(), now.Unix(), now)
 	if err != nil {
 		return time.Time{}, err
 	}

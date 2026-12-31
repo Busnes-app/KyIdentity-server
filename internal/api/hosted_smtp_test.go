@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,15 +291,17 @@ func TestHostedSMTPRefusedMessageDoesNotBlockTheQueue(t *testing.T) {
 func TestHostedSMTPUnknownIsNotSentAgain(t *testing.T) {
 	w, use := newMainWay(t)
 	ps, _ := newGuidedSuite(t, use)
+	var dropped atomic.Bool
 	w.say(func(verb, _ string) string {
 		if verb == "TEXT" {
+			dropped.Store(true)
 			return "drop"
 		}
 		return ""
 	})
 	b := startGuided(t, ps, "unknown")
 	b.must("recovery/start", map[string]string{"kind": "email", "contact": "unknown@elsewhere.test"})
-	waitFor(t, "an attempt", func() bool { w.mu.Lock(); defer w.mu.Unlock(); return len(w.tries) == 1 })
+	waitFor(t, "a broken attempt", dropped.Load)
 	w.say(nil)
 	db := rawDB(t, ps)
 	for range 3 {
@@ -309,7 +312,7 @@ func TestHostedSMTPUnknownIsNotSentAgain(t *testing.T) {
 		ps.srv.deliverRecovery(t.Context())
 	}
 	if mails, tries := w.got(); len(mails) != 0 || len(tries) != 1 {
-		t.Fatalf("sent again: %q", tries)
+		t.Fatalf("%d sent, asked for %q", len(mails), tries)
 	}
 	if got := signupPage(t, b); got != store.MailUnknown {
 		t.Fatalf("page %q", got)

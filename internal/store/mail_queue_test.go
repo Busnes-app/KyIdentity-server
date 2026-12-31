@@ -58,15 +58,17 @@ func (q *mailQueueTest) finish(id, outcome string) {
 func (q *mailQueueTest) due() []string {
 	q.t.Helper()
 	mustExec(q.t, q.s, `UPDATE recovery_outbox SET next_at=0`)
-	msgs, err := q.s.DueRecoveryMessages("email", 50)
-	if err != nil {
-		q.t.Fatal(err)
-	}
 	ids := []string{}
-	for _, m := range msgs {
-		ids = append(ids, m.ID)
+	for { // one by one, as the server does
+		msgs, err := q.s.DueRecoveryMessages("email", 1)
+		if err != nil {
+			q.t.Fatal(err)
+		}
+		if len(msgs) == 0 {
+			return ids
+		}
+		ids = append(ids, msgs[0].ID)
 	}
-	return ids
 }
 
 func (q *mailQueueTest) wants(what string, got []string, want ...string) {
