@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 
 	"github.com/Busnes-app/ky-primitives/scim"
 )
@@ -59,4 +60,19 @@ func putBackTx(tx *sql.Tx, users []string) (map[string]bool, error) {
 // empty one, would replace the app's own.
 func putBackPayload(id string) ([]byte, error) {
 	return json.Marshal(map[string]any{"schemas": []string{scim.UserSchema}, "id": id, "externalId": id, "active": false})
+}
+
+// saysOnlyClosed is whether profile is a putBackPayload, with or without the ky_ fields added on
+// the way. Anything else in it, such as the role of an old queued profile, may be out of date.
+func saysOnlyClosed(profile map[string]json.RawMessage) bool {
+	for name := range profile {
+		switch name {
+		case "schemas", "id", "externalId", "active":
+		default:
+			if !strings.HasPrefix(name, "ky_") {
+				return false
+			}
+		}
+	}
+	return string(profile["active"]) == "false"
 }
