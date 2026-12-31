@@ -197,7 +197,7 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	carryKeyrings = (*store.Store).CarryKeyrings
 
 	out, err = carry(t, confirm...)
-	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "here again: 1\nLet nobody") || !strings.Contains(out, "Done.") || carried() != 1 {
+	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "here again: 1\nPasskeys that open data after this: 0\nLet nobody") || !strings.Contains(out, "Done.") || carried() != 1 {
 		t.Fatalf("carry: %q, %v", out, err)
 	}
 	for _, secret := range []string{userID, "carried@", version, sealed, store.DefaultOrgID} {
