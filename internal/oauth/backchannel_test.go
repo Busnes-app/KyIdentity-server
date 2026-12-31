@@ -70,6 +70,14 @@ func TestLogoutTokenShapeAndSeparationFromLoginTokens(t *testing.T) {
 	if _, ok := claims["nonce"]; ok {
 		t.Fatal("logout tokens must not carry a nonce")
 	}
+	if token, err = e.SignLogoutToken("app", u.ID, "", store.DefaultOrgID, store.LogoutSignInAgain, true); err != nil {
+		t.Fatal(err)
+	}
+	if person, err := logoutClaims(e, token); err != nil {
+		t.Fatal(err)
+	} else if sid, ok := person["sid"]; ok || person["sub"] != u.ID || person["ky_reason"] != store.LogoutSignInAgain || person["ky_restored"] != true {
+		t.Fatalf("the logout of a whole person: sid %v, claims %v", sid, person)
+	}
 	if reason, ok := claims["ky_reason"]; ok {
 		t.Fatalf("a logout without a reason carries ky_reason %v", reason)
 	}

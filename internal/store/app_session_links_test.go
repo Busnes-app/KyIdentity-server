@@ -1209,6 +1209,7 @@ func TestRestoreKeepsAppSessionLinks(t *testing.T) {
 	if _, err := f.s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
 		t.Fatal(err)
 	}
+	tenancyExec(t, f.s, `DELETE FROM logout_deliveries WHERE sid=''`) // TestARestoreSignsEverybodyOut
 	if got := queuedSIDs(t, f.s); !slices.Equal(got, []string{"kydrive:" + f.now}) {
 		t.Fatalf("queued %v", got)
 	}

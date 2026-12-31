@@ -19,6 +19,7 @@ func (f *reasonFixture) wantRestored(want bool) {
 	f.t.Helper()
 	all, err := f.o.ListLogoutDeliveries(f.member.ID, 0)
 	f.ok(err)
+	all = slices.DeleteFunc(all, func(d LogoutDelivery) bool { return d.SID == "" })
 	if len(all) == 0 {
 		f.t.Fatal("no logouts")
 	}
@@ -29,10 +30,12 @@ func (f *reasonFixture) wantRestored(want bool) {
 	}
 }
 
+// restore leaves only the logouts of single logins (restore_logout_test.go has the others).
 func (f *reasonFixture) restore() {
 	f.t.Helper()
 	_, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
 	f.ok(err)
+	tenancyExec(f.t, f.s, `DELETE FROM logout_deliveries WHERE sid=''`)
 }
 
 // Both ways to restore mark the logouts of the logins they end, also when run again.
@@ -246,8 +249,8 @@ func TestNoRestoredMarkBesideOtherServers(t *testing.T) {
 					t.Errorf("%s: %s, %s", d.ClientID, d.Status, d.Reason)
 				}
 			}
-			if len(rows) != 4 {
-				t.Errorf("%d logouts, want 4", len(rows))
+			if len(rows) != 6 { // two logins and the whole person, at two apps
+				t.Errorf("%d logouts, want 6", len(rows))
 			}
 		})
 	}

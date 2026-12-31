@@ -71,6 +71,8 @@ type RestoreReport struct {
 	// restore ended, those an app may have kept (LogoutOrgNotActive) included. Other
 	// logouts already owed are kept, not counted again.
 	LogoutsQueued int
+	// PeopleLoggedOut counts the logouts of a whole person at one app (endEveryoneTx).
+	PeopleLoggedOut int
 	// HeldConnectors counts connectors whose outbound provisioning is now held, and
 	// Connectors names them: their stored credentials are in the capsule and the
 	// runbook asks the operator to review them for rotation.
@@ -184,6 +186,12 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 			return err
 		}
 		report.LogoutsQueued = int(paused + queued)
+		// The snapshot doesn't have the sign-ins made after it. A later pass starts these again.
+		everyone, err := restoreLogoutsTx(tx, now, mark)
+		if err != nil {
+			return err
+		}
+		report.PeopleLoggedOut = int(everyone)
 		// A delivery that was in flight when the snapshot was taken is owed by a process
 		// that no longer exists: release the lease and let it go out again.
 		if _, err := tx.Exec(`UPDATE logout_deliveries SET claim_token='', lease_until=NULL, attempts=0, last_error='', next_attempt_at=?, updated_at=? WHERE status='queued'`, now, now); err != nil {
@@ -339,6 +347,7 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 			details["queuedDeliveriesClosed"] = report.QueuedDeliveries
 			details["directoryPasswordsDiscarded"] = report.ADEntriesDiscarded
 			details["logoutsQueued"] = report.LogoutsQueued
+			details["personLogoutsQueued"] = report.PeopleLoggedOut
 			details["connectorsHeld"] = report.Connectors
 			details["scheduledDepositsOff"] = true
 			body, err := json.Marshal(details)
