@@ -385,6 +385,7 @@ var orgSQLAllowlist = map[string]string{
 	"endKeptLoginsTx":                               "platform: a restore is the whole install",
 	"Store.changeEnrollmentDeviceTx":                "platform: enrollment policies are platform-wide (D10)",
 	"Store.settleRestoreTx":                         "platform: a restore is the whole install; its alerts are the platform's (NULL org)",
+	"restoreLogoutsTx":                              "platform: a restore is the whole install",
 	"Store.evaluateSpray":                           "platform: spraying is install-wide; its alert is the platform's (NULL org)",
 	"Store.evaluateOutages":                         "platform: the alert worker over every org; each alert carries its org_id",
 	"migrateOrgIDRequiredPostgres":                  "migration: lifts and restores the alerts org_id trigger around the platform-alert move",
