@@ -160,7 +160,7 @@ func TestPutBackRecordsCommand(t *testing.T) {
 	if out, err := putBack(t, with(confirm...)...); err != nil || !strings.Contains(out, "Added: 0 people and 0 organisations") || !strings.Contains(out, "who are here: 1\n") || !strings.Contains(out, "carry-keyrings") || people() != before {
 		t.Fatalf("second run: %q, %v", out, err)
 	}
-	if out, err := putBack(t, with("--check")...); !refusedWith(err, "still open") || !strings.Contains(out, "unknown here: 0\n") || !strings.Contains(out, "still has as active: 1\n") {
+	if out, err := putBack(t, with("--check")...); !refusedWith(err, "still open") || !strings.Contains(out, "unknown here: 0\n") || !strings.Contains(out, "without that app: 1\n") {
 		t.Fatalf("check: %q, %v", out, err)
 	}
 	lists = []string{"--list", billing, "--list", list(here, "notes", `{"org":"`+org+`"}`, `{"user":"`+user+`","org":"`+org+`"}`)}
@@ -181,6 +181,24 @@ func startStoreOnly(t *testing.T) (*store.Store, error) {
 		t.Cleanup(func() { _ = s.Close() })
 	}
 	return s, err
+}
+
+// Whatever a client ID holds, a line of the report stays one line with four fields.
+func TestPutBackReportKeepsItsFields(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "report"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := writePutBack(f, []store.PutBackLine{{Kind: store.PutBackPerson, OrgID: "o", UserID: "u",
+		Notes: []string{store.PutBackNoName, store.PutBackActiveIn + "kynotes", store.PutBackActiveIn + "a\tb\r\nperson\to\tx\t,no_holder"}}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(f.Name())
+	want := "kind\torg_id\tuser_id\tnotes\nperson\to\tu\tplaceholder_name,active_in:kynotes,active_in:a%09b%0D%0Aperson%09o%09x%09%2Cno_holder\n"
+	if err != nil || string(got) != want {
+		t.Errorf("%q, %v, want %q", got, err, want)
+	}
 }
 
 func TestPutBackRecordsIsForTheHostedServer(t *testing.T) {

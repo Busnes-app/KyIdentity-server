@@ -8,8 +8,8 @@ import (
 // PutBackCheck is what is still open after PutBackRecords, counted from new lists of the apps.
 type PutBackCheck struct {
 	Unknown     int // people and organisations of the lists that aren't here
-	StillActive int // people whom an app has as active though they are closed, deleted or elsewhere here, once for each app
-	OrgsActive  int // held or deleted organisations that an app still has as active, once for each app
+	StillActive int // people whom an app has as active though here they are closed, deleted, elsewhere or without that app, once for each app
+	OrgsActive  int // organisations that an app has as active though here they aren't, or have that app off, once for each app
 	Waiting     int // updates about people put back that no app has confirmed
 }
 
@@ -41,15 +41,31 @@ func (s *Store) CheckPutBack(lists []AppPeople, without []string) (PutBackCheck,
 		if list.Client == BillingList {
 			continue
 		}
+		// Each row is held against its own cause: a person against their own account and access, their
+		// organisation against its row. So a member of a suspended organisation counts there, once,
+		// unless the list lacks that row. An app that is off for everybody is no cause of either.
+		own, err := idSet(tx.Query(`SELECT DISTINCT e.user_id FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.client_id=?`, list.Client))
+		if err != nil {
+			return check, err
+		}
+		open, err := idSet(tx.Query(`SELECT o.id FROM orgs o WHERE o.status='active' AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x JOIN app_registry a ON a.id=x.app_id
+ WHERE x.org_id=o.id AND x.enabled AND a.client_id=?))`, list.Client))
+		if err != nil {
+			return check, err
+		}
+		listed := map[string]bool{}
 		for _, r := range list.Rows {
-			org := w.here.orgs[r.Org]
+			listed[r.Org] = listed[r.Org] || r.User == ""
+		}
+		for _, r := range list.Rows {
+			org, known := w.here.orgs[r.Org]
 			_, gone := w.here.traces[r.User]
 			at, here := w.here.orgOf[r.User]
 			switch {
 			case !r.Active:
-			case r.User != "" && (marked[r.User] || deleted[r.User] || gone || here && at != r.Org || org.status == "deleted"):
+			case r.User != "" && (marked[r.User] || deleted[r.User] || gone || here && (at != r.Org || !own[r.User]) || org.status == "deleted" || known && !listed[r.Org] && !open[r.Org]):
 				check.StillActive++
-			case r.User == "" && (org.status == "deleted" || org.hold != "" && org.status != "active"):
+			case r.User == "" && known && !open[r.Org]:
 				check.OrgsActive++
 			}
 		}
