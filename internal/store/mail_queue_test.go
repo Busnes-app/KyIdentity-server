@@ -313,9 +313,11 @@ func TestDirectCodeResult(t *testing.T) {
 	q.wants("refused", q.due())
 	start()
 	q.finish("m", MailUnknown)
-	mustExec(t, q.s, `UPDATE recovery_outbox SET next_at=0`)
 	is("nobody knows", MailUnknown)
 	q.wants("nobody knows", q.due())
+	start()
+	mustExec(t, q.s, `UPDATE recovery_outbox SET next_at=0`)
+	is("the server stopped during the attempt", MailUnknown)
 }
 
 func TestOldestWaitingMail(t *testing.T) {
@@ -344,8 +346,11 @@ func TestOldestWaitingMail(t *testing.T) {
 	q.finish("m", MailLater)
 	is("a notice", 10*time.Minute)
 
-	mustExec(t, q.s, `INSERT INTO held_notices(id,user_id,subject,body,held_at,next_attempt_at,attempts) VALUES('h',?,'s','b',0,?,0)`, q.u.ID, now.Unix())
-	is("a held notice nobody tried", 10*time.Minute)
+	mustExec(t, q.s, `INSERT INTO held_notices(id,user_id,subject,body,held_at,next_attempt_at,attempts) VALUES('h',?,'s','b',?,?,0)`, q.u.ID, now.Add(-48*time.Hour).Unix(), now.Add(-48*time.Hour).Unix())
+	mustExec(t, q.s, `UPDATE users SET updated_at=?`, now.Add(-20*time.Minute))
+	is("a held notice nobody tried since the address was settled", 20*time.Minute)
+	mustExec(t, q.s, `UPDATE users SET updated_at=?`, now.Add(-72*time.Hour))
+	is("a held notice nobody tried", 48*time.Hour)
 	mustExec(t, q.s, `UPDATE held_notices SET attempts=2,next_attempt_at=?`, now.Add(heldMailWait-time.Hour).Unix())
 	is("a held notice", time.Hour+heldMailWait)
 	mustExec(t, q.s, `UPDATE users SET email_unsettled=TRUE`)
@@ -609,6 +614,9 @@ func TestEraseNoticesAndTheMailServer(t *testing.T) {
 	if n := pass(now, errors.Join(ErrMailLater, ErrMailRouteDown)); n != 1 {
 		t.Fatalf("%d tried while the server is away, want 1", n)
 	}
+	if at, err := s.OldestWaitingMail(now.Add(time.Minute)); err != nil || at.IsZero() {
+		t.Fatalf("no notice counts as waiting: %v", err)
+	}
 	if n := countRows(t, s, `SELECT count(*) FROM erase_notices WHERE attempts=0`); n != 1 {
 		t.Fatalf("%d untouched, want 1", n)
 	}
@@ -642,6 +650,9 @@ func TestKeyringNoticesAndTheMailServer(t *testing.T) {
 	}
 	if n := pass(now, errors.Join(ErrMailLater, ErrMailRouteDown)); n != 1 {
 		t.Fatalf("%d tried while the server is away, want 1", n)
+	}
+	if at, err := s.OldestWaitingMail(now.Add(time.Minute)); err != nil || at.IsZero() {
+		t.Fatalf("no notice counts as waiting: %v", err)
 	}
 	if n := countRows(t, s, `SELECT count(*) FROM keyring_notices`); n != 2 {
 		t.Fatalf("%d left, want 2", n)

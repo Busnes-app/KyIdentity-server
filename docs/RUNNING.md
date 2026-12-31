@@ -361,8 +361,8 @@ decides what happens next:
 |---|---|---|
 | `250` to the message | accepted: the server took it, which doesn't say that it arrived | done |
 | no connection, TLS or login, or `421` | not sent; nothing else would get through either | keeps it, and leaves the other waiting mail for the next pass |
-| another `4xx`, or a refused sender | not sent | keeps it and goes on with the next one |
-| `5xx` to the recipient or the message | refused for good | ends it, counts it and goes on |
+| another `4xx`, a refused sender, or a `5xx` whose text begins with `5.7.` (refused by policy, as by a server that is closed to KyIdentity) | not sent | keeps it and goes on with the next one |
+| any other `5xx` to the recipient or the message | refused for good | ends it, counts it and goes on |
 | the connection breaks after the text began | unknown: it may be out | never sends it again, whatever kind it is |
 
 What is kept waits in the database, encrypted, and one replica at a time tries it:

@@ -233,6 +233,25 @@ func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 		return time.Time{}, err
 	}
 	older(at)
+	// A held notice nobody tried waits since its address was settled, which changed the account.
+	held, err := s.rdb.Query(`SELECT n.held_at,u.updated_at FROM held_notices n JOIN users u ON u.id=n.user_id WHERE n.attempts=0 AND n.next_attempt_at<=? AND u.email<>'' AND NOT u.email_unsettled`, now.Unix())
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer held.Close()
+	for held.Next() {
+		var since int64
+		if err := held.Scan(&since, &at); err != nil {
+			return time.Time{}, err
+		}
+		if from := time.Unix(since, 0); at.Before(from) {
+			at = from
+		}
+		older(at)
+	}
+	if err := errors.Join(held.Err(), held.Close()); err != nil {
+		return time.Time{}, err
+	}
 	// An erasure notice keeps no time of its own: its attempts and the next one's time give it.
 	rows, err := s.rdb.Query(`SELECT n.attempts,n.next_attempt_at`+eraseNoticesOwedSQL()+` AND (n.attempts>0 OR n.next_attempt_at<=?)`, now.Unix(), now.Unix(), now)
 	if err != nil {
@@ -255,12 +274,13 @@ func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 // DirectCodeResult is SignupCodeResult for the deployment's own SMTP server, which tells nothing
 // about what arrived: MailWaiting while the mail with user's current sign-up code is tried again,
 // MailUnknown when it may or may not be out, MailUndelivered when the server will not take it, and
-// otherwise "".
+// otherwise "". FinishMail takes the text of a mail whose outcome is unknown; next_at is for one whose
+// server stopped before that.
 func (s *Store) DirectCodeResult(user string) (string, error) {
 	var result string
 	err := s.rdb.QueryRow(`SELECT CASE WHEN o.id IS NULL AND r.outcome='refused' THEN '`+MailUndelivered+`'
   WHEN NOT o.attempted AND o.attempts>0 THEN '`+MailWaiting+`'
-  WHEN o.attempted AND o.next_at<=unixepoch() THEN '`+MailUnknown+`' ELSE '' END
+  WHEN o.attempted AND (o.sealed='' OR o.next_at<=unixepoch()) THEN '`+MailUnknown+`' ELSE '' END
  FROM recovery_proofs p JOIN recovery_sends r ON r.proof_id=p.id LEFT JOIN recovery_outbox o ON o.id=r.id
  WHERE p.user_id=? AND p.purpose='verify' AND p.kind='email' AND p.expires_at>unixepoch() LIMIT 1`, user).Scan(&result)
 	if errors.Is(err, sql.ErrNoRows) {
