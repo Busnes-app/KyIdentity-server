@@ -1,6 +1,6 @@
 ## Verification
 
-- Both push Worker packages override `ws` to 8.23.1 for GHSA-37g9-w4hg-h9qr while Miniflare pins an affected version. Keep the override until the upstream pin is patched.
+- Both push Worker packages override `ws` to 8.23.4 for GHSA-37g9-w4hg-h9qr, GHSA-w7p6-25gg-jppr and GHSA-25qv-j4h4-x525 while Miniflare pins an affected version. Keep the override until the upstream pin is patched.
 
 - `TestSuiteConditionalPolls` checks authenticated empty incremental [suite polls](../SUITE-DIRECTORY.md#conditional-incremental-polls), including changes and restore resets. PostgreSQL worker probes skip the writer only on a negative due check; `TestPostgresIdleWorkersSkipWriterLock` checks all six claim paths.
 
