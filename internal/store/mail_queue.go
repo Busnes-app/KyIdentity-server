@@ -122,6 +122,21 @@ func (s *Store) FinishMail(id, outcome string) error {
 	})
 }
 
+// NoticeAddressHolds reports whether a queued message may still go to the address it was written for.
+// A notice QueueMail took may not once the account has another address or none that is settled. A
+// message of a recovery goes to its recovery contact, whatever the account's address is.
+func (s *Store) NoticeAddressHolds(m RecoveryMessage, to string) (bool, error) {
+	if !m.Notice || !strings.HasPrefix(m.ProofID, queuedMailPrefix) {
+		return true, nil
+	}
+	var email string
+	err := s.db.QueryRow(`SELECT email FROM users WHERE id=? AND NOT email_unsettled`, m.User).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && email == to, err
+}
+
 // WipeEndedMail deletes the text of messages nobody sends again: one that expired, and one whose
 // server stopped during the attempt. Their rows stay for the recovery alert.
 func (s *Store) WipeEndedMail(now time.Time) error {

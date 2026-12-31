@@ -372,7 +372,8 @@ What is kept waits in the database, encrypted, and one replica at a time tries i
 - a password reset, invitation, activation or deletion code: every minute for up to an hour, while
   its code or link works for at least 3 more minutes. It is deleted once it is sent, used or
   replaced, so only the newest goes out;
-- other notices to an account: for up to 24 hours, at first every minute, later every 15;
+- other notices to an account: for up to 24 hours, at first every minute, later every 15. One ends
+  unsent when the account's address changes in the meantime;
 - deletion and new-device notices, notices held for an address that isn't settled, and alert mails
   in the queues they already have. An attempt is noted before it starts, so if a replica stops in
   the middle of one, that message counts as unknown and isn't sent again.

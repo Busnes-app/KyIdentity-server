@@ -279,6 +279,10 @@ func TestHostedSMTPRefusedMessageDoesNotBlockTheQueue(t *testing.T) {
 	if !slices.Equal(tries, []string{to("first")}) || len(mails) != 1 {
 		t.Fatalf("the next pass asked for %q", tries)
 	}
+	// The accepted attempt replaces the outcome of the ones before it.
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_sends WHERE outcome='accepted'`); n != 2 || signupPage(t, pages["first"]) != "" {
+		t.Fatalf("%d messages count as accepted, want 2; the page says %q", n, signupPage(t, pages["first"]))
+	}
 	code := regexp.MustCompile(`code is (\d{6})`).FindStringSubmatch(mails[0])
 	if code == nil || !regexp.MustCompile(`(?m)^Message-ID: <c-[0-9A-Za-z-]{1,64}@example\.test>`).MatchString(mails[0]) {
 		t.Fatalf("no code or Message-ID in %s", mails[0])
@@ -471,6 +475,49 @@ func TestHostedSMTPResetNoticeWaitsADay(t *testing.T) {
 		if left := time.Until(messages[0].Expires); left > c.want || left < c.want-time.Minute {
 			t.Errorf("%s: kept for %v, want %v", name, left, c.want)
 		}
+	}
+}
+
+// A notice that waits for the server never reaches an address its account gave up meanwhile.
+func TestHostedSMTPNoticeEndsWithTheAddress(t *testing.T) {
+	w, use := newMainWay(t)
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, use)
+	defer cleanup()
+	send := func(u *store.User) {
+		t.Helper()
+		settings, err := srv.mailSource()
+		if err != nil || settings == nil {
+			t.Fatalf("settings: %v %v", settings, err)
+		}
+		if err := settings.To(u.ID).Send(mail.Notice, u.Email, "subject", "body"); !errors.Is(err, mail.ErrQueued) {
+			t.Fatalf("server away: %v", err)
+		}
+	}
+	raw := rawWriter(t, srv)
+	defer raw.Close()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := raw.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved, unsettled, stays := newUser(t, db, "user"), newUser(t, db, "user"), newUser(t, db, "user")
+	w.away()
+	for _, u := range []*store.User{moved, unsettled, stays} {
+		send(u)
+	}
+	w.got()
+	exec(`UPDATE users SET email='elsewhere@example.test' WHERE id=?`, moved.ID)
+	exec(`UPDATE users SET email_unsettled=TRUE WHERE id=?`, unsettled.ID)
+	w.say(nil)
+	exec(`UPDATE recovery_outbox SET next_at=0`)
+	srv.deliverRecovery(t.Context())
+	if mails, tries := w.got(); len(mails) != 1 || !slices.Equal(tries, []string{stays.Email}) {
+		t.Fatalf("asked for %q, sent %d", tries, len(mails))
+	}
+	var left int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM recovery_outbox`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d notices left, %v", left, err)
 	}
 }
 
