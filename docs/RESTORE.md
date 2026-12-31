@@ -587,7 +587,8 @@ reads; the data stays as it was:
 kyidentity list-app-keys --client CLIENT_ID --out app-keys.tsv
 ```
 
-The file must be new and only you can read it. It holds IDs and no key. It is UTF-8, with tabs
+The file must be new and only you can read it. Write the list into a directory only you can write to.
+It holds IDs and no key. It is UTF-8, with tabs
 between the fields:
 
 - First line: `ky-app-keys/1`, the issuer, the client ID and the time in UTC.
