@@ -98,8 +98,8 @@ func TestFenceStopsBesideOtherSessions(t *testing.T) {
 					t.Fatalf("%s: a fence was begun: %s", when, mark)
 				}
 			}
-			n := 1
-			otherSessions = func(*store.Store, string) (int, error) { return 0, nil } // of this login
+			n, own := 1, 0
+			otherSessions = func(*store.Store, string) (int, error) { return own, nil } // of this login
 			anySessions = strangers(&n)
 			t.Cleanup(func() {
 				otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
@@ -114,6 +114,15 @@ func TestFenceStopsBesideOtherSessions(t *testing.T) {
 				t.Fatalf("%v:\n%s", err, out)
 			}
 			untouched("a refusal")
+			own = 1 // a pooler's may be of this login, and so may a server's
+			if out, err := fence(t, confirm...); !refusedWith(err, "as the same role") || !refusedWith(err, names) || !refusedWith(err, "--allow-other-sessions") || strings.Contains(out, "Done.") {
+				t.Fatalf("of this login: %v:\n%s", err, out)
+			}
+			untouched("a refusal beside its own login")
+			if _, err := fence(t, append(confirm, "--not-a-restore")...); !refusedWith(err, "as the same role") || refusedWith(err, "--allow-other-sessions") {
+				t.Fatalf("not a restore: %v", err)
+			}
+			untouched("a refusal to accept")
 			// A count that fails ends the command as well.
 			anySessions = func(*store.Store, string) ([]store.DatabaseSession, error) { return nil, errors.New("no count") }
 			if out, err := fence(t, append(confirm, "--allow-other-sessions")...); !refusedWith(err, "no count") || strings.Contains(out, "Done.") {
@@ -122,7 +131,7 @@ func TestFenceStopsBesideOtherSessions(t *testing.T) {
 			untouched("a failed count")
 			anySessions = strangers(&n)
 			out, err := fence(t, append(confirm, "--allow-other-sessions")...)
-			if err != nil || !strings.Contains(out, "Done.") || !strings.Contains(out, plainLogouts(1)) {
+			if err != nil || !strings.Contains(out, "Done.") || !strings.Contains(out, plainLogouts(1)) || !strings.Contains(out, "WARNING: 1 of the other sessions") {
 				t.Fatalf("%v:\n%s", err, out)
 			}
 		})

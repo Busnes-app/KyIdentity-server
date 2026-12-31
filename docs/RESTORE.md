@@ -328,9 +328,9 @@ end all their sessions, so sign-ins made after the restore point end too. See
 restore, so browsers delete their keys, and KyMessages messages that aren't in the key backup yet can
 be lost. Sessions of every login count: a server, a connection pooler's, monitoring, an open `psql`.
 `fence-restored-database` refuses beside them before it writes anything, and names them;
-`--allow-other-sessions` makes it go on all the same, at that price. `kyidentity restore` doesn't
-refuse: it warns before it reads the shares, so stop it there and close them. This lists them, itself
-left out:
+`--allow-other-sessions` makes it go on all the same, at that price. Use it only when you are sure
+that no server runs: one would go on writing. `kyidentity restore` doesn't refuse: it warns before it
+reads the shares, so stop it there and close them. This lists them, itself left out:
 
 ```sql
 SELECT pid, usename, application_name FROM pg_stat_activity
@@ -368,15 +368,18 @@ With SQLite the command can't see other sessions at all.
 4. Before any server starts: on a multi-tenant install
    [put back who was created after the restore point](#put-back-who-was-created-after-the-restore-point),
    and then, if the database from before the restore still exists,
-   [carry people's keyrings over](#carry-the-keyrings-over).
+   [carry people's keyrings over](#carry-the-keyrings-over) and
+   [erase again](#erase-again-what-was-erased-since-the-restore-point) whoever was erased after the
+   restore point.
 5. Start the servers with the address still closed to everybody but administrators. Accounts that
-   were deleted or erased after the restore point are here again and can sign in, with the keyring
-   they had. Delete them again, and do the rest of [What you reapply by hand](#what-you-reapply-by-hand),
-   before you let people in. Then go on with the sections below, as after a capsule.
+   were deleted after the restore point, or erased and not erased again in step 4, are here again and
+   can sign in, with the keyring they had. Delete them again, and do the rest of
+   [What you reapply by hand](#what-you-reapply-by-hand), before you let people in. Then go on with the sections below, as after a capsule.
 
 It needs the servers' full environment, and refuses when another session of the database is open
-(of the same database role also with `--allow-other-sessions`), when the configuration isn't the one recorded in the database, and when a newer release
-wrote the schema. A connection pooler keeps sessions of stopped servers for its idle time. Run a
+and `--allow-other-sessions` isn't given, when the configuration isn't the one recorded in the
+database, and when a newer release wrote the schema. A connection pooler keeps sessions of stopped servers for its idle time;
+`SELECT pg_terminate_backend(PID)` closes one at once. Run a
 second time, it says that this restore was done already; after one more restore, add `--again`.
 
 **A copy from an older release:** the command updates the schema itself before it does the rest.
@@ -457,6 +460,9 @@ somebody put back by `put-back-records` they end.
 - Logouts for an app that is switched off, or that has no logout URI at the moment, wait for 90 days.
   They end the sessions there when it is back.
 - **An app that never had a logout URI gets none.** End the sessions in that app yourself.
+- An app gets these logouts also for people this database doesn't link it with, since access given after
+  the restore point isn't in it. They have the random user ID, and on a multi-tenant install the
+  organisation ID, but no name, address or role.
 
 ### Put back who was created after the restore point
 
@@ -560,7 +566,8 @@ not added), the organisation ID, the user ID, and notes for staff:
   `--report FILE` the new file `FILE.refused` names them. Find out in the apps which is right.
 - *nothing tells the home region:* give it with `--home-region`. It goes for every organisation whose
   region neither billing nor the old database has.
-- *older than the fence:* that list was made too early. Make all of them again. *Later than the clock:*
+- *not newer than the fence:* that list was made too early, or in the same second. Make all of them
+  again. *Later than the clock:*
   the clocks of the two database servers are more than 5 minutes apart. Set them right first.
 - *line N:* the list isn't whole or has a field this format doesn't have. Make it again.
 

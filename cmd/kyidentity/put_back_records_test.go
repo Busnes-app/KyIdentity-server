@@ -122,8 +122,8 @@ func TestPutBackRecordsCommand(t *testing.T) {
 	made = made.Add(-time.Hour)
 	old := []string{"--list", billing, "--list", list(here, "notes")}
 	made = made.Add(time.Hour)
-	refused("a list from before the restore", "older than the fence", append(old, confirm...)...)
-	refused("a check with one", "older than the fence", append(old, "--check")...)
+	refused("a list from before the restore", "not newer than the fence", append(old, confirm...)...)
+	refused("a check with one", "not newer than the fence", append(old, "--check")...)
 	sessions = 1
 	refused("a server still runs", "1 other sessions", with(confirm...)...)
 	sessions = 0

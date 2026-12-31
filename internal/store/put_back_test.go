@@ -665,28 +665,30 @@ func TestPutBackRefusesOldLists(t *testing.T) {
 	}
 	was := f.state(t)
 	for name, do := range map[string]func() error{"trial run": run(true), "run": run(false), "check": check} {
-		refused(name+", before the fence", fence.Add(-time.Second), "older than the fence", do)
+		refused(name+", before the fence", fence.Add(-time.Second), "not newer than the fence", do)
 		refused(name+", in the future", time.Now().Add(time.Hour), "later than the clock", do)
 	}
 	if f.state(t) != was {
 		t.Fatal("a refusal changed something")
 	}
-	for i := range f.lists { // apps give whole seconds
-		f.lists[i].At = fence.Truncate(time.Second)
+	// Apps give whole seconds, so one from the fence's own second can be older than the fence.
+	refused("the fence's second", fence.Truncate(time.Second), "not newer than the fence", run(false))
+	for i := range f.lists {
+		f.lists[i].At = fence.Truncate(time.Second).Add(time.Second)
 	}
 	if err := run(false)(); err != nil {
-		t.Fatalf("lists of the fence's second: %v", err)
+		t.Fatalf("lists of the next second: %v", err)
 	}
 	for i := range f.lists {
 		f.lists[i].At = fresh
 	}
 	added := at(f.restored, `SELECT MAX(created_at) FROM audit_events WHERE action='system.restored_records_added'`)
-	refused("before the run", added.Add(-time.Second), "older than the last run", check)
+	refused("before the run", added.Add(-time.Second), "not newer than the last run", check)
 	carryExec(t, f.restored, `UPDATE audit_events SET created_at=? WHERE action='system.restored_records_added'`, fence)
 	f.release(t)
 	f.updates(t)
 	confirmed := at(f.restored, `SELECT MAX(updated_at) FROM account_sync_events WHERE status='delivered'`)
-	refused("before the last confirmed update", confirmed.Add(-time.Second), "older than the last update", check)
+	refused("before the last confirmed update", confirmed.Add(-time.Second), "not newer than the last update", check)
 	if err := check(); err != nil {
 		t.Errorf("new lists: %v", err)
 	}

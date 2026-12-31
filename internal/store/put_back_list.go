@@ -133,13 +133,14 @@ func ReadAppPeople(from io.Reader, issuer string) (AppPeople, error) {
 	}
 }
 
-// freshLists refuses a list made before since, which is when what happened: it can lack somebody
-// who is in the app now, and then nothing would tell. Times are compared in whole seconds.
+// freshLists refuses a list not made after since, which is when what happened: it can lack somebody
+// who is in the app now, and then nothing would tell. A list gives whole seconds, so one from the
+// same second may be older too, and is refused.
 func freshLists(lists []AppPeople, now, since time.Time, what string) error {
 	for _, l := range lists {
 		at := l.At.UTC().Format(time.RFC3339)
-		if l.At.Before(since.Truncate(time.Second)) {
-			return refusePutBack("the list of %q is from %s, older than %s (%s). Make new lists of every app and of billing", l.Client, at, what, since.UTC().Format(time.RFC3339))
+		if !l.At.Truncate(time.Second).After(since) {
+			return refusePutBack("the list of %q is from %s, not newer than %s (%s). Make new lists of every app and of billing", l.Client, at, what, since.UTC().Format(time.RFC3339))
 		}
 		if l.At.After(now.Add(listClockAhead)) {
 			return refusePutBack("the list of %q is from %s, later than the clock of this database (%s). Set the clocks right and make it again", l.Client, at, now.UTC().Format(time.RFC3339))

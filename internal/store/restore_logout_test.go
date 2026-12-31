@@ -62,6 +62,27 @@ func TestARestoreSignsEverybodyOut(t *testing.T) {
 	}
 }
 
+// A backup can have a logout that an app still waits for, of somebody erased meanwhile. Nothing else
+// would end what they have open there, so a restore of that backup keeps it.
+func TestARestoreKeepsWhatIsOwedForAnErasedPerson(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	gone := testOrgUser(t, f.o, "user")
+	_, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+	f.ok(err)
+	tenancyExec(t, f.s, `UPDATE logout_deliveries SET status='delivered' WHERE sid='' AND client_id='other' AND user_id='`+gone.ID+`'`)
+	_, err = f.o.DeleteUser(gone.ID, nil)
+	f.ok(err)
+	f.ok(f.o.EraseDeletedUser(gone.ID, gone.Username, nil))
+	report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+	f.ok(err)
+	want := append(f.everybody("queued", restoredLogout), "app "+gone.ID+" queued:"+LogoutSignInAgain+" ")
+	slices.Sort(want)
+	if got := f.personLogouts(); !slices.Equal(got, want) || report.PeopleLoggedOut != len(want)-1 {
+		t.Fatalf("%d reported: %q, want %q", report.PeopleLoggedOut, got, want)
+	}
+}
+
 // Whatever happens to the person later, the logout is neither sent again nor made a stronger one:
 // it would end the sign-ins made since, and phones would delete what they hold.
 func TestALaterCauseLeavesALogoutOfTheWholePerson(t *testing.T) {
