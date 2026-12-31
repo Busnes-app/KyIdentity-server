@@ -414,6 +414,23 @@ the database goes.
   minute changed is then gone, and nothing says so. So run the command after every restore
   that wasn't made with `kyidentity restore`.
 
+**Only KyIdentity's database, on a server that keeps running for others:** a new database there, with
+the dump loaded into it, stays on the same timeline. So a KyIdentity server would start on it without a
+word, with the old sign-ins valid. Close that gap yourself: run this in the restored database right
+after loading the dump, before you rename it or give anybody its address. It is what the fence itself
+writes when it begins:
+
+```sql
+INSERT INTO system_settings (key, value) VALUES ('database_mark', '{"timeline":0,"at":0}')
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP;
+```
+
+From then on every start refuses until `fence-restored-database` has finished. That holds for this
+release and later ones, not for one from before this check. Never run it in the database in use, and
+don't use `--not-a-restore` afterwards: that takes the mark away and fences nothing. If the dump is from
+after an earlier fence on the same timeline, the command says "this restore was fenced before". Add
+`--again` then.
+
 ### Everybody is signed out of the apps
 
 This goes for `kyidentity restore` too. The restored server doesn't know who signed in after the
@@ -635,7 +652,10 @@ cancelled here: `--erase-again` names the person (`cancelled`), and you restore 
 - *a server has started since:* somebody may have new keys already, and the command won't choose
   between two keyrings. Don't use `fence-restored-database --again` to get past this. Restore
   once more, fence, and carry before the first start.
-- *still writing to the old database,* or *other sessions:* a server still runs. Stop it.
+- *still writing to the old database,* or *other sessions:* a server still runs. Stop it. *Other
+  sessions* counts only those of the database role this command itself uses. It doesn't notice one of
+  another role, such as `postgres`: look for those with the query
+  [above](#if-postgresql-was-restored-with-its-own-tools), in both databases.
 - *no OAuth client:* somebody who would be carried has a key for an app that was added after the
   restore point. If you don't want it back, leave its
   keys out with `--without-client ID`. If you do, restore to a later moment: a client made anew
@@ -826,7 +846,9 @@ it keeps that state, but its members' export stays closed, and the apps read it 
 `export`.
 
 1. Reconcile the restored directory against **live billing and erasure records**, including
-   changes after the capsule, in the order of [What you reapply by hand](#what-you-reapply-by-hand). Reapply cancellations, erasures, limits, entitlements and
+   changes after the capsule: items 1 to 6 of [What you reapply by hand](#what-you-reapply-by-hand), in
+   that order. Items 7 and 9 need the apps running and come after step 2, item 8 is step 4, and
+   item 10 comes after it. Reapply cancellations, erasures, limits, entitlements and
    membership removals before admitting any restored customer. A restore cannot recover
    a post-capsule erasure record; replay it from the authoritative external record.
 2. Start each app and let it read its lists once. The restore numbers every organisation,
@@ -951,16 +973,24 @@ closes access comes first, and the apps hear of it before anybody is let in agai
    Domains added after the capsule are gone here; the organisation adds and proves them again.
 6. **People and organisations created after the capsule** are unknown, except those that
    [`put-back-records`](#put-back-who-was-created-after-the-restore-point) added on a multi-tenant
-   install: check each person, and let them in as that section says. Creating anybody by hand gives
-   them a new ID, and their data in the apps stays under the old one, so settle first what
+   install: check each person, and let them in as that section says. That includes a new person in an
+   organisation that is known here. As long as they are unknown, their open sessions in the apps go
+   on, and an app may extend them with each use: end those in the app yourself. Creating anybody by
+   hand gives them a new ID, and their data in the apps stays under the old one, so settle first what
    happens to it.
 7. **Connectors:** bring each one out of its hold, as
    [Reconciling after a restore](RUNBOOKS.md#reconciling-after-a-restore) says.
 8. **Organisations** (multi-tenant): settle each one, as step 4 above says. One that was
    deleted after the capsule is settled as `suspended` with the reason `operator`, then gets a
    deletion date with `schedule-deletion` and is deleted when that has passed.
-9. **Last, run Resync on every connector.** It sends each account's state again with a version
+9. **Then run Resync on every connector.** It sends each account's state again with a version
    above any the app has seen, so nothing from after the capsule stays in the apps unnoticed.
+10. **Account holders** (multi-tenant): one that changed after the capsule is the earlier one again.
+    Compare with billing before you open the organisation. Only billing's call
+    `PATCH /platform/v1/orgs/{id}` with `account_holder_user_id` changes it, and while the
+    organisation is held that is refused (`409 restore_reconciliation_required`). So do it right after
+    step 4 above, before customer traffic is open again. `erase-restored-accounts` puts the later
+    one in only if the earlier one was erased.
 
 ## Afterwards
 
