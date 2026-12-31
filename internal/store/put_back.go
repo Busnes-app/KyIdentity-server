@@ -150,7 +150,7 @@ func (s *Store) PutBackRecords(audit *AuditEvent, opt PutBackOptions) (PutBackRe
 		if err := freshLists(opt.Lists, time.UnixMicro(mark.At), fence, "the fence of this restore"); err != nil {
 			return err
 		}
-		w := &putBack{tx: tx, now: time.Now().UTC(), old: old, opt: opt, report: &report, people: map[string]*putBackPerson{}, orgs: map[string]*putBackOrg{}}
+		w := &putBack{s: s, tx: tx, now: time.Now().UTC(), old: old, opt: opt, report: &report, people: map[string]*putBackPerson{}, orgs: map[string]*putBackOrg{}}
 		if err := w.plan(); err != nil {
 			return err
 		}
@@ -226,6 +226,7 @@ type putBackOrg struct {
 func (o *putBackOrg) note(n string) { o.notes = append(o.notes, n) }
 
 type putBack struct {
+	s          *Store
 	tx         *sql.Tx
 	now        time.Time
 	generation string
@@ -346,7 +347,8 @@ func (w *putBack) readApps() error {
 	if err := eachRow(w.tx, `SELECT a.client_id,a.id,COALESCE(p.id,''),COALESCE(p.system_type,''),COALESCE(p.status,'') FROM app_registry a LEFT JOIN paired_systems p ON p.id=a.system_id
  WHERE a.client_id IS NOT NULL`, []any{&a.client, &a.id, &a.system, &kind, &status}, func() error {
 		a.outside = kind == "scim" || kind == "active_directory"
-		needed[a.client] = needed[a.client] || a.system != "" && !a.outside
+		// Also without a connection: nobody closes the people there but whoever reads its list.
+		needed[a.client] = needed[a.client] || !a.outside
 		if status == "disabled" {
 			a.system = ""
 		}
@@ -704,6 +706,37 @@ func (w *putBack) addressTaken(address string) (taken bool, err error) {
 	return taken, err
 }
 
+// unavailable says whether somebody else has the address here, or had it and it stays with nobody.
+// It takes no lock per address, as a claim does: no server is running.
+func (w *putBack) unavailable(address, userID string) (bool, error) {
+	if inUse, err := mailboxInUseTx(w.tx, address, userID); err != nil || inUse {
+		return inUse, err
+	}
+	return w.s.addressRetiredTx(w.tx, address, userID, false)
+}
+
+// mailboxOf is raw as SetMailboxAddress would store it for p, or "" where that would refuse it.
+func (w *putBack) mailboxOf(p *putBackPerson, raw string) (string, error) {
+	address, err := NormalizeMailboxAddress(raw)
+	if err != nil || !slices.Contains(w.domains, mailboxDomain(address)) {
+		return "", nil
+	}
+	if gone, err := w.unavailable(address, p.id); err != nil || gone {
+		return "", err
+	}
+	if p.old != nil {
+		return address, nil // a reserved name was allowed there; a list doesn't prove that
+	}
+	policy, err := loadNamePolicy(w.tx, p.org)
+	if err != nil {
+		return "", err
+	}
+	if rules, _, err := policy.matches(NameClaim{Field: nameMailbox, Value: address}); err != nil || len(rules) > 0 {
+		return "", nil
+	}
+	return address, nil
+}
+
 // addPeople adds the closed accounts of one organisation.
 func (w *putBack) addPeople(org string, people []*putBackPerson) error {
 	var kind string
@@ -743,25 +776,30 @@ func (w *putBack) addPerson(p *putBackPerson, customer bool) error {
 			ends = p.old.EndsAt.Unix()
 		}
 	}
-	for _, f := range []struct {
-		value *string
-		note  string
-	}{{&username, PutBackNoUsername}, {&email, PutBackNoEmail}, {&mailbox, PutBackNoMailbox}} {
-		if *f.value == "" {
+	for _, value := range []*string{&username, &email} {
+		if *value == "" {
 			continue
 		}
-		if taken, err := w.addressTaken(*f.value); err != nil {
+		taken, err := w.addressTaken(*value)
+		if err == nil && !taken {
+			taken, err = w.unavailable(*value, p.id)
+		}
+		if err != nil {
 			return err
 		} else if taken {
-			*f.value = ""
-			if f.value == &mailbox {
-				p.note(PutBackNoMailbox)
-			}
+			*value = ""
 		}
 	}
-	if mailbox != "" && (!customer || !validMemberEmail(mailbox) || !slices.Contains(w.domains, mailboxDomain(mailbox))) {
-		mailbox = ""
-		p.note(PutBackNoMailbox)
+	if mailbox != "" {
+		var err error
+		if !customer {
+			mailbox = ""
+		} else if mailbox, err = w.mailboxOf(p, mailbox); err != nil {
+			return err
+		}
+		if mailbox == "" {
+			p.note(PutBackNoMailbox)
+		}
 	}
 	if username == "" {
 		username = "restored-" + p.id

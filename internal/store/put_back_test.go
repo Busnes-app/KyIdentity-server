@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,9 @@ import (
 )
 
 const putBackMail = "kypost"
+
+// putBackWithout is the fixture's client that has no connection and gives no list.
+var putBackWithout = []string{"notes"}
 
 // putBackFixture is an eraseFixture whose calendar and mail get updates. The organisation delta
 // (holder, second, third) and alpha's late member came after the restore point.
@@ -61,6 +65,7 @@ func newPutBackFixture(t *testing.T, happen func(f *eraseFixture)) *putBackFixtu
 			happen(f)
 		}
 	})
+	f.restored.SetSealKey(bytes.Repeat([]byte{7}, 32))
 	f.lists = f.appLists()
 	return f
 }
@@ -96,7 +101,7 @@ func (f *putBackFixture) list(client string) *AppPeople {
 func (f *putBackFixture) putBack(old *Store, dry bool) (PutBackReport, map[string]string, error) {
 	audit, lines := carryAuditRow(), map[string]string{}
 	audit.Action = "system.restored_records_added"
-	report, err := f.restored.PutBackRecords(audit, PutBackOptions{Lists: f.lists, Old: old, DryRun: dry, Report: func(all []PutBackLine) error {
+	report, err := f.restored.PutBackRecords(audit, PutBackOptions{Lists: f.lists, Without: putBackWithout, Old: old, DryRun: dry, Report: func(all []PutBackLine) error {
 		for _, l := range all {
 			lines[l.OrgID+l.UserID] = l.Kind + " " + strings.Join(l.Notes, " ")
 		}
@@ -233,7 +238,7 @@ func TestPutBackRecordsWithTheOldDatabase(t *testing.T) {
 	if !userGone(t, f.restored, f.id("delta third")) || userGone(t, f.restored, f.id("delta second")) {
 		t.Error("the wrong accounts are gone")
 	}
-	if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check.Waiting != 3 {
+	if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || check.Waiting != 3 {
 		t.Errorf("check before the connections are open: %+v, %v", check, err)
 	}
 	f.release(t)
@@ -253,7 +258,7 @@ func TestPutBackRecordsWithTheOldDatabase(t *testing.T) {
 		bare(t, "delta holder after a resync", f.updates(t)["sys-"+client+" "+f.id("delta holder")])
 	}
 	carryExec(t, f.restored, `UPDATE app_registry SET access_mode='all_active_users'`) // else the known people have no app either
-	if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check.Unknown != 0 || check.Waiting != 0 || check.StillActive != 7 || check.OrgsActive != 4 {
+	if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || check.Unknown != 0 || check.Waiting != 0 || check.StillActive != 7 || check.OrgsActive != 4 {
 		t.Errorf("check with old lists: %+v, %v", check, err)
 	}
 	for i := range f.lists {
@@ -261,7 +266,7 @@ func TestPutBackRecordsWithTheOldDatabase(t *testing.T) {
 			f.lists[i].Rows[j].Active = false
 		}
 	}
-	if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || !check.Done() {
+	if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || !check.Done() {
 		t.Errorf("check: %+v, %v", check, err)
 	}
 }
@@ -444,14 +449,14 @@ func TestCheckPutBackComparesWithTheDirectory(t *testing.T) {
 		if c.change != "" {
 			carryExec(t, f.restored, c.change, id)
 		}
-		if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check != (PutBackCheck{StillActive: c.people, OrgsActive: c.orgs}) {
+		if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || check != (PutBackCheck{StillActive: c.people, OrgsActive: c.orgs}) {
 			t.Errorf("%s: %+v, %v", c.name, check, err)
 		}
 		// Without the organisation's own row, its people stand for it.
 		if c.orgs > 0 {
 			rows := f.list(eraseTestClient).Rows
 			f.list(eraseTestClient).Rows = rows[1:]
-			if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check != (PutBackCheck{StillActive: 1}) {
+			if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || check != (PutBackCheck{StillActive: 1}) {
 				t.Errorf("%s, no row of the organisation: %+v, %v", c.name, check, err)
 			}
 			f.list(eraseTestClient).Rows = rows
@@ -463,7 +468,7 @@ func TestCheckPutBackComparesWithTheDirectory(t *testing.T) {
 
 	check := func(name string, want PutBackCheck) {
 		t.Helper()
-		if got, err := f.restored.CheckPutBack(f.lists, nil); err != nil || got != want {
+		if got, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || got != want {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
@@ -510,7 +515,7 @@ func TestPutBackRecordsLeavesOthersAlone(t *testing.T) {
 				l.Rows[i].Active = on && l.Rows[i].User == id
 			}
 		}
-		check, err := f.restored.CheckPutBack(f.lists, nil)
+		check, err := f.restored.CheckPutBack(f.lists, putBackWithout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -653,7 +658,7 @@ func TestPutBackRefusesOldLists(t *testing.T) {
 	run := func(dry bool) func() error {
 		return func() error { _, _, err := f.putBack(nil, dry); return err }
 	}
-	check := func() error { _, err := f.restored.CheckPutBack(f.lists, nil); return err }
+	check := func() error { _, err := f.restored.CheckPutBack(f.lists, putBackWithout); return err }
 	var fence time.Time
 	if err := f.restored.auditedTx(nil, func(tx *sql.Tx) (err error) { fence, err = fencedAt(tx); return err }); err != nil {
 		t.Fatal(err)
@@ -716,5 +721,119 @@ func TestSaysOnlyClosed(t *testing.T) {
 		if got := saysOnlyClosed(profile); got != want {
 			t.Errorf("%s: %v", body, got)
 		}
+	}
+}
+
+// An app that only signs people in has no connection that closes them, so its list is needed too,
+// unless the operator says to go on without it.
+func TestPutBackNeedsTheListOfAnAppWithoutConnection(t *testing.T) {
+	t.Parallel()
+	f := newPutBackFixture(t, nil)
+	was := f.state(t)
+	refused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrPutBack) || !strings.Contains(err.Error(), "the lists of notes are missing") || f.state(t) != was {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	audit := carryAuditRow()
+	audit.Action = "system.restored_records_added"
+	_, err := f.restored.PutBackRecords(audit, PutBackOptions{Lists: f.lists})
+	refused("the run", err)
+	_, err = f.restored.CheckPutBack(f.lists, nil)
+	refused("the check", err)
+
+	notes := AppPeople{Client: "notes", At: f.lists[0].At, Rows: []AppPeopleRow{{Org: f.orgs["delta"], Active: true}, {User: f.id("delta second"), Org: f.orgs["delta"], Active: true}}}
+	if _, err := f.restored.PutBackRecords(audit, PutBackOptions{Lists: append(slices.Clone(f.lists), notes)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.text(t, f.restored, `SELECT COUNT(*)::text FROM org_apps x JOIN app_registry a ON a.id=x.app_id WHERE a.client_id='notes' AND x.org_id=?`, f.orgs["delta"]); got != "1" {
+		t.Errorf("notes doesn't hear of the organisation: %s rows", got)
+	}
+}
+
+// A list can't give an address that staff couldn't give either.
+func TestPutBackChecksAddresses(t *testing.T) {
+	t.Parallel()
+	f := newPutBackFixture(t, nil)
+	second, third := f.id("delta second"), f.id("delta third")
+	carryExec(t, f.restored, `UPDATE users SET mailbox_address='taken@mail.test' WHERE id=?`, f.id("alpha second"))
+	if err := f.restored.inTx(func(tx *sql.Tx) error {
+		for address, by := range map[string]string{"retired@mail.test": "", "other@mail.test": third, "own@mail.test": second} {
+			if err := f.restored.retireAddressTx(tx, address, by, time.Now().UTC()); err != nil {
+				return err
+			}
+		}
+		domains, err := suiteEmailDomains(settingsTx{tx})
+		if err != nil {
+			return err
+		}
+		w := &putBack{s: f.restored, tx: tx, domains: domains}
+		p := &putBackPerson{id: second, org: f.orgs["alpha"]}
+		for address, want := range map[string]string{
+			"Second@MAIL.test":     "second@mail.test",
+			"own@mail.test":        "own@mail.test",
+			"a+b@mail.test":        "",
+			"a..b@mail.test":       "",
+			"a!b@mail.test":        "",
+			"second@other.test":    "",
+			"Retired@mail.test":    "",
+			"other@mail.test":      "",
+			"Taken@mail.test":      "",
+			"postmaster@mail.test": "",
+		} {
+			if got, err := w.mailboxOf(p, address); err != nil || got != want {
+				t.Errorf("%s: %q, %v; want %q", address, got, err, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same through a whole run: left out, and said so.
+	mail := f.list(putBackMail)
+	for i := range mail.Rows {
+		switch mail.Rows[i].User {
+		case second:
+			mail.Rows[i].Mailbox = "retired@mail.test"
+		case third:
+			mail.Rows[i].Mailbox = "Third@MAIL.test"
+		}
+	}
+	_, lines, err := f.putBack(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{second: "", third: "third@mail.test"} {
+		if got := f.text(t, f.restored, `SELECT COALESCE(mailbox_address,'') FROM users WHERE id=?`, id); got != want {
+			t.Errorf("stored %q, want %q", got, want)
+		}
+		if noted := strings.Contains(lines[f.orgs["delta"]+id], PutBackNoMailbox); noted != (want == "") {
+			t.Errorf("%q: noted %v", want, noted)
+		}
+	}
+}
+
+// With the old database a sign-in name or email can be on a mail domain of this server.
+func TestPutBackLeavesOutRetiredNames(t *testing.T) {
+	t.Parallel()
+	f := newPutBackFixture(t, nil)
+	second := f.id("delta second")
+	carryExec(t, f.old, `UPDATE users SET username='gone@mail.test',email='gone@mail.test' WHERE id=?`, second)
+	if err := f.restored.inTx(func(tx *sql.Tx) error {
+		return f.restored.retireAddressTx(tx, "gone@mail.test", "", time.Now().UTC())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, lines, err := f.putBack(f.old, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.text(t, f.restored, `SELECT username||' '||email FROM users WHERE id=?`, second); strings.Contains(got, "gone@") {
+		t.Errorf("stored %q", got)
+	}
+	if got := lines[f.orgs["delta"]+second]; !strings.Contains(got, PutBackNoUsername) || !strings.Contains(got, PutBackNoEmail) {
+		t.Errorf("notes: %q", got)
 	}
 }

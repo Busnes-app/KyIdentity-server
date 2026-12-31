@@ -116,6 +116,8 @@ func TestPutBackRecordsCommand(t *testing.T) {
 	refused("another host", "this is localhost", with("--confirm", "id.example.test", "--reason", "restore")...)
 	refused("no such list", "--list", "--list", filepath.Join(dir, "none"))
 	refused("another server's list", "another server", "--list", list("http://localhost:5868", "notes"))
+	refused("an app left out unsaid", "lists of notes are missing", append([]string{"--list", billing}, confirm...)...)
+	refused("the same in a check", "lists of notes are missing", "--list", billing, "--check")
 	refused("billing left out unsaid", "lists of billing are missing", append([]string{"--list", notes}, confirm...)...)
 	made = made.Add(-time.Hour)
 	old := []string{"--list", billing, "--list", list(here, "notes")}

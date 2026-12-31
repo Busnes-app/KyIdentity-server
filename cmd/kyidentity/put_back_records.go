@@ -24,8 +24,9 @@ const putBackUsage = "Usage: kyidentity put-back-records --list FILE... [--witho
 	"before the restore is still there, name it with " + carryFromVariable + "[_FILE]:\n" +
 	"it is only read. Without --confirm it only counts, changes nothing in the database and exits\n" +
 	"with an error. See docs/RESTORE.md, also for the lists.\n\n" +
-	"  --list FILE           the list of one app or of billing; one for each connected app\n" +
-	"  --without-app ID      go on without the list of this client ID, or of billing\n" +
+	"  --list FILE           the list of one app or of billing; one for each app\n" +
+	"  --without-app ID      go on without the list of this client ID, or of billing;\n" +
+	"                        also for a client that is no app of the suite\n" +
 	"  --home-region REGION  for organisations whose region neither billing nor the old database tells\n" +
 	"  --report FILE         write what was added, and what staff have to look at, to a new file.\n" +
 	"                        What a refusal is about goes to FILE.refused\n" +
@@ -102,6 +103,7 @@ func putBackRecords(load func() (*config.Config, error), args []string, out, err
 	if *check {
 		return checkPutBack(s, lists, without, out)
 	}
+	s.SetSealKey(cfg.EncryptionKey) // for the mailbox addresses that stay unavailable
 	sides := []maintained{{"restored", s}}
 	opt := store.PutBackOptions{Lists: lists, Without: without, HomeRegion: *region, DryRun: dryRun}
 	from, err := config.DatabaseURLFrom(carryFromVariable)

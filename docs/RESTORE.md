@@ -516,8 +516,10 @@ and delete them when you are done.
    kyidentity put-back-records --list kycalendar.jsonl --list kypost.jsonl --list billing.jsonl --report trial.tsv
    ```
 
-   If a list can't be had, `--without-app ID` goes on without it, also `--without-app billing`. Who
-   is only in that app then stays unknown.
+   Every client in the list of apps needs its list, also one without a connection. If a list can't be
+   had, `--without-app ID` goes on without it, also `--without-app billing`. Who is only in that app
+   then stays unknown. Name a client that isn't an app of the suite the same way, such as a portal or
+   a tool of your own: close people there yourself.
 3. Do it:
 
    ```bash
@@ -538,7 +540,7 @@ not added), the organisation ID, the user ID, and notes for staff:
 | `may_be_erased` | there is no old database, or it has no trace of this one: it may have been erased since the restore point. **Leave it closed until staff have settled that** |
 | `deleted_in_old`, `closed_in_billing` | the old database, or billing, says it was deleted. With the old database the next commands delete it again; otherwise do that yourself |
 | `placeholder_username`, `placeholder_email`, `placeholder_name` | not known, or somebody else has it: enter the right one before you let this person in |
-| `mailbox_left_out`, `billing_ref_left_out` | the lists contradict each other, or somebody else has it |
+| `mailbox_left_out`, `billing_ref_left_out` | the lists contradict each other, or somebody else has it. A mailbox address is also left out if it is reserved, stays unavailable or isn't a valid one |
 | `holder_from_billing` | no app knows the account holder, so a new account was made from billing's name and address |
 | `holder_in_no_list` | only the old database has the account holder, who was added because the organisation needs one |
 | `no_holder` | nobody knows the account holder: set one |
