@@ -483,7 +483,14 @@ func (s *Store) offboardErasedTx(tx *sql.Tx, org string, users []string, now tim
 			return err
 		}
 	}
-	theirs, ids := inListSQL(`user_id`, users)
+	// A disabled connector hears nothing now: what its app confirmed was an earlier removal, and
+	// ReplayRemovals tells it of this one once it is enabled.
+	theirs, ids := inListSQL(`resource_id`, users)
+	if _, err := tx.Exec(`UPDATE sync_resource_state SET removed_at=?,offboarded_at=NULL WHERE org_id=? AND kind='user' AND NOT active
+ AND system_id IN (SELECT id FROM paired_systems WHERE status='disabled') AND `+theirs, now, org, ids); err != nil {
+		return err
+	}
+	theirs, ids = inListSQL(`user_id`, users)
 	// Delivered profiles hold the name and email. An attempt in flight keeps its payload:
 	// held evidence is never rewritten. forgetProfileTx takes them out once it ends.
 	_, err = tx.Exec(`DELETE FROM account_sync_events WHERE org_id=? AND `+theirs+` AND status='delivered'`, org, ids)

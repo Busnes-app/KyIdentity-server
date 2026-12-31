@@ -2,8 +2,10 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
@@ -48,6 +50,14 @@ func (s *Server) DBMetrics() http.Handler {
 		// Operator tasks (refused removals); alert on > 0. A count only, no labels.
 		if n, err := s.store.CountRefusedRemovals(); err == nil {
 			fmt.Fprintf(w, "kyidentity_directory_refused_removals %d\n", n)
+		}
+		// When removals were last repeated to each connector (resync-system --removed-only), by its
+		// opaque ID; alert once it is hours old. A run that was skipped or blocked, or that
+		// found an earlier repeat unanswered, does not count.
+		if times, err := s.store.RemovalReplayTimes(); err == nil {
+			for _, id := range slices.Sorted(maps.Keys(times)) {
+				fmt.Fprintf(w, "kyidentity_directory_removals_repeated_timestamp_seconds{system=%q} %d\n", id, times[id])
+			}
 		}
 		// Accounts that get alert mail right now; alert on 0. A count only.
 		if n, err := s.store.AlertRecipientCount(); err == nil {

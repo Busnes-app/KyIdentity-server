@@ -295,14 +295,26 @@ func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer raw.Close()
+		// Plain SQL, as this release's own code may need the version that is missing here.
 		now := time.Now().UTC()
-		if err := s.DefaultOrg().CreateUser(&store.User{ID: "u1", Username: "copied", Email: "copied@example.test", Role: "user", Status: "active", CreatedAt: now, UpdatedAt: now}); err != nil {
-			t.Fatal(err)
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO users(id,org_id,username,display_name,email,password_hash,role,status,created_at,updated_at)
+ SELECT 'u1',id,'copied','Copied','copied@example.test','x','user','active',?,? FROM orgs WHERE kind='default'`, []any{now, now}},
+			{`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES('s1','u1','h1','','',?,?,?)`, []any{now.Add(time.Hour), now, now}},
+			{`INSERT INTO oauth_clients(id,client_name,client_type,redirect_uris_json,allowed_scopes_json,backchannel_logout_uri,had_logout_receiver,enabled,created_at)
+ VALUES('app','App','public','["https://app.example/cb"]','["openid"]','https://app.example/bc',TRUE,TRUE,?)`, []any{now}},
+			{`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='app'`, nil},
+			{`INSERT INTO oidc_client_sessions(sid,client_id,session_id,user_id,created_at) VALUES('sid1','app','s1','u1',?)`, []any{now}},
+		} {
+			if res, err := raw.Exec(q.sql, q.args...); err != nil {
+				t.Fatal(err)
+			} else if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("%d rows, %v: %s", n, err, q.sql)
+			}
 		}
-		if _, err := raw.Exec(`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES('s1','u1','h1','','',?,?,?)`, now.Add(time.Hour), now, now); err != nil {
-			t.Fatal(err)
-		}
-		signInToApp(t, s)
 		_ = s.Close()
 	})
 	alone()

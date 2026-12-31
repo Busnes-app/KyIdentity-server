@@ -183,6 +183,20 @@ person before you resync. People who are only disabled, unassigned or not yet ac
 everything. Generic SCIM and Active Directory targets only disable, as before. It asks for your
 password and second factor, and says afterwards how many people it named as deleted.
 
+**After restoring an app's database, always run a full resync for that app.** The hourly
+`resync-system --removed-only` doesn't replace it: that one leaves out removals older than 45 days,
+and people who are out only because the app is switched off (for their organisation, for the whole
+installation, or by any app switch on a self-hosted install). In this order:
+
+1. Restore the app's database and start the app closed to the public. KyIdentity must reach it.
+2. Pause the alert mails.
+3. Run `kyidentity resync-system --client <client id> --wait 30m` in the KyIdentity container, or
+   **Resync directory** on the connector. It also works while the app is switched off.
+4. Wait until every removal is confirmed: the command answers `"status":"delivered"` with
+   `"pending":0` and `"failed":0` and exits 0. With `timeout` or `failed`, look at the connector's
+   **Deliveries** and run it again.
+5. Only then open the app, and turn the alert mails on again.
+
 A new person can't get the username of somebody deleted earlier? Older versions
 of the apps kept it. Update the app, then run **Resync directory** once on its connector.
 
