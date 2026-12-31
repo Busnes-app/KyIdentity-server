@@ -390,7 +390,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.evaluateOutages":                         "platform: the alert worker over every org; each alert carries its org_id",
 	"migrateOrgIDRequiredPostgres":                  "migration: lifts and restores the alerts org_id trigger around the platform-alert move",
 	"Store.RaiseSeenGeneration":                     "platform: an operator's command after a restore, over the accounts it names or every org's",
-	"raiseTarget":                                   "platform: asks whether this database's own restore was followed by a carry, not about an org",
+	"carriedSinceRestore":                           "platform: asks whether this database's own restore was followed by a carry, not about an org",
 	"Store.DeliverHeldNotices":                      "one worker for the whole server; a notice names its account by ID",
 	"Store.AuditDetailsNamingPeopleForTest":         "test helper: every account and audit row of a test database",
 	"cleanStaffText":                                "migration: takes staff's free text out of every org's audit rows",

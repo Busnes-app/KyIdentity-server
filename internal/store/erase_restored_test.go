@@ -535,6 +535,7 @@ func TestARestoreKeepsAnAdministrator(t *testing.T) {
 	}
 	carryExec(t, f.old, `UPDATE users SET status='active',deleted_status=NULL,deleted_by=NULL,deleted_at=NULL,erase_after=NULL WHERE id=?`, admin.ID)
 	_, list := f.carry(t)
+	before = f.state(t) // the first carry after a restore leaves its audit row, also with nothing to carry
 	list.Lines = []EraseAgainLine{{Kind: AgainErase, OrgID: DefaultOrgID, UserID: admin.ID}}
 	if _, err := f.run(list, false); !errors.Is(err, ErrEraseRestored) || !strings.Contains(err.Error(), "administrator") || f.state(t) != before {
 		t.Fatalf("erase: %v", err)
