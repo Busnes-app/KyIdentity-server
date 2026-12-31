@@ -201,7 +201,7 @@ func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
 	if _, err := fence(t); !refusedWith(err, "schema of an older release") || !refusedWith(err, "nothing was changed in the database") {
 		t.Fatal("trial run:", err)
 	}
-	if _, err := fence(t, "--drop-passkey-links", "--confirm", "localhost", "--reason", "copied file"); !refusedWith(err, "without --drop-passkey-links first") {
+	if _, err := fence(t, "--drop-passkey-links", "--confirm", "localhost", "--reason", "copied file"); !refusedWith(err, "without --drop-passkey-links or --remove-passkey first") {
 		t.Fatal("links in an older schema:", err)
 	}
 	if versions() != before || sessions() != 1 || count(`SELECT COUNT(*) FROM system_settings WHERE key='`+store.DatabaseMarkSetting+`'`) != 0 {
