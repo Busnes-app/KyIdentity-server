@@ -31,6 +31,16 @@ func liveHolder(u string) string {
 	return "(" + u + ".pending OR " + u + ".status='active') AND " + u + ".ends_at IS NULL"
 }
 
+// orgAdminSQL is the one rule for "an active administrator of this organisation", over a users
+// row and its orgs row: in the staff org an admin account, elsewhere the account holder
+// (ErrStaffOnly). An app's own role never counts. liveHolder doesn't fit: it also takes a holder
+// who hasn't activated yet. The Org Admin role (docs/superpowers/specs/2026-12-13-org-admin-role-design.md,
+// not built) is added here once it exists: accepted and active grants only.
+func orgAdminSQL(u, o string) string {
+	return u + ".org_id=" + o + ".id AND " + u + ".status='active' AND (" + u + ".ends_at IS NULL OR " + u + ".ends_at>unixepoch())" +
+		" AND CASE WHEN " + o + ".kind='staff' THEN " + u + ".role='admin' ELSE " + u + ".id=COALESCE(" + o + ".account_holder_user_id,'') END"
+}
+
 func tenancyTablesSQL(ts, num string) string {
 	return `CREATE TABLE IF NOT EXISTS orgs (
  id TEXT PRIMARY KEY, name TEXT NOT NULL,

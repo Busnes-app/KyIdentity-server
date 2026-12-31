@@ -169,6 +169,7 @@ var orgSQLAllowlist = map[string]string{
 	"migrateRemovalReplayPostgres":            "migration: dates the removals every org made before it",
 	"recordEarlierRemovalsTx":                 "migration: dates the removals every org made before it",
 	"lastAudit":                               "platform: the newest audit row of the whole install, any org, dates one database against another",
+	"lastForeignHold":                         "platform: the restore fence's own rows, one per run of the operator command, whichever org holds them",
 	"Store.settleCarry":                       "platform: the operator command asks for the one audit row it wrote itself, by its new ID",
 	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",
 	"Store.slowTurnSQL":                       "platform: how much a busy connector is sent at once, whoever the events are about",
