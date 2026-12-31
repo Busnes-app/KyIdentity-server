@@ -452,7 +452,7 @@ The only output is one line:
 | `failed` | 1 | a create or update was given up after five attempts (KyIdentity re-queues it every 30 minutes while it is current), or work is blocked behind a write an operator must resolve under the connector's Deliveries: one with an uncertain outcome, or one past its recovery time with no outcome (KyIdentity stopped mid-delivery). Recover it with **Resume delivery** (or `POST /api/admin/systems/{id}/deliveries/resume`) as in `docs/PROVISIONING.md`. Removals are never given up; one counts here only while held behind such a write |
 | `blocked` | 1 | the worker will not deliver: `blocked` is `disabled`, `held` (restore hold) or `unsupported` (connector type needs review) |
 | `timeout` | 1 | `pending` work remained at the deadline; it stays queued. A removal to a receiver that is down ends here and is delivered, with no further step, once the receiver is back |
-| `skipped` | 0 | only with `--removed-only`: the app has not answered the last run's removals yet, so nothing was queued |
+| `skipped` | 0 | only with `--removed-only`: the app has not answered everything from the last run yet, so nothing was queued |
 
 `pending` and `failed` count every outbox event for the connector, not only this resync's.
 A client without a connector, or bad arguments, exits 1 with nothing on stdout.
@@ -464,12 +464,16 @@ kyidentity resync-system --client <client id> --removed-only
 ```
 
 This tells the app again only of people who are disabled, unassigned or deleted, in case it lost a
-removal. It says nothing of active people or groups, so nobody is signed out by it. Run it once an
-hour per connector:
+removal. It says nothing of groups, and nobody who still has the app is signed out by it. Run it once
+an hour per connector:
 
 - A removal the app never confirmed goes out with the next run. Any other is repeated once a day,
   for 45 days after the person was removed, deleted or erased. Somebody erased while the connector
   was disabled is named in the first run after it is enabled.
+- KyPost and KyNotes keep people's roles from account updates, so with what is left of a run they are
+  also told again of active people who lost a role: about 12 and 36 hours after the change, with the
+  roles the person has now. If the app is busy or refuses such a repeat, it is dropped and the next
+  run tries again; the connector doesn't count as failing for it.
 - One run names at most 500 people, those whose confirmation is missing or oldest first. Changes
   that happen meanwhile go out before the repeats.
 - People who are out only because the app is switched off, for their organisation or for everybody,
@@ -478,6 +482,15 @@ hour per connector:
   next one is `skipped`; with `blocked` it exits 1. A removal the app fails on again and again
   doesn't stop the others, but no run counts as finished until the app has answered it. Watch the
   time of the last finished run ([metrics](RUNNING.md#running-more-than-one-replica)).
+
+A hosted build has this command only with `--removed-only`; a full resync there is **Resync
+directory** on the connector. Give it the servers' whole configuration: the same variables, Secrets,
+key files and database role. It compares them with what the servers recorded in the database, and
+exits 1 if a [shared setting](RUNNING.md#shared-configuration) differs or no server has started there
+yet, so it can't work on the wrong database. It takes no `--db`, needs no network but the database,
+and never changes the schema. It also exits 1 on a database with another schema version, and on one
+that was restored and not fenced yet. Suspend the timer before you restore or fence KyIdentity's own database:
+`fence-restored-database` refuses while another session uses it.
 
 It doesn't replace the full resync after you restore an app's database: see
 [Runbooks](RUNBOOKS.md#before-you-resync-a-suite-app).

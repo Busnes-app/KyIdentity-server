@@ -242,6 +242,18 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	}
 	now := time.Now().UTC()
 	busy, waits := status != "delivered" && busyAnswer(ans), false
+	if status != "delivered" && message != "" {
+		if dropped, err := s.dropRoleReplayTx(tx, ev, busy || ans.HTTPStatus == 0); err != nil {
+			return err
+		} else if dropped {
+			if busy {
+				if _, err := tx.Exec(`UPDATE paired_systems SET busy_until=? WHERE id=?`, now.Add(busyHold(ans.RetryAfter)), ev.SystemID); err != nil {
+					return err
+				}
+			}
+			return tx.Commit()
+		}
+	}
 	if busy {
 		may, until, err := s.waitForBusyTx(tx, ev.ID, ans.RetryAfter, now)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -796,6 +808,14 @@ func (s *Store) MarkSyncDeliveryUncertain(ev AccountSyncEvent) error {
 		return err
 	}
 	defer tx.Rollback()
+	if dropped, err := s.dropRoleReplayTx(tx, ev, true); err != nil {
+		return err
+	} else if dropped {
+		if _, err := tx.Exec(`DELETE FROM sync_delivery_attempts WHERE token=?`, ev.ClaimToken); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	_, err = tx.Exec(`UPDATE account_sync_events SET last_error=CASE WHEN `+appliesByVersionSQL("account_sync_events.system_id")+` THEN '`+unansweredOutcome+`' ELSE '`+uncertainOutcome+`' END,updated_at=? WHERE id=? AND claim_token=?`, time.Now().UTC(), ev.ID, ev.ClaimToken)
 	if err != nil {
 		return err

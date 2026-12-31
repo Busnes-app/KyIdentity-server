@@ -239,7 +239,8 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 }
 
 // ClaimLogoutDelivery leases a due delivery whose client has nothing in flight and is not
-// paused (LogoutBusy: the refused row keeps a lease without a claim), or returns nil, so one
+// paused (LogoutBusy: the refused row keeps a lease without a claim), a repeat included
+// (ClaimLogoutRepeat), or returns nil, so one
 // unresponsive receiver never holds more than one worker. Logouts with LogoutAccessRevoked go
 // first, with those from before it existed: a lost phone must not wait behind the thousands that
 // a suspended organisation can queue. Those with LogoutOrgNotActive go last, since an app may
@@ -269,7 +270,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	// lock for it on every poll would keep the one that records the outcome waiting.
 	if ready, err := s.hasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE status='queued'
  AND (`+logoutInterruptedSQL+` OR (next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND `+logoutClientOnSQL+` AND NOT `+logoutWaitsSQL+`
- AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?))))`, now, logoutLeaseRetries, now, now, waited, now); err != nil || !ready {
+ AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE lease_until>?))))`, now, logoutLeaseRetries, now, now, waited, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.BeginTx(logoutScope, nil)
@@ -288,7 +289,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	}
 	token := uuid.NewString()
 	const claimable = `status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)
- AND ` + logoutClientOnSQL + ` AND NOT ` + logoutWaitsSQL + ` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`
+ AND ` + logoutClientOnSQL + ` AND NOT ` + logoutWaitsSQL + ` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE lease_until>?)`
 	res, err := tx.Exec(`UPDATE logout_deliveries SET claim_token=?, lease_until=?, attempts=attempts+1,
  updated_at=CASE WHEN `+logoutFreshSQL+` THEN ? ELSE updated_at END
  WHERE id=(SELECT id FROM logout_deliveries WHERE `+claimable+` ORDER BY `+order+` LIMIT 1`+skipLocked+`) AND `+claimable,

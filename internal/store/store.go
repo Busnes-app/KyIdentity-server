@@ -1793,10 +1793,10 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	if err != nil {
 		return nil, err
 	}
-	// Repeated removals come after everything new, and few at a time: whatever changes now
+	// Repeats come after everything new, and few at a time: whatever changes now
 	// waits at most for those already claimed.
-	rows, err = tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` AND replay
-		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, min(limit, replaysPerClaim))
+	rows, err = tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` AND replay AND NOT `+s.slowedSQL()+`
+		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, slowSince, min(limit, replaysPerClaim))
 	if err != nil {
 		return nil, err
 	}
@@ -1813,7 +1813,7 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	}
 	for _, id := range slow {
 		rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` AND `+s.slowTurnSQL()+` AND system_id=?
-		ORDER BY created_at, rowid LIMIT 1`, now, now, now, now, slowSince, now, now, id)
+		ORDER BY replay, created_at, rowid LIMIT 1`, now, now, now, now, slowSince, now, now, id)
 		if err != nil {
 			return nil, err
 		}

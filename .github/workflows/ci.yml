@@ -236,6 +236,11 @@ jobs:
             read -r -a packages <<< "$PACKAGE_PATTERNS"
             go test -race -count=1 -timeout 60m -p 2 -parallel 4 "${packages[@]}"
           fi
+      - name: hosted commands on Postgres
+        if: matrix.suite == 'integration'
+        env:
+          KYIDENTITY_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable&synchronous_commit=off
+        run: scripts/check-test-gate.sh postgres
 
   # A hosted server reaches PostgreSQL through PgBouncer, which resets a session and hands it on.
   pgbouncer:
