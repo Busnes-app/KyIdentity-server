@@ -135,7 +135,7 @@ func TestDatabaseRewoundAlert(t *testing.T) {
 
 func fenceAudit() *AuditEvent {
 	return &AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "system.restored", TargetType: "system", Outcome: "success",
-		DetailsJSON: `{"reason":"test","restoredAt":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`, CreatedAt: time.Now().UTC()}
+		DetailsJSON: `{"reason":"test","source":"` + FenceSource + `","restoredAt":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`, CreatedAt: time.Now().UTC()}
 }
 
 // The fence is what a start does after `kyidentity restore`, once per restore, with its audit

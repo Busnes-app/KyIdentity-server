@@ -52,15 +52,20 @@ func carryExec(t *testing.T, s *Store, query string, args ...any) {
 // carryRing gives a person a keyring whose every value comes from seed, in place of any other.
 func carryRing(t *testing.T, s *Store, u *User, seed string, clients ...string) {
 	t.Helper()
+	carryRingIn(t, s, DefaultOrgID, u, seed, clients...)
+}
+
+func carryRingIn(t *testing.T, s *Store, org string, u *User, seed string, clients ...string) {
+	t.Helper()
 	sealed := strings.Repeat(seed, 80)
 	carryExec(t, s, `DELETE FROM keyrings WHERE user_id=?`, u.ID)
-	carryExec(t, s, `INSERT INTO keyrings(org_id,user_id,version) VALUES (?,?,?)`, DefaultOrgID, u.ID, "version-"+seed)
+	carryExec(t, s, `INSERT INTO keyrings(org_id,user_id,version) VALUES (?,?,?)`, org, u.ID, "version-"+seed)
 	for _, w := range [][]string{{"device", strings.Repeat(seed, 64), ""}, {"recovery", "", ""}, {"prf", "", "credential-" + seed}} {
 		carryExec(t, s, `INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id) VALUES (?,?,?,?,?,?,?)`,
-			DefaultOrgID, u.ID, w[0]+"-"+seed, w[0], sealed, w[1], w[2])
+			org, u.ID, w[0]+"-"+seed, w[0], sealed, w[1], w[2])
 	}
 	for _, c := range clients {
-		carryExec(t, s, `INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES (?,?,?,1,?)`, DefaultOrgID, u.ID, c, sealed)
+		carryExec(t, s, `INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES (?,?,?,1,?)`, org, u.ID, c, sealed)
 	}
 }
 
@@ -228,6 +233,148 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 	again.Carried, again.Unchanged, again.AtRisk = 0, 3, 1
 	done := f.state(t)
 	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got != again || f.state(t) != done || f.audits(t) != 1 {
+		t.Fatalf("second run: %+v, %v", got, err)
+	}
+}
+
+// The fence writes an audit row for every customer organisation. Those rows are no use of the
+// restored database, also after a second fence; any other later row is.
+func TestCarryKeyringsOfSeveralOrganisations(t *testing.T) {
+	t.Parallel()
+	_, create := carryDatabases(t)
+	open := func(dbURL string) *Store {
+		t.Helper()
+		s, err := NewPostgres(dbURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	name, oldURL := create("template0")
+	before := open(oldURL)
+	if err := before.SetSetting(TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	carryClient(t, before, "notes")
+	var orgs []string
+	var people []*User
+	for _, status := range []string{"active", "active", "suspended", "deleted"} {
+		org, err := CreateOrgForTest(before, customerKind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orgs = append(orgs, org.id)
+		for range 2 {
+			id := uuid.NewString()
+			u := &User{ID: id, Username: id, Email: id + "@x.test", Role: "user", Status: "active", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+			if err := before.Org(org).CreateUser(u); err != nil {
+				t.Fatal(err)
+			}
+			if status == "active" {
+				carryRingIn(t, before, org.id, u, "a", "notes")
+				people = append(people, u)
+			}
+		}
+		if status == "deleted" { // only from a deletion whose date has passed
+			carryExec(t, before, `UPDATE orgs SET status='deletion_scheduled',delete_after=1 WHERE id=?`, org.id)
+			carryExec(t, before, `UPDATE orgs SET status='deleted',name='' WHERE id=?`, org.id)
+		} else if status != "active" {
+			carryExec(t, before, `UPDATE orgs SET status=? WHERE id=?`, status, org.id)
+		}
+	}
+	staff, err := CreateOrgForTest(before, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := before.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, restoredURL := create(name)
+	old, restored := open(oldURL), open(restoredURL)
+	for i, u := range people {
+		carryRingIn(t, old, orgs[i/2], u, "b", "notes")
+	}
+
+	fence := func(again bool) string {
+		t.Helper()
+		audit := fenceAudit()
+		if _, err := restored.FenceRestoredDatabase(audit, again, false, true); err != nil {
+			t.Fatal(err)
+		}
+		var details string
+		if err := restored.db.QueryRow(`SELECT details_json FROM audit_events WHERE org_id=? AND action=? ORDER BY created_at DESC LIMIT 1`, orgs[0], restoreOrgAction).Scan(&details); err != nil {
+			t.Fatal(err)
+		}
+		return details
+	}
+	trial := func() error {
+		_, err := restored.CarryKeyrings(old, carryAuditRow(), KeyringCarryOptions{DryRun: true})
+		return err
+	}
+	// Each row on its own, right after the fence.
+	foreign := func(details string) {
+		t.Helper()
+		var fenced time.Time
+		if err := restored.db.QueryRow(`SELECT MAX(created_at) FROM audit_events WHERE action=?`, restoreOrgAction).Scan(&fenced); err != nil {
+			t.Fatal(err)
+		}
+		for name, row := range map[string]struct {
+			org, target, actor, action, details string
+			at                                  time.Time
+			drop                                string // the fence's own row, put away so that this one is no second one
+		}{
+			"a sign-in":                    {orgs[0], "somebody", "somebody", "auth.login", `{}`, fenced, ""},
+			"a second row":                 {orgs[0], orgs[0], "system", restoreOrgAction, details, fenced, ""},
+			"without a run":                {orgs[0], orgs[0], "system", restoreOrgAction, `{"reason":"restore_reconciliation"}`, fenced, orgs[0]},
+			"without details":              {orgs[0], orgs[0], "system", restoreOrgAction, ``, fenced, orgs[0]},
+			"of a run nobody knows":        {orgs[0], orgs[0], "system", restoreOrgAction, `{"restore":"` + restoreGeneration(fenced.Add(time.Hour)) + `"}`, fenced, orgs[0]},
+			"later than its run":           {orgs[0], orgs[0], "system", restoreOrgAction, details, fenced.Add(time.Second), orgs[0]},
+			"by somebody":                  {orgs[0], orgs[0], "somebody", restoreOrgAction, details, fenced, orgs[0]},
+			"about another organisation":   {orgs[0], orgs[1], "system", restoreOrgAction, details, fenced, orgs[0]},
+			"for the staff's organisation": {staff.id, staff.id, "system", restoreOrgAction, details, fenced, ""},
+		} {
+			id, away := uuid.NewString(), fenced.Add(-240*time.Hour)
+			if row.drop != "" {
+				// A system.* row is no use of the database, so only the row below can refuse.
+				carryExec(t, restored, `UPDATE audit_events SET created_at=?,action='system.away' WHERE org_id=? AND action=? AND created_at=?`, away, row.drop, restoreOrgAction, fenced)
+			}
+			carryExec(t, restored, `INSERT INTO audit_events(org_id,id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES (?,?,?,'',?,?,'org','','','success',?,?)`,
+				row.org, id, row.actor, row.action, row.target, row.details, row.at)
+			if err := trial(); !errors.Is(err, ErrKeyringCarry) || !strings.Contains(err.Error(), "the wrong way round") {
+				t.Errorf("%s: %v", name, err)
+			}
+			carryExec(t, restored, `DELETE FROM audit_events WHERE id=?`, id)
+			carryExec(t, restored, `UPDATE audit_events SET created_at=?,action=? WHERE action='system.away'`, fenced, restoreOrgAction)
+			if err := trial(); err != nil {
+				t.Fatalf("after %s: %v", name, err)
+			}
+		}
+	}
+	holds := func() int {
+		return countRows(t, restored, `SELECT COUNT(*) FROM audit_events WHERE action='`+restoreOrgAction+`'`)
+	}
+
+	first := fence(false)
+	if holds() != len(orgs) {
+		t.Fatalf("%d rows for %d organisations", holds(), len(orgs))
+	}
+	foreign(first)
+	second := fence(true)
+	if holds() != 2*len(orgs) || second == first {
+		t.Fatalf("%d rows after a second fence: %s", holds(), second)
+	}
+	foreign(second)
+
+	if got, err := restored.CarryKeyrings(old, carryAuditRow(), KeyringCarryOptions{}); err != nil || got.Carried != len(people) {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	for _, u := range people {
+		if carryRows(t, restored, u) != carryRows(t, old, u) {
+			t.Error("a keyring was not carried")
+		}
+	}
+	if got, err := restored.CarryKeyrings(old, carryAuditRow(), KeyringCarryOptions{}); err != nil || got.Carried != 0 || got.Unchanged != len(people) {
 		t.Fatalf("second run: %+v, %v", got, err)
 	}
 }

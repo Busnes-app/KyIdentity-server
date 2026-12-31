@@ -12,6 +12,14 @@ import (
 const restoreOrgReason = "restore_reconciliation"
 const RestoreGenerationSetting = "org_restore_generation"
 
+const restoreOrgAction = "org.restore_reconciliation_required"
+
+// restoreGeneration names one restore by the time its marker holds.
+func restoreGeneration(restoredAt time.Time) string {
+	sum := sha256.Sum256([]byte(restoredAt.UTC().Format(time.RFC3339Nano)))
+	return hex.EncodeToString(sum[:])
+}
+
 // The database itself keeps an organisation that a restore holds closed (restore_holds.go).
 const restoreHoldCheck = `CHECK (restore_hold='' OR status<>'active')`
 
@@ -36,7 +44,7 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 	// The marker's restoredAt survives a crash after commit but before marker removal.
 	// Reapplying that operation must not discard fresh reconciliation events or reset
 	// every app's cache again. A new restore writes a new marker time.
-	source := now.UTC().Format(time.RFC3339Nano)
+	source := now
 	if audit != nil && audit.DetailsJSON != "" {
 		var marker struct {
 			RestoredAt time.Time `json:"restoredAt"`
@@ -45,11 +53,10 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 			return 0, err
 		}
 		if !marker.RestoredAt.IsZero() {
-			source = marker.RestoredAt.UTC().Format(time.RFC3339Nano)
+			source = marker.RestoredAt
 		}
 	}
-	sum := sha256.Sum256([]byte(source))
-	generation := hex.EncodeToString(sum[:])
+	generation := restoreGeneration(source)
 	var applied bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value=?)`, RestoreGenerationSetting, generation).Scan(&applied); err != nil || applied {
 		return 0, err
@@ -100,7 +107,7 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 				return 0, err
 			}
 		}
-		if err := orgAuditTx(tx, id, &AuditEvent{ActorID: "system", ActorUsername: "system", Action: "org.restore_reconciliation_required", TargetID: id, TargetType: "org"}, map[string]any{"previous_status": status, "reason": restoreOrgReason}, now); err != nil {
+		if err := orgAuditTx(tx, id, &AuditEvent{ActorID: "system", ActorUsername: "system", Action: restoreOrgAction, TargetID: id, TargetType: "org"}, map[string]any{"previous_status": status, "reason": restoreOrgReason, "restore": generation}, now); err != nil {
 			return 0, err
 		}
 	}
@@ -110,7 +117,7 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 	// Only now, because billing drops an event whose revision isn't above the one it holds.
 	// Suspended, scheduled and deleted orgs are reconciled too.
 	for _, id := range ids {
-		if err := queuePlatformEventTx(tx, id, "org.restore_reconciliation_required", "", "", now); err != nil {
+		if err := queuePlatformEventTx(tx, id, restoreOrgAction, "", "", now); err != nil {
 			return 0, err
 		}
 	}
