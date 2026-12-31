@@ -295,7 +295,11 @@ the whole person.
   release that doesn't know the claim and wouldn't take it back.
 - A logout that was already waiting when the backup was made had another cause and doesn't carry it.
 - **A sign-in made after the backup** is one that the restored server doesn't know. Only the logout of the
-  whole person ends it.
+  whole person ends it, with `sub` and no `sid`, and that one carries the claim too.
+- **There the claim says less.** KyIdentity can't know what happened after the backup: a login may have been
+  revoked since, and the restored server has no trace of it. The claim only says that KyIdentity knows of no
+  other cause. So never let it replace a stronger cause that your app has recorded itself, for example a
+  revocation, a sign-out or a disabled account, no matter which came first.
 - Once something else ends the person's logins, the logout of the whole person stays as it was. The
   logouts that name a login carry the new cause.
 
@@ -316,8 +320,8 @@ logout: same `sid`, `ky_reason` and `ky_restored`, in a new token with its own `
 
 - End only the login it names. One that is already over needs nothing but the acknowledgement.
 - Nothing is repeated later than 48 hours after the first, nor are logouts with `access_revoked` or
-  `org_not_active`, nor markers, nor the logout of a whole person. A person whose access is over altogether is named again by account
-  updates instead ([on a timer](INSTALLER-SETUP.md#repeating-removals-on-a-timer)). If an app loses an
+  `org_not_active`, nor markers, nor the logout of a whole person. A person whose access is over altogether is named again by
+  account updates instead ([on a timer](INSTALLER-SETUP.md#repeating-removals-on-a-timer)). If an app loses an
   `access_revoked` logout of somebody who stays active (one session ended by an administrator,
   or a browser removed), nothing tells it again.
 - KyPost and KyNotes get their repeats as account updates, also on that timer.
