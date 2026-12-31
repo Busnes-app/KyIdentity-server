@@ -448,6 +448,10 @@ somebody put back by `put-back-records` they end.
 
 - **Before any restore, KyCalendar must have run a release with
   [KyCalendar #490](https://github.com/Busnes-app/KyCalendar/pull/490) on every replica for 24 hours.**
+- **Before any restore, every KyMessages server must run a release with
+  [KyMessages #249](https://github.com/Busnes-app/KyMessages-Native/pull/249), and all older ones must be
+  stopped.** It needs no waiting time. With an older one browsers delete their keys, and messages that
+  aren't in the key backup yet can be lost.
 - **Keep the address closed to everybody but administrators until these logouts are delivered.** One
   that arrives late also ends a session opened since. They go out when a server runs, to each app one
   after the other. This shows what is left; at the end it has no lines:
