@@ -804,7 +804,8 @@ yourself.
   `--all`; then there is no carry. It may also be later, with the servers stopped again, if somebody's
   device still refuses.
 - **When not:** for anybody whose record was carried, since theirs is right already. The command refuses
-  `--all` after a carry. Never before the carry: a raised record looks newer than the old database's,
+  `--all` after a carry, as long as the carry is in the audit log. That log is kept for
+  `KYIDENTITY_AUDIT_RETENTION`, 180 days if not set, so later name the people yourself. Never before the carry: a raised record looks newer than the old database's,
   and the carry leaves it out as `record_older`.
 - **Which number:** higher than any change of the record key can have reached. A person's generation
   goes up by one with each, so 1000 is enough the first time. After another restore take a higher
