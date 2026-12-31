@@ -327,19 +327,25 @@ func (s *Store) readCarrySource() (*keyringSnapshot, time.Time, error) {
 	if err := carrySession(tx); err != nil {
 		return nil, time.Time{}, err
 	}
-	_, mark, err := readMark(tx, DatabaseMarkSetting)
+	last, err := lastUseOf(tx)
 	if err != nil {
 		return nil, time.Time{}, err
-	}
-	last, err := lastAudit(tx)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	if at := time.UnixMicro(mark.At); at.After(last) {
-		last = at
 	}
 	snap, err := readKeyringSnapshot(tx)
 	return snap, last, err
+}
+
+// lastUseOf is when a server last used the old database.
+func lastUseOf(tx *sql.Tx) (time.Time, error) {
+	_, mark, err := readMark(tx, DatabaseMarkSetting)
+	if err != nil {
+		return time.Time{}, err
+	}
+	last, err := lastAudit(tx)
+	if at := time.UnixMicro(mark.At); at.After(last) {
+		last = at
+	}
+	return last, err
 }
 
 // lastAudit is the time of the newest audit row that shows use of the database. Left out are an
@@ -411,7 +417,12 @@ func lastForeignHold(tx *sql.Tx) (time.Time, error) {
 // carryTarget refuses a database that wasn't fenced, that a server has used since, or that is
 // newer than the old one.
 func carryTarget(tx *sql.Tx, now databaseMark, lastUse time.Time) error {
-	if err := fencedAndUnused(tx, now, refuseCarry); err != nil {
+	return usedBefore(tx, now, lastUse, refuseCarry)
+}
+
+// usedBefore is carryTarget with the refusal of another command.
+func usedBefore(tx *sql.Tx, now databaseMark, lastUse time.Time, refuse func(string, ...any) error) error {
+	if err := fencedAndUnused(tx, now, refuse); err != nil {
 		return err
 	}
 	last, err := lastAudit(tx)
@@ -419,14 +430,14 @@ func carryTarget(tx *sql.Tx, now databaseMark, lastUse time.Time) error {
 		return err
 	}
 	if last.After(lastUse) {
-		return refuseCarry("the restored database was used later (%s) than the old one (%s). Are the two the wrong way round?",
+		return refuse("the restored database was used later (%s) than the old one (%s). Are the two the wrong way round?",
 			last.UTC().Format(time.RFC3339), lastUse.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
 
-// fencedAndUnused refuses a database that wasn't fenced or that a server has used since.
-func fencedAndUnused(tx *sql.Tx, now databaseMark, refuse func(string, ...any) error) error {
+// fencedHere refuses a database that wasn't fenced after its restore.
+func fencedHere(tx *sql.Tx, now databaseMark, refuse func(string, ...any) error) error {
 	raw, mark, err := readMark(tx, DatabaseMarkSetting)
 	if err != nil {
 		return err
@@ -435,6 +446,14 @@ func fencedAndUnused(tx *sql.Tx, now databaseMark, refuse func(string, ...any) e
 	if err := notFenced(tx, now); err == nil || pending {
 		return refuse("the restored database isn't fenced. Run `kyidentity fence-restored-database` on it first")
 	} else if !errors.Is(err, ErrAlreadyFenced) {
+		return err
+	}
+	return nil
+}
+
+// fencedAndUnused refuses a database that wasn't fenced or that a server has used since.
+func fencedAndUnused(tx *sql.Tx, now databaseMark, refuse func(string, ...any) error) error {
+	if err := fencedHere(tx, now, refuse); err != nil {
 		return err
 	}
 	var started bool

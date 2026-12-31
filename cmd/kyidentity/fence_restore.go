@@ -183,6 +183,9 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	if dryRun {
 		return fmt.Errorf("nothing was changed in the database: this was a trial run. To do it, add --confirm %s --reason TEXT", host.Hostname())
 	}
+	if cfg.Tenancy == "multi" {
+		fmt.Fprintln(out, "Next, before any server starts: `kyidentity put-back-records` for who was created after the restore point.")
+	}
 	fmt.Fprintln(out, "Done. If you still have the database from before the restore, run `kyidentity carry-keyrings` now, before any server starts. Then start the servers and continue in docs/RESTORE.md.")
 	return nil
 }

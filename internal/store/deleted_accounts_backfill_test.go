@@ -155,6 +155,8 @@ func TestEarlierDeletionsAreToldFromUnknownPeople(t *testing.T) {
 	}
 	tenancyExec(t, s, `ALTER TABLE sync_resource_state ADD COLUMN removed_at `+removedAt)
 	tenancyExec(t, s, `ALTER TABLE account_sync_events ADD COLUMN replay BOOLEAN NOT NULL DEFAULT FALSE`)
+	// And this of version 90.
+	tenancyExec(t, s, `ALTER TABLE users ADD COLUMN restore_hold TEXT NOT NULL DEFAULT ''`)
 	revisions := func(id string) int {
 		t.Helper()
 		if n := rowCount(t, s, `SELECT COUNT(*) FROM sync_resource_state WHERE resource_id='`+id+`' AND NOT active`); n != 1 {

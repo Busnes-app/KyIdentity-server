@@ -501,10 +501,15 @@ func (s *Store) addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHas
 }
 
 // issueActivationTx ends the user's open activation links and issues a new one, mailed.
+// ErrEmailUnsettled if the email may be somebody else's: whoever reads the link gets the account.
 func issueActivationTx(tx *sql.Tx, userID string, now time.Time) (string, string, error) {
 	var primary string
-	if err := tx.QueryRow(`SELECT email FROM users WHERE id=?`, userID).Scan(&primary); err != nil {
+	var unsettled bool
+	if err := tx.QueryRow(`SELECT email,email_unsettled FROM users WHERE id=?`, userID).Scan(&primary, &unsettled); err != nil {
 		return "", "", err
+	}
+	if unsettled {
+		return "", "", ErrEmailUnsettled
 	}
 	recipient, err := canonicalAccountRecipient(primary)
 	if err != nil {

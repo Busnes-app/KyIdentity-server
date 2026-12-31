@@ -728,6 +728,7 @@ func TestEveryPathThatNamesAnAccountIsKnown(t *testing.T) {
 		"CreateUser":               "test fixtures only",
 		"addPendingMember":         "customers only",
 		"ApplyInstallerSetup":      "single-tenant only",
+		"addPerson":                "puts closed accounts back after a restore: a name somebody has or had is never taken",
 	}
 	// The last form is a list of columns behind an optional one; its first character is the quote.
 	names := regexp.MustCompile(`(?is)INSERT\s+INTO\s+users\b|\bUPDATE\s+users\s+SET\b.*\busername\s*=\s*\?|^.\s*username\s*=\s*\?\s*,`)

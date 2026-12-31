@@ -360,8 +360,10 @@ With SQLite the command can't see other sessions at all.
    kyidentity fence-restored-database --confirm id.example.com --reason "restore ticket 1234"
    ```
 
-4. If the database from before the restore still exists, carry people's keyrings over now, before any
-   server starts: [Carry the keyrings over](#carry-the-keyrings-over).
+4. Before any server starts: on a multi-tenant install
+   [put back who was created after the restore point](#put-back-who-was-created-after-the-restore-point),
+   and then, if the database from before the restore still exists,
+   [carry people's keyrings over](#carry-the-keyrings-over).
 5. Start the servers with the address still closed to everybody but administrators. Accounts that
    were deleted or erased after the restore point are here again and can sign in, with the keyring
    they had. Delete them again, and do the rest of [What you reapply by hand](#what-you-reapply-by-hand),
@@ -412,6 +414,156 @@ the database goes.
   minute changed is then gone, and nothing says so. So run the command after every restore
   that wasn't made with `kyidentity restore`.
 
+### Put back who was created after the restore point
+
+Only for a multi-tenant install. People and organisations created after the restore point are
+missing in the restored database, but not in the apps: there they keep their access and their open
+sessions, and KyIdentity can't end what it doesn't know. `kyidentity put-back-records` adds them
+again from lists of the apps, **closed, under the IDs they had**. The apps then hear that these
+accounts are closed, and whoever turns out to belong here can be let in again with all their data.
+Nothing is deleted.
+
+PostgreSQL only. Run it after `fence-restored-database` and before `carry-keyrings`, with every
+KyIdentity server stopped, also when there is no old database. This is the order of the commands,
+all before the first start:
+
+1. `fence-restored-database`
+2. `put-back-records`
+3. `carry-keyrings`, with an old database
+4. `erase-restored-accounts`, with an old database. It has to come after 2, so that somebody
+   erased since the restore point is erased again
+5. `list-app-keys`
+
+**The lists.** One from every app of the suite that is connected, and one from billing. Make them
+after `fence-restored-database`, with a query on each app's own database that only reads. An older list
+can lack somebody the app has now, so it is refused. A list is UTF-8 with one JSON object per line, each
+at most 64 KiB long:
+
+```json
+{"format":"ky-app-people/1","issuer":"https://id.example.com","client":"kycalendar","at":"2026-12-31T06:40:01Z"}
+{"org":"0b0e7c1c-3a55-4c0e-9d0a-0d8f4f1f7a11","active":true}
+{"org":"0b0e7c1c-3a55-4c0e-9d0a-0d8f4f1f7a11","user":"5f0c4f0e-52a6-4a57-8f0a-2f1f0c0b7d42","active":true,"name":"Ada","email":"ada@example.com"}
+{"end":2}
+```
+
+- `issuer` is this server's `KYIDENTITY_ISSUER_URL`, `client` the app's client ID, or `billing`.
+  `end` is the number of entries. `at` is when the query began, by the clock of the app's database.
+  Never enter it by hand: it is how an old list is noticed.
+- An entry with `user` is a person, one without is an organisation. Both IDs are KyIdentity's, in
+  lower case. `active` says whether the app lets them in now.
+- `name`, `email` and `mailbox` only where the app has them. `mailbox` is an address on this
+  server's own mail domains; don't give one as `email`.
+- Give everybody the app has, not only who is new. Leave out organisations the app has deleted.
+- Billing's list has organisations only, with these fields instead: `billing_ref`, `home_region`,
+  `plan`, `max_seats`, `storage_bytes`, `storage_per_seat_bytes`, `revision`, `holder_email`,
+  `holder_name`, `closed` (billing has it as deleted), and in Unix seconds `trial_start` (the start of
+  guided onboarding) and `first_payment`.
+
+The lists hold names and addresses. Put them and the report in a directory only you can write to,
+and delete them when you are done.
+
+1. If the old database still exists, name it as in
+   [Carry the keyrings over](#carry-the-keyrings-over), with `KYIDENTITY_CARRY_FROM_DATABASE_URL_FILE`.
+   People and organisations then come back as they were there. It is only read.
+2. Look at what it would do. It prints counts only, changes nothing in the database and ends with an
+   error:
+
+   ```bash
+   kyidentity put-back-records --list kycalendar.jsonl --list kypost.jsonl --list billing.jsonl --report trial.tsv
+   ```
+
+   Every client in the list of apps needs its list, also one without a connection. If a list can't be
+   had, `--without-app ID` goes on without it, also `--without-app billing`. Who is only in that app
+   then stays unknown. Name a client that isn't an app of the suite the same way, such as a portal or
+   a tool of your own: close people there yourself.
+3. Do it:
+
+   ```bash
+   kyidentity put-back-records --list kycalendar.jsonl --list kypost.jsonl --list billing.jsonl \
+     --report put-back.tsv --confirm id.example.com --reason restore-1234
+   ```
+
+It is one transaction, all or nothing, and a second run changes nothing. Nobody who is here changes,
+and nobody who was deleted or erased here comes back. Every added account is disabled and pending,
+without a password, second factor, role, group or administrator right, and its email counts as
+unconfirmed. Every added organisation is suspended with the hold of the restore.
+
+**The report** has a line per entry: the kind (`person`, `organisation`, or `left_out` for one that was
+not added), the organisation ID, the user ID, and notes for staff:
+
+| Note | Meaning |
+|---|---|
+| `may_be_erased` | there is no old database, or it has no trace of this one: it may have been erased since the restore point. **Leave it closed until staff have settled that** |
+| `deleted_in_old`, `closed_in_billing` | the old database, or billing, says it was deleted. With the old database the next commands delete it again; otherwise do that yourself |
+| `placeholder_username`, `placeholder_email`, `placeholder_name` | not known, or somebody else has it: enter the right one before you let this person in |
+| `mailbox_left_out`, `billing_ref_left_out` | the lists contradict each other, or somebody else has it. A mailbox address is also left out if it is reserved, stays unavailable or isn't a valid one |
+| `holder_from_billing` | no app knows the account holder, so a new account was made from billing's name and address |
+| `holder_in_no_list` | only the old database has the account holder, who was added because the organisation needs one |
+| `no_holder` | nobody knows the account holder: set one |
+| `active_in:ID` | the app with this client ID let them in; special characters in the ID are percent-encoded. A hint for step 5 below, not a grant: app access never comes back by itself |
+| `app_without_connection` | one of their apps gets no updates from KyIdentity. Close them there yourself |
+| `in_no_list` | only the old database has this account and no app does, so it was not added |
+| `erased_here`, `organisation_deleted` | the restored database has them as deleted. Close them in the app yourself if it still lets them in |
+| `other_organisation` | here this person belongs to another organisation than in the app |
+| `not_a_customer` | an organisation that isn't a customer's |
+
+**When it refuses,** nothing has changed:
+
+- *a server has started since:* as for `carry-keyrings`, also without an old database. Whom the lists
+  missed can't be added any more: close them in the app yourself, or begin the restore again.
+- *the lists of … are missing:* make them, or name each with `--without-app`.
+- *entries don't fit the restored database:* two lists have somebody in two organisations. With
+  `--report FILE` the new file `FILE.refused` names them. Find out in the apps which is right.
+- *nothing tells the home region:* give it with `--home-region`. It goes for every organisation whose
+  region neither billing nor the old database has.
+- *older than the fence:* that list was made too early. Make all of them again. *Later than the clock:*
+  the clocks of the two database servers are more than 5 minutes apart. Set them right first.
+- *line N:* the list isn't whole or has a field this format doesn't have. Make it again.
+
+**Check it before you let anybody in.** The apps hear nothing while their connections are held. So do
+this after the connections are open again and the last Resync has run
+([What you reapply by hand](#what-you-reapply-by-hand), 7 and 9). Make new lists, and count what is
+still open:
+
+```bash
+kyidentity put-back-records --check --list kycalendar.jsonl --list kypost.jsonl --list billing.jsonl
+```
+
+It changes nothing and servers may run. It refuses lists from before the last run that put somebody back,
+or from before the last update about these people that an app confirmed: make them again. It ends with an error while an app knows somebody who is
+unknown here, has a person as active who is closed, deleted or without access to it here, has an
+organisation as active that isn't or has the app switched off here, or hasn't confirmed an update.
+An app that is switched off here for everybody isn't counted: nobody can sign in to it.
+Close in the app yourself whom no update reaches.
+
+**Letting somebody in again.** They come back with the same ID, so with what the apps kept for them.
+
+1. **Check first who the person is, before you open the organisation,** and do it for everybody in it
+   whom you mean to let in, the account holder first. Do it in a way that doesn't depend on the
+   lists: with the contact that billing has, then with the account holder. An address in an app's
+   list is no proof. Whoever controls it gets the account and its data.
+2. Decide about everybody else of the organisation too, before you open it. Where public links are
+   switched on in KyNotes, a link that a person had shared opens again together with the
+   organisation, though the person stays closed. It ends by itself, 30 days after it was made at the
+   latest. Only the person can end it sooner.
+3. Open the organisation, as step 4 of [the multi-tenant steps](#multi-tenant-restore-reconcile-organisations-before-reopening)
+   says. Links can't be sent before.
+4. In *Edit user*, confirm the email you have checked or enter the right one. Until then no link is
+   sent to it, also when billing or the person asks for one.
+5. Give back app access by hand, and groups and roles, **before** the person can sign in. Where an app
+   isn't for everybody, look at `active_in` in the report. Once the person is active, an app without
+   that access hears that it has ended, and devices erase what they hold of it.
+6. Send an activation link. The person chooses a new password and sets up the second factor again.
+
+What the apps do with these accounts was run with KyMessages, KyCalendar and KyPost. For KyNotes,
+KyDrive and KyVault it was only read in their code. Look at those three with a person of your own
+first.
+
+Without `carry-keyrings` they get new keys, and what the apps sealed for them with the old keys stays
+closed. An organisation that has more people than seats lets nobody else in until there is room; one
+whose seat limit nothing told has the limit 0 until billing sends it. A trial counts from the date
+billing gave.
+
 ### Carry the keyrings over
 
 The apps seal what they keep with keys from people's keyrings. A keyring made or changed after the
@@ -420,8 +572,8 @@ and what the apps sealed since would stay closed. `kyidentity carry-keyrings` co
 from the database as it was before the restore. So keep that database until this is done, or restore
 into a new one beside it.
 
-Both must be PostgreSQL. Run it after `fence-restored-database` and before any server starts, with
-the servers' full environment and with the release that last ran on the old database. No server may
+Both must be PostgreSQL. Run it after `fence-restored-database`, on a multi-tenant install also after
+`put-back-records`, and before any server starts, with the servers' full environment and with the release that last ran on the old database. No server may
 use the old database any more. The command only reads it, and locks its account and keyring tables
 until it is done, so no server can change them. Use the role that owns the tables.
 
@@ -508,8 +660,9 @@ database, and run the command again: it carries what is still different.
 
 **What still doesn't open afterwards:**
 
-- What people sealed whose account or organisation was created after the restore point. Creating
-  it again gives a new ID, and the keyring belongs to the old one.
+- What people sealed whose account or organisation was created after the restore point, unless
+  [`put-back-records`](#put-back-who-was-created-after-the-restore-point) added them before. Creating
+  one by hand gives a new ID, and the keyring belongs to the old one.
 - What an app sealed whose client was left out.
 - Anything, if `KYIDENTITY_ISSUER_URL` changed: keyrings are bound to it, so the command refuses.
 
@@ -525,7 +678,8 @@ so has an organisation. `kyidentity erase-restored-accounts` erases them again, 
 Then this command is of no use: restore to a later moment, if there is one.
 
 PostgreSQL only. Run it after `carry-keyrings` and before any server starts, with the servers' full
-environment. Nothing undoes it.
+environment. It also erases again who was put back by `put-back-records` and had been erased since.
+Nothing undoes it.
 
 1. Look at what it would do. It prints counts only, changes nothing and ends with an error:
 
@@ -637,8 +791,10 @@ Before you start, know four things:
 - **Somebody erased after the capsule is here again,** waiting or even active. Never restore such an
   account: the apps deleted its data and refuse its ID for good. Delete it if it is active, then
   *Erase now*. No account is erased by itself in the first 7 days after a restore.
-- **An organisation created after the capsule is unknown to the restored server,** and creating
-  it again gives it a new ID. Its data in the apps stays under the old one. Compare billing's
+- **An organisation created after the capsule is unknown to the restored server,** until
+  [`put-back-records`](#put-back-who-was-created-after-the-restore-point) adds it with the ID it had,
+  before the first start. Creating
+  it by hand gives it a new ID. Its data in the apps stays under the old one. Compare billing's
   list with the restored one, and keep the apps' data of a missing organisation: missing
   doesn't mean deleted. The apps' storage reports name such organisations, and the staff
   organisation page lists them. An app that hasn't reported since the restore, or
@@ -648,8 +804,9 @@ KyPost's mail of somebody deleted after the capsule may stay until this is settl
 [Erasure orders](SUITE-DIRECTORY.md#post-apisuitepurge-orders) are signed only for what the
 restored server knows: an order that names an account or an organisation newer than the capsule,
 or an erasure recorded after it, is refused with a `purge_refused` alert, and nothing is erased.
-Step 1 below records the later erasures and deletions again. An account created after the
-capsule can't be recorded yet; keep such a refusal open until there is a command for it.
+Step 1 below records the later erasures and deletions again. For an account created after the
+capsule, `put-back-records` has to add it first. Keep a refusal open that names an account nothing
+added.
 
 A restore holds every customer organisation that isn't deleted. An active one becomes
 `suspended` with `status_reason: restore_reconciliation`; an existing suspension, deletion
@@ -675,7 +832,8 @@ it keeps that state, but its members' export stays closed, and the apps read it 
    them again, and new ones after them. In the app you then see each customer organisation as
    suspended until step 4. An app that still shows one as active hasn't read the list: check
    its connection to KyIdentity, and keep customer traffic closed until it has.
-   An organisation the restored server doesn't know is not in the list, and an app keeps what
+   An organisation that `put-back-records` added is in the list too. One the restored server
+   doesn't know is not, and an app keeps what
    it had for it, also its access and open sessions: close it in the app yourself, end its
    sessions there, and keep its data. Do this before step 4. If an app gives you no way to do
    that, keep the app closed to customers until the organisation's access and sessions there
@@ -789,7 +947,9 @@ closes access comes first, and the apps hear of it before anybody is let in agai
    reference is a ticket number of at most 40 characters with at least one digit
    ([Custom email domains](SUITE-DIRECTORY.md#custom-email-domains-hosted-only)).
    Domains added after the capsule are gone here; the organisation adds and proves them again.
-6. **People and organisations created after the capsule** are unknown. Creating them again gives
+6. **People and organisations created after the capsule** are unknown, except those that
+   [`put-back-records`](#put-back-who-was-created-after-the-restore-point) added on a multi-tenant
+   install: check each person, and let them in as that section says. Creating anybody by hand gives
    them a new ID, and their data in the apps stays under the old one, so settle first what
    happens to it.
 7. **Connectors:** bring each one out of its hold, as

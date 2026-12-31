@@ -93,19 +93,7 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	if err := carrySourceFits(cfg, old); err != nil {
 		return fmt.Errorf("refusing: the old database: %w", err)
 	}
-	alone := func() error {
-		for _, side := range []struct {
-			name string
-			s    *store.Store
-		}{{"restored", s}, {"old", old}} {
-			if n, err := otherSessions(side.s, app); err != nil {
-				return err
-			} else if n > 0 {
-				return fmt.Errorf("refusing: %d other sessions use the %s database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n, side.name)
-			}
-		}
-		return nil
-	}
+	alone := func() error { return aloneOn(app, []maintained{{"restored", s}, {"old", old}}) }
 	if err := alone(); err != nil {
 		return err
 	}

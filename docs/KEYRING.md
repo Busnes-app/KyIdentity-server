@@ -405,7 +405,8 @@ from the snapshot. Restoring a snapshot can bring back earlier recovery and
 revocation state. An Emergency Kit must match the restored recovery wrapper.
 After a restore with PostgreSQL's own tools, `kyidentity carry-keyrings` brings the envelopes
 from the database before the restore into the restored one, per person all or none:
-[RESTORE.md](RESTORE.md#carry-the-keyrings-over). It copies ciphertext and opens nothing.
+[RESTORE.md](RESTORE.md#carry-the-keyrings-over). It copies ciphertext and opens nothing. An account
+created after the restore point gets its keyring too if `kyidentity put-back-records` added it before.
 It also carries deletions that still wait for their date; `kyidentity erase-restored-accounts` then
 erases again whoever was erased since, keyring included:
 [RESTORE.md](RESTORE.md#erase-again-what-was-erased-since-the-restore-point).

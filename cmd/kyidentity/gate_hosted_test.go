@@ -4,10 +4,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -16,7 +18,7 @@ import (
 // A hosted build runs the server and the subcommands that load the multi-tenant
 // configuration; every other subcommand would open a single-tenant install.
 func TestHostedCommands(t *testing.T) {
-	for _, args := range [][]string{nil, {"backfill-holder-apps"}, {"platform-token"}, {"purge-key"}, {"bootstrap-admin"}, {"accept-replica-config", "x"}, {"resync-system"}, {"healthcheck"}} {
+	for _, args := range [][]string{nil, {"backfill-holder-apps"}, {"platform-token"}, {"purge-key"}, {"put-back-records"}, {"bootstrap-admin"}, {"accept-replica-config", "x"}, {"resync-system"}, {"healthcheck"}} {
 		if err := checkHostedCommand(args); err != nil {
 			t.Errorf("%q: %v", args, err)
 		}
@@ -57,6 +59,14 @@ func TestHostedCommandsResyncSystem(t *testing.T) {
 	}
 	noFile(dir)
 
+	cfg, path := hostedEnv(t)
+	hostedResync(t, cfg, path, runResyncSystem)
+	noFile(cfg.DataDir)
+}
+
+// hostedEnv sets the environment of a hosted server on a new PostgreSQL database.
+func hostedEnv(t *testing.T) (*config.Config, string) {
+	t.Helper()
 	replicaEnv(t) // skips without PostgreSQL
 	path := filepath.Join(t.TempDir(), "hosted")
 	u, err := store.PostgresURLForTest(path)
@@ -79,6 +89,50 @@ func TestHostedCommandsResyncSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostedResync(t, cfg, path, runResyncSystem)
-	noFile(cfg.DataDir)
+	return cfg, path
+}
+
+// put-back-records in a hosted build, with the configuration it really loads: a trial run, and a
+// run that adds an organisation.
+func TestHostedCommandsPutBackRecords(t *testing.T) {
+	_, path := hostedEnv(t)
+	otherSessions = func(*store.Store, string) (int, error) { return 0, nil } // the tests share one role
+	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	t.Setenv(carryFromVariable, "")
+	t.Setenv(carryFromVariable+"_FILE", "")
+	if _, err := startCheck(t); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.OpenRawForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	confirm := []string{"--confirm", "id.krotri.app", "--reason", "restore-31-Dec"}
+	if out, err := fence(t, confirm...); err != nil {
+		t.Fatal(out, err)
+	}
+	list := filepath.Join(t.TempDir(), "billing")
+	text := `{"format":"` + store.AppPeopleFormat + `","issuer":"https://id.krotri.app","client":"` + store.BillingList + `","at":"` + time.Now().UTC().Format(time.RFC3339) + `"}
+{"org":"0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c11","active":true,"billing_ref":"b1","home_region":"eu","plan":"team","max_seats":3}
+{"end":1}
+`
+	if err := os.WriteFile(list, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orgs := func() (n int) {
+		t.Helper()
+		if err := raw.QueryRow(`SELECT COUNT(*) FROM orgs WHERE id='0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c11'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	var out bytes.Buffer
+	if err := runPutBackRecords([]string{"--list", list}, &out, &out); !errors.Is(err, errCarryTrial) || !strings.Contains(out.String(), "To add: 0 people and 1 organisations") || orgs() != 0 {
+		t.Fatalf("trial run: %v, %q", err, out.String())
+	}
+	out.Reset()
+	if err := runPutBackRecords(append([]string{"--list", list}, confirm...), &out, &out); err != nil || orgs() != 1 {
+		t.Fatalf("%v, %q", err, out.String())
+	}
 }
