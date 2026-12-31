@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
-	"slices"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"testing"
@@ -334,23 +334,36 @@ func TestAPlatformAddressHasAShare(t *testing.T) {
 	}
 }
 
-// peakMemory is how far the live heap grows while work runs. The collector runs all the time, so
-// next to no garbage counts.
-func peakMemory(work func()) int {
-	defer debug.SetGCPercent(debug.SetGCPercent(1))
-	runtime.GC()
+// allocated is the heap with the garbage that the collector hasn't come to yet.
+func allocated() int {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	before, most := m.HeapAlloc, m.HeapAlloc
+	return int(m.HeapAlloc)
+}
+
+// reachable is what the last collection found in use. For work that makes much garbage: how much of
+// that is left at any moment depends on the machine and on what earlier tests left in memory.
+func reachable() int {
+	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(sample)
+	return int(sample[0].Value.Uint64())
+}
+
+// peakMemory is how far the heap grows while work runs, as read by allocated or reachable. The
+// collector runs all the time, so little garbage counts.
+func peakMemory(heap func() int, work func()) int {
+	defer debug.SetGCPercent(debug.SetGCPercent(1))
+	runtime.GC()
+	before := heap()
+	most := before
 	done := make(chan struct{})
 	go func() { defer close(done); work() }()
 	for {
 		select {
 		case <-done:
-			return int(most - before)
+			return most - before
 		case <-time.After(200 * time.Microsecond):
-			runtime.ReadMemStats(&m)
-			most = max(most, m.HeapAlloc)
+			most = max(most, heap())
 		}
 	}
 }
@@ -381,7 +394,7 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 		status, used := 0, math.MaxInt
 		for range 3 { // the least: some garbage is not yet collected at a peak
 			b := req()
-			used = min(used, peakMemory(func() { status = sendRaw(addr, b) }))
+			used = min(used, peakMemory(allocated, func() { status = sendRaw(addr, b) }))
 		}
 		t.Logf("%s: %d, %d KiB besides its body", name, status, (used-body)>>10)
 		if status != want {
@@ -402,15 +415,12 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 	// An order that has been checked needs no more than its place, whose body is gone by then,
 	// neither while it waits to be signed nor while it is.
 	live := func() int {
-		var m runtime.MemStats
 		runtime.GC()
 		runtime.GC() // what pools kept
-		runtime.ReadMemStats(&m)
-		return int(m.HeapAlloc)
+		return allocated()
 	}
-	var waited, peaks [3]int
-	status := 0
-	for i := range peaks {
+	waits, signs, status := math.MaxInt, math.MaxInt, 0
+	for range 3 { // the least, as above: garbage only adds
 		srv.purge.signing.active <- struct{}{}
 		before, answered := live(), make(chan int, 1)
 		go func() { answered <- sendRaw(addr, l.purge) }()
@@ -419,13 +429,11 @@ func TestTheMemoryOfAllBodies(t *testing.T) {
 				t.Fatal("the order does not wait to be signed")
 			}
 		}
-		waited[i] = live() - before
-		peaks[i] = waited[i] + peakMemory(func() { <-srv.purge.signing.active; status = <-answered })
+		waited := live() - before
+		waits = min(waits, waited)
+		signs = min(signs, waited+peakMemory(reachable, func() { <-srv.purge.signing.active; status = <-answered }))
 	}
-	slices.Sort(waited[:])
-	slices.Sort(peaks[:])
-	waits, signs := waited[1], peaks[1] // two of the three have to keep to the limit
-	runtime.KeepAlive(l)                // else the request itself, once sent, hides as much
+	runtime.KeepAlive(l) // else the request itself, once sent, hides as much
 	t.Logf("a checked purge order: %d, %d KiB while it waits, %d KiB at most after that", status, waits>>10, signs>>10)
 	if status != http.StatusConflict {
 		t.Errorf("a purge order that waited: status %d", status)

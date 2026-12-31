@@ -109,7 +109,8 @@ var migrations = []migration{
 	{version: 85, name: "mail_second_tries", up: migrateMailSecondTries},
 	{version: 86, name: "external_send_until", up: migrateExternalSendUntil, pgUp: migrateExternalSendUntilPostgres},
 	{version: 87, name: "removal_replay", up: migrateRemovalReplay, pgUp: migrateRemovalReplayPostgres},
-	{version: 88, name: "logout_repeats", up: migrateLogoutRepeats, pgUp: migrateLogoutRepeatsPostgres},
+	{version: 88, name: "keyring_notices", up: migrateKeyringNotices, pgUp: migrateKeyringNoticesPostgres},
+	{version: 89, name: "logout_repeats", up: migrateLogoutRepeats, pgUp: migrateLogoutRepeatsPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
@@ -183,7 +184,7 @@ var pgOnlineIndexes = []pgOnlineIndex{
 	{52, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
 	{58, "idx_issued_tokens_live_pairs", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + liveTokenPairsIndex},
 	{62, "idx_logout_deliveries_reason", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutReasonIndex},
-	{88, "idx_logout_deliveries_leased", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutLeasedIndex},
+	{89, "idx_logout_deliveries_leased", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutLeasedIndex},
 }
 
 var (

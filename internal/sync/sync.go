@@ -849,8 +849,8 @@ var (
 // runAlerts derives alerts from the audit queue and connector state, then mails what
 // is due within the pass budget. A missing mail configuration is a visible delivery
 // failure, not a silent skip.
-func (e *Engine) runAlerts(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, alertPassBudget)
+func (e *Engine) runAlerts(worker context.Context) {
+	ctx, cancel := context.WithTimeout(worker, alertPassBudget)
 	defer cancel()
 	now := time.Now().UTC()
 	if err := e.store.EvaluateAlerts(now); err != nil && ctx.Err() == nil {
@@ -883,6 +883,12 @@ func (e *Engine) runAlerts(ctx context.Context) {
 		return err
 	}); err != nil && ctx.Err() == nil {
 		log.Printf("held notices: %v", err)
+	}
+	// A budget of their own: neither a backlog of these nor one of the others keeps the rest waiting.
+	ctx, done := context.WithTimeout(worker, alertPassBudget)
+	defer done()
+	if err := e.sendKeyringNotices(ctx, time.Now().UTC(), settings); err != nil && ctx.Err() == nil {
+		log.Printf("notices of new keyring devices: %v", err)
 	}
 }
 

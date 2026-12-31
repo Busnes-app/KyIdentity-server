@@ -223,6 +223,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO logouts_given_up (id,org_id,user_id,app,deliveries,given_up_at) VALUES('copy-given-up',?,?,'client',2,?)`, []any{DefaultOrgID, userID, time.Unix(1700000000, 0).UTC()}},
 		{`INSERT INTO deleted_accounts (user_id,org_id) VALUES('copy-deleted',?)`, []any{DefaultOrgID}},
 		{`INSERT INTO held_notices (id,user_id,subject,body,held_at,next_attempt_at) VALUES('copy-notice',?,'Subject','Body',1700000000,1700000000)`, []any{userID}},
+		{`INSERT INTO keyring_notices (id,user_id,kind,wrapper,to_recovery,email,contact_id,contact,added_at,next_attempt_at,attempts) VALUES('copy-keyring-notice',?,'device','1a2b3c4d',TRUE,'a@example.test','c','sealed',1700000000,1700000060,1)`, []any{userID}},
 		{`INSERT INTO unknown_orgs (client_id,org_id,used_bytes,first_seen,last_seen) VALUES('client-1','copy-lost',5,1700000000,1700000100)`, nil},
 		{`INSERT INTO earlier_deletions (subject,org_id,erase_after) VALUES('copy-earlier',?,1700000000)`, []any{DefaultOrgID}},
 		{`INSERT INTO office_denylist (source,prefix) VALUES('aws','52.95.110.0/24')`, nil},

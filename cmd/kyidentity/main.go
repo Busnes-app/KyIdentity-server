@@ -52,9 +52,10 @@ const attestationSweepInterval = 24 * time.Hour
 // there refuses every mode but multi; the others would open a single-tenant install.
 // healthcheck (the image HEALTHCHECK) opens nothing: it only asks /readyz on loopback.
 // purge-key opens nothing either: it makes or reads one key file.
+// resync-system is there with --removed-only alone (openHostedResync).
 // The backup commands are missing: a hosted server is backed up outside this program.
 var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "purge-key", "bootstrap-admin",
-	"accept-replica-config", "fence-restored-database", "carry-keyrings", "list-app-keys", "healthcheck"}
+	"accept-replica-config", "fence-restored-database", "carry-keyrings", "list-app-keys", "resync-system", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
 	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {
@@ -1481,6 +1482,7 @@ func purgeExpired(s *store.Store, now time.Time, auditRetention time.Duration) e
 		{"alerts", func() error { return s.DeleteAlertsOlderThan(now.Add(-auditRetention)) }},
 		{"facts kept beside the audit trail", func() error { return s.DeleteOldAuditFacts(now) }},
 		{"held notices", func() error { return s.DeleteHeldNoticesOlderThan(now.Add(-30 * 24 * time.Hour)) }},
+		{"notices of new keyring devices", func() error { return s.DeleteKeyringNoticesOlderThan(now.Add(-store.KeyringNoticeLife)) }},
 		{"organisations no app reports any more", func() error { return s.Platform().DeleteOldUnknownOrgs(now.Add(-store.UnknownOrgLife)) }},
 		{"platform API answers", func() error { return s.Platform().DeleteExpiredPlatformRequests(now) }},
 		{"delivered platform events", func() error { return s.Platform().DeleteDeliveredPlatformEvents(now.Add(-7 * 24 * time.Hour)) }},

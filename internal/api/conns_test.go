@@ -110,6 +110,10 @@ func TestIdleConnectionsMakeWay(t *testing.T) {
 			// connection would take an idle one's.
 			p.state(t, func(open, _, _ int) bool { return open == 3 })
 			conn = dial(t, addr) // open, nothing sent yet
+		} else {
+			// The server marks a connection idle a moment after its answer; until then the next one
+			// could be marked first and count as idle for longer.
+			p.state(t, func(_, _, idle int) bool { return idle == i+1 })
 		}
 		idle = append(idle, conn)
 	}
