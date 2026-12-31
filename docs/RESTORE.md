@@ -447,7 +447,8 @@ until it is done, so no server can change them. Use the role that owns the table
 **Who is carried:** everybody with a keyring in the old database who has the same account in both:
 same organisation, same ID, same time of creation. They get the whole keyring as it was last: the
 key versions, the trusted browsers, the passkeys for the keyring and the Emergency Kit. What they
-had revoked stays revoked. Somebody deleted or erased since the restore point is left out, and
+had revoked stays revoked. Mails about a new browser or passkey that were still to be sent come
+along too. Somebody deleted or erased since the restore point is left out, and
 nothing of theirs changes in the restored database: the account and the keyring from the restore
 point stay there until you delete the account again. The command counts such accounts. Transfers to a new browser that were under way are not
 carried; start them again. It is one transaction, all or nothing, and a second run changes nothing.

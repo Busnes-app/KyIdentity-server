@@ -75,7 +75,8 @@ func carryRows(t *testing.T, s *Store, u *User) string {
 	var out string
 	if err := s.db.QueryRow(`SELECT COALESCE((SELECT version FROM keyrings WHERE user_id=?),'none')
  || COALESCE((SELECT string_agg(id||kind||sealed||device_hash||credential_id, ',' ORDER BY id) FROM keyring_wrappers WHERE user_id=?),'')
- || COALESCE((SELECT string_agg(client_id||key_version||sealed, ',' ORDER BY client_id) FROM keyring_app_keys WHERE user_id=?),'')`, u.ID, u.ID, u.ID).Scan(&out); err != nil {
+ || COALESCE((SELECT string_agg(client_id||key_version||sealed, ',' ORDER BY client_id) FROM keyring_app_keys WHERE user_id=?),'')
+ || COALESCE((SELECT string_agg(id||kind||wrapper||to_recovery||email||contact_id||contact||added_at||next_attempt_at||attempts, ',' ORDER BY id) FROM keyring_notices WHERE user_id=?),'')`, u.ID, u.ID, u.ID, u.ID).Scan(&out); err != nil {
 		t.Fatal(err)
 	}
 	return out
@@ -234,6 +235,33 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 	done := f.state(t)
 	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got != again || f.state(t) != done || f.audits(t) != 1 {
 		t.Fatalf("second run: %+v, %v", got, err)
+	}
+}
+
+// The mails still owed come along with the wrappers, and those of the restore point go.
+func TestCarryKeyringsTakesTheNotices(t *testing.T) {
+	t.Parallel()
+	f := newCarryFixture(t)
+	wrappers := func(s *Store, who string) (out string) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT COALESCE(string_agg(DISTINCT wrapper||' '||attempts, ',' ORDER BY wrapper||' '||attempts),'') FROM keyring_notices WHERE user_id=?`, f.people[who].ID).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	carryExec(t, f.old, `UPDATE keyring_notices SET attempts=3 WHERE user_id=?`, f.people["changed"].ID)
+	carryExec(t, f.old, `DELETE FROM keyring_notices WHERE user_id=?`, f.people["same"].ID) // sent since
+	if a, b := wrappers(f.restored, "changed"), wrappers(f.restored, "same"); a != "prf-b 0" || b != "prf-a 0" {
+		t.Fatalf("restore point: %q %q", a, b)
+	}
+	if _, err := f.carry(KeyringCarryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// One added and removed again is still news.
+	for who, want := range map[string]string{"changed": "prf-b 3,prf-d 3", "same": "", "newkey": "prf-c 0"} {
+		if got := wrappers(f.restored, who); got != want {
+			t.Errorf("%s: %q, want %q", who, got, want)
+		}
 	}
 }
 

@@ -69,6 +69,7 @@ type keyringRows struct {
 	version  string
 	wrappers []keyringWrapperRow
 	apps     []keyringAppRow
+	notices  []keyringNoticeRow // the mails still owed about the wrappers
 }
 
 type keyringWrapperRow struct{ id, kind, sealed, deviceHash, credentialID string }
@@ -79,8 +80,15 @@ type keyringAppRow struct {
 	sealed   string
 }
 
+type keyringNoticeRow struct {
+	id, kind, wrapper         string
+	recovery                  bool
+	email, contactID, contact string
+	added, next, attempts     int64
+}
+
 func (r *keyringRows) equal(o *keyringRows) bool {
-	return r.version == o.version && slices.Equal(r.wrappers, o.wrappers) && slices.Equal(r.apps, o.apps)
+	return r.version == o.version && slices.Equal(r.wrappers, o.wrappers) && slices.Equal(r.apps, o.apps) && slices.Equal(r.notices, o.notices)
 }
 
 type keyringAccount struct {
@@ -105,7 +113,7 @@ func OpenCarrySource(databaseURL, app string) (*Store, error) {
 }
 
 // CarryKeyrings makes the keyrings of the restored database s those of old, the database as it
-// was before the restore: per person all three tables or none, in one transaction with the audit
+// was before the restore: per person all their keyring tables or none, in one transaction with the audit
 // row. Only the account that is live in old and is the same one here gets its keyring back.
 // Transfers are not carried. It refuses unless s was fenced and no server started on it since.
 // Nothing can change a keyring or an account in old from before it is read until s has committed,
@@ -238,7 +246,7 @@ func (s *Store) holdWriters() (*sql.Tx, error) {
 		return nil, err
 	}
 	if err = carrySession(tx); err == nil {
-		_, err = tx.Exec(`LOCK TABLE orgs,users,erased_subjects,deleted_accounts,earlier_deletions,keyrings,keyring_wrappers,keyring_app_keys IN SHARE MODE`)
+		_, err = tx.Exec(`LOCK TABLE orgs,users,erased_subjects,deleted_accounts,earlier_deletions,keyrings,keyring_wrappers,keyring_app_keys,keyring_notices IN SHARE MODE`)
 	}
 	if err != nil {
 		_ = tx.Rollback()
@@ -447,6 +455,17 @@ func readKeyringSnapshot(tx *sql.Tx) (*keyringSnapshot, error) {
 		}); err != nil {
 		return nil, err
 	}
+	var n keyringNoticeRow
+	if err := each(`SELECT u.org_id,u.id,n.id,n.kind,n.wrapper,n.to_recovery,n.email,n.contact_id,n.contact,n.added_at,n.next_attempt_at,n.attempts
+ FROM keyring_notices n JOIN users u ON u.id=n.user_id ORDER BY n.id`,
+		[]any{&p.org, &p.user, &n.id, &n.kind, &n.wrapper, &n.recovery, &n.email, &n.contactID, &n.contact, &n.added, &n.next, &n.attempts}, func() error {
+			if r := snap.rings[p]; r != nil { // a notice may outlive its keyring
+				r.notices = append(r.notices, n)
+			}
+			return nil
+		}); err != nil {
+		return nil, err
+	}
 	var k keyringAppRow
 	return snap, each(`SELECT org_id,user_id,client_id,key_version,sealed FROM keyring_app_keys ORDER BY org_id,user_id,client_id`,
 		[]any{&p.org, &p.user, &k.clientID, &k.version, &k.sealed}, func() error {
@@ -602,7 +621,7 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report
 // writeKeyrings replaces the rows of people and drops their transfers. The keyring's own row is
 // updated, never deleted: that would take the ledger of the hourly transfer limit along.
 func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) error {
-	var rings, wrappers, apps [][]any
+	var rings, wrappers, apps, notices [][]any
 	for _, p := range people {
 		for _, q := range []string{
 			`DELETE FROM keyring_transfers WHERE org_id=? AND user_id=?`,
@@ -621,6 +640,9 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 		for _, k := range r.apps {
 			apps = append(apps, []any{p.org, p.user, k.clientID, k.version, k.sealed})
 		}
+		for _, n := range r.notices {
+			notices = append(notices, []any{n.id, p.user, n.kind, n.wrapper, n.recovery, n.email, n.contactID, n.contact, n.added, n.next, n.attempts})
+		}
 	}
 	for _, t := range []struct {
 		insert string
@@ -630,7 +652,16 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 		{`INSERT INTO keyrings(org_id,user_id,version) VALUES `, rings, ` ON CONFLICT (org_id,user_id) DO UPDATE SET version=excluded.version`},
 		{`INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id) VALUES `, wrappers, ``},
 		{`INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES `, apps, ``},
+		{`INSERT INTO keyring_notices(id,user_id,kind,wrapper,to_recovery,email,contact_id,contact,added_at,next_attempt_at,attempts) VALUES `, notices, ``},
 	} {
+		if strings.HasPrefix(t.insert, `INSERT INTO keyring_notices`) {
+			// The restored ones and those the trigger just made for the wrappers above.
+			for _, p := range people {
+				if _, err := tx.Exec(`DELETE FROM keyring_notices WHERE user_id=?`, p.user); err != nil {
+					return err
+				}
+			}
+		}
 		for chunk := range slices.Chunk(t.rows, 500) {
 			one := "(?" + strings.Repeat(",?", len(chunk[0])-1) + ")"
 			if _, err := tx.Exec(t.insert+one+strings.Repeat(","+one, len(chunk)-1)+t.end, slices.Concat(chunk...)...); err != nil {

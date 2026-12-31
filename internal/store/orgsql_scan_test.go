@@ -173,6 +173,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.settleCarry":                       "platform: the operator command asks for the one audit row it wrote itself, by its new ID",
 	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",
 	"Store.slowTurnSQL":                       "platform: how much a busy connector is sent at once, whoever the events are about",
+	"Store.DeliverKeyringNotices":             "platform: one worker sends every org's notices; each names its own account by unique id",
 	"Store.waitForBusyTx":                     "platform: the dispatcher asks about the event it claimed, by its ID",
 	"busySinceTx":                             "platform: part of queueStateBatchTx",
 	"keepBusySinceTx":                         "platform: part of queueStateBatchTx",
@@ -193,6 +194,8 @@ var orgSQLAllowlist = map[string]string{
 	"migrateSuiteEmailVerificationPostgres":   "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 	"migrateDeletedAccounts":                  "migration: installs an AFTER DELETE trigger for every org; it records only the triggering OLD row, with its org",
 	"migrateDeletedAccountsPostgres":          "migration: installs an AFTER DELETE trigger for every org; it records only the triggering OLD row, with its org",
+	"migrateKeyringNotices":                   "migration: installs an AFTER INSERT trigger for every org; keyringNoticeSQL binds the triggering row's org and user",
+	"migrateKeyringNoticesPostgres":           "migration: installs an AFTER INSERT trigger for every org; keyringNoticeSQL binds the triggering row's org and user",
 
 	"appSessionLinksTableSQL":        "migration: the kept app session links of every org, keyed by their user",
 	"keepAppSessionLinkSQL":          "trigger: keeps only the deleted row's own link, in any org",
