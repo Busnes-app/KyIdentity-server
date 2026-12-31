@@ -223,7 +223,7 @@ token from before the logout lasts longer. The audit log of the person's organis
 once per app (`system.logout_given_up`, with the app and the number of logouts), and the offboarding view
 says that the app was never told instead of showing the sign-out as acknowledged. Delivered rows are pruned after seven days; one
 delivered with `sign_in_again` or `org_not_active` (below) is kept for 90 days more, because a later
-event can still send it again with a stronger reason.
+event can still send it again with a stronger reason. The logout of a whole person is not.
 
 Deliveries that an earlier release gave up after five attempts are tried again after the update,
 spread over some minutes for each app. After going back to such a release, retry the pending ones
@@ -250,9 +250,13 @@ ID, that `typ` is `logout+jwt`, that the events claim is present and `nonce` abs
 reject a `jti` it has already seen; it should then end every local session tied to that
 `sid` (or to `sub` when it keys sessions by subject) and answer 200 with `Cache-Control:
 no-store`. An acknowledgement means the receiver accepted the token, not that it proved it
-ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-wide logout
-(a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
-login or is a marker.
+ended a session; "Acknowledged" in the UI carries exactly that meaning.
+
+**A logout of the whole person** has a `sub` and no `sid`. It ends every session that `sub` has in the
+app, whatever `sid` it was opened with. KyIdentity sends it after a restore from a backup only, once
+for each person and app, because it no longer knows who signed in after the backup was made. It
+always says `sign_in_again`. Answer 200 also when the app doesn't know the person or they have no
+session. Every other delivery names one login or is a marker.
 
 `ky_reason` says why the login ended:
 
@@ -277,7 +281,8 @@ What a device does with its copy follows from this:
   revoked stays revoked.
 
 **`ky_restored: true`** says that KyIdentity was restored from a backup and that nothing else ended this
-login. It comes only with `sign_in_again`, and only for sign-ins that the backup still had.
+login. It comes only with `sign_in_again`: for each sign-in that the backup still had, and in the logout of
+the whole person.
 
 - End the session as expired, as for any `sign_in_again`. A browser may keep its keys, so that people
   don't have to unlock everything again because of a restore.
@@ -289,9 +294,10 @@ login. It comes only with `sign_in_again`, and only for sign-ins that the backup
 - A restore on PostgreSQL leaves it out while other sessions use the database. That server may be of a
   release that doesn't know the claim and wouldn't take it back.
 - A logout that was already waiting when the backup was made had another cause and doesn't carry it.
-- **A sign-in made after the backup gets no logout,** since the restored server doesn't know it. The app
-  keeps that session until its own limit. Later events at KyIdentity can't name its `sid` either; only an account
-  update or a marker still ends it.
+- **A sign-in made after the backup** is one that the restored server doesn't know. Only the logout of the
+  whole person ends it.
+- Once something else ends the person's logins, the logout of the whole person stays as it was. The
+  logouts that name a login carry the new cause.
 
 The same `sid` can come again with a stronger reason, also when the first token was acknowledged:
 
@@ -300,7 +306,8 @@ The same `sid` can come again with a stronger reason, also when the first token 
 - `sign_in_again` replaces only `org_not_active`. End the kept session as expired then. It also comes
   again without `ky_restored` (below) once something else ends a login that a restore had ended.
 - A logout of somebody whose own access is over always says `access_revoked`, for whatever cause it
-  is sent.
+  is sent. Only the logout of the whole person after a restore says `sign_in_again` for them too: the
+  backup can be wrong about their access. An account update tells the app that it is over.
 
 **A logout can come again although it was acknowledged,** in case the app lost it, for example because its
 database was restored. KyDrive, KyCalendar and KyMessages get a `sign_in_again` logout twice more, about 12
@@ -309,7 +316,7 @@ logout: same `sid`, `ky_reason` and `ky_restored`, in a new token with its own `
 
 - End only the login it names. One that is already over needs nothing but the acknowledgement.
 - Nothing is repeated later than 48 hours after the first, nor are logouts with `access_revoked` or
-  `org_not_active`, nor markers. A person whose access is over altogether is named again by account
+  `org_not_active`, nor markers, nor the logout of a whole person. A person whose access is over altogether is named again by account
   updates instead ([on a timer](INSTALLER-SETUP.md#repeating-removals-on-a-timer)). If an app loses an
   `access_revoked` logout of somebody who stays active (one session ended by an administrator,
   or a browser removed), nothing tells it again.
@@ -319,7 +326,9 @@ logout: same `sid`, `ky_reason` and `ky_restored`, in a new token with its own `
 And in general:
 
 - A logout has no field for the time of its event. It ends the one login its `sid` names, however late it
-  comes, and a marker has the time in its `sid`. A signed account update has one, `ky_event_at`
+  comes, and a marker has the time in its `sid`. The logout of a whole person ends whatever the app has
+  when it comes, so an administrator keeps an installation closed after a restore until all are
+  delivered. A signed account update has one, `ky_event_at`
   ([When it happened](PROVISIONING.md#when-it-happened)): use it so that a two-step reset that
   arrives late ends no newer sign-in.
 - When an app with a suite connector is turned off, its `org_not_active` logout waits up to

@@ -24,8 +24,9 @@ const LogoutTokenTTL = 2 * time.Minute
 const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
 
 // SignLogoutToken mints an OpenID Connect Back-Channel Logout token for one client and
-// one login, or, without a sid, for all that subject signed in to there before now. The `logout+jwt` type, the events claim and the absence of both `nonce` and
-// `token_use` keep it from ever passing as an ID or access token here or downstream.
+// one login, or, without a sid, for all that subject signed in to there before now. The
+// `logout+jwt` type, the events claim and the absence of both `nonce` and `token_use` keep it
+// from ever passing as an ID or access token here or downstream.
 // org is the logged-out user's org, carried as org_id in multi-tenant mode only.
 // reason (store.LogoutOrgNotActive or LogoutSignInAgain) is carried as ky_reason; a logout without one has no such claim.
 // restored (store.LogoutDelivery.Restored) is carried as ky_restored, and only when true.

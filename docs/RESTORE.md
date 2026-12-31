@@ -320,9 +320,9 @@ updates without KyIdentity being told. One command does then what a start does a
 organisations of a multi-tenant install, and numbers the lists for the apps anew.
 
 Either way the apps are told with `ky_restored` that a restore ended these sign-ins
-([INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). They are told nothing about a sign-in made
-after the restore point: the app keeps that session until its own limit. If that matters, end the
-sessions in the app itself. `ky_restored` is left out, and browsers may have to unlock their keys again,
+([INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). Each app is also told once for every person to
+end all their sessions, so sign-ins made after the restore point end too. See
+[Everybody is signed out of the apps](#everybody-is-signed-out-of-the-apps). `ky_restored` is left out, and browsers may have to unlock their keys again,
 if another session used the database in PostgreSQL during `kyidentity restore` or
 `fence-restored-database`; the command then says so. Sessions of every login count: a server, a
 connection pooler's, monitoring, an open `psql`. So close them first. This lists them, itself left out:
@@ -413,6 +413,29 @@ the database goes.
   the servers kept running, to a moment after the last note one of them wrote: what the last
   minute changed is then gone, and nothing says so. So run the command after every restore
   that wasn't made with `kyidentity restore`.
+
+### Everybody is signed out of the apps
+
+This goes for `kyidentity restore` too. The restored server doesn't know who signed in after the
+restore point, so it sends each app one logout for every person, which ends whatever sessions they
+have there. Phones and computers keep their data and ask for a new sign-in. AI agent and bot tokens,
+and computers linked to KyDrive, stay as they are for somebody the restored database knows. For
+somebody put back by `put-back-records` they end.
+
+- **Before any restore, KyCalendar must have run a release with
+  [KyCalendar #490](https://github.com/Busnes-app/KyCalendar/pull/490) on every replica for 24 hours.**
+- **Keep the address closed to everybody but administrators until these logouts are delivered.** One
+  that arrives late also ends a session opened since. They go out when a server runs, to each app one
+  after the other. This shows what is left; at the end it has no lines:
+
+  ```sql
+  SELECT client_id, count(*) FROM logout_deliveries
+  WHERE sid = '' AND status <> 'delivered' GROUP BY client_id;
+  ```
+
+- Logouts for an app that is switched off, or that has no logout URI at the moment, wait for 90 days.
+  They end the sessions there when it is back.
+- **An app that never had a logout URI gets none.** End the sessions in that app yourself.
 
 ### Put back who was created after the restore point
 
@@ -512,7 +535,7 @@ not added), the organisation ID, the user ID, and notes for staff:
   region neither billing nor the old database has.
 - *line N:* the list isn't whole or has a field this format doesn't have. Make it again.
 
-**Check it before you let anybody in.** The apps hear nothing while their connections are held. So do
+**Check it before you let anybody in.** Apart from the logouts, the apps hear nothing while their connections are held. So do
 this after the connections are open again and the last Resync has run
 ([What you reapply by hand](#what-you-reapply-by-hand), 7 and 9). Make new lists, and count what is
 still open:
