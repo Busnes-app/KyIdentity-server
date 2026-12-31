@@ -62,7 +62,7 @@ func (s *Server) sendDirect(ctx context.Context, m store.RecoveryMessage, env re
 		return false
 	}
 	env.Kind = cmp.Or(env.Kind, mail.Recovery)
-	err := s.direct.Submit(ctx, m.ID, env)
+	err := s.direct.Submit(ctx, s.store, m.ID, env)
 	if ferr := s.store.FinishMail(m.ID, mail.Outcome(err)); ferr != nil {
 		log.Print("recovery delivery: cannot record an email outcome")
 	}

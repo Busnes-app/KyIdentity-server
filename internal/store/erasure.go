@@ -716,7 +716,7 @@ func eraseNoticeBackoff(attempts int) time.Duration {
 // claim, right before the mail, so a member or org changed during the pass counts, and what
 // follows a mail names the claim: a deletion scheduled anew meanwhile keeps its own notice.
 // It stops claiming once ctx is done; the rest wait for the next pass.
-func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, send func(EraseNotice) error) (int, error) {
+func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, send func(EraseNotice) error, each ...func(NoticeSource)) (int, error) {
 	type due struct {
 		org, user, holder string
 		attempts          int
@@ -781,6 +781,9 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 		unreachable := hosted && d.n.RecoveryID == ""
 		var sendErr error
 		if !unreachable {
+			for _, tell := range each {
+				tell(NoticeSource{User: d.user, ID: fmt.Sprintf("erase:%s:%s:%d:%t", d.org, d.user, at, d.n.Reminder)})
+			}
 			sendErr = send(d.n)
 		}
 		if !unreachable && sendErr == nil {

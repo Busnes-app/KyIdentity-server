@@ -709,6 +709,9 @@ func (s *Store) DeleteExpiredRecoveryRows() error {
 	if _, err := s.db.Exec(`DELETE FROM recovery_outbox WHERE notice AND expires_at<=?`, now.Add(-7*recoveryDay).Unix()); err != nil {
 		return err
 	}
+	if _, err := s.db.Exec(`DELETE FROM recovery_outbox WHERE proof_id=? AND next_at<=?`, noticeAttempt, now.Add(-noticeAttemptLife).Unix()); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`DELETE FROM recovery_proofs WHERE expires_at<=?`, now.Unix())
 	return err
 }

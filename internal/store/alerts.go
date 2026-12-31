@@ -950,8 +950,8 @@ func alertMail(product, kind, title, summary, severity, status string, count int
 // ends, and returns how many were attempted. A recipient who can no longer read alerts is skipped, one
 // whose email is unsettled gets the message once it is settled, a failed send is retried with growing delay, and a message that keeps failing is
 // marked failed rather than retried forever. The message names the alert, never the
-// audit details behind it.
-func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, subject, body string) error) (int, error) {
+// audit details behind it. each hears before a send which message it is.
+func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, subject, body string) error, each ...func(NoticeSource)) (int, error) {
 	type due struct {
 		id                                       int64
 		userID, kind, title, summary, sev, state string
@@ -1037,6 +1037,9 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		delete(unreached, d.id)
 		subject, body := alertMail(config.ProductName(config.HostedBuild), d.kind, d.title, d.summary, d.sev, d.state, d.count, d.first, d.last)
 		sent++
+		for _, tell := range each {
+			tell(NoticeSource{User: d.userID, ID: fmt.Sprintf("alert:%d:%d", d.id, d.created.UnixMilli())})
+		}
 		sendErr := send(email, subject, body)
 		attempts := d.attempts + 1
 		// A server that is away for hours neither uses the attempts up nor holds an alert back for
@@ -1049,7 +1052,7 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		switch {
 		case sendErr == nil:
 			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET status='delivered', attempts=?, last_error='', delivered_at=?, updated_at=? WHERE id=?`, attempts, now, now, d.id)
-		case attempts >= alertDeliveryAttempts && !waits || errors.Is(sendErr, ErrMailRefused):
+		case attempts >= alertDeliveryAttempts && !waits || errors.Is(sendErr, ErrMailRefused) || errors.Is(sendErr, ErrMailUnknown):
 			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET status='failed', attempts=?, last_error=?, updated_at=? WHERE id=?`, attempts, alertText(sendErr.Error()), now, d.id)
 		default:
 			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(wait), now, d.id)

@@ -168,7 +168,7 @@ func TestDirectOutcomes(t *testing.T) {
 			s.say(map[string]string{tc.verb: tc.answer})
 			logged.Reset()
 			before := Handovers()
-			err := d.Submit(t.Context(), "delivery-1", Envelope{To: "to@example.test", Subject: "Subject", Body: "Your code is 123456.\r\n", Kind: SignupCode, Code: "123456"})
+			err := d.Submit(t.Context(), &fakeQueue{}, "delivery-1", Envelope{To: "to@example.test", Subject: "Subject", Body: "Your code is 123456.\r\n", Kind: SignupCode, Code: "123456"})
 			got := Outcome(err)
 			if errors.Is(err, store.ErrMailRouteDown) {
 				if !errors.Is(err, store.ErrMailLater) {
@@ -232,7 +232,7 @@ func TestDirectMessage(t *testing.T) {
 		tc.m.To, tc.m.Subject = "to@example.test", "Subject"
 		tc.m.Body = "Your code is 123456.\r\n\r\nhttps://id.example.test/reset#token=abc\r\n"
 		for range 2 {
-			if err := d.Submit(t.Context(), "0af1-id", tc.m); err != nil {
+			if err := d.Submit(t.Context(), &fakeQueue{}, "0af1-id", tc.m); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -287,7 +287,7 @@ func TestDirectRefusesLineBreaks(t *testing.T) {
 		{To: "to@example.test", Subject: "x\rFrom: other@example.test"},
 	} {
 		m.Body, m.Kind = "text", Notice
-		if err := d.Submit(t.Context(), "id", m); Outcome(err) != store.MailRefused || !errors.Is(err, store.ErrMailRefused) {
+		if err := d.Submit(t.Context(), &fakeQueue{}, "id", m); Outcome(err) != store.MailRefused || !errors.Is(err, store.ErrMailRefused) {
 			t.Errorf("%q %q: %v", m.To, m.Subject, err)
 		}
 	}
@@ -302,6 +302,25 @@ type fakeQueue struct {
 	calls  []string
 	sealed []store.QueuedMail
 	finish error
+	stale  bool            // the link was replaced
+	begun  map[string]bool // notices whose attempt is on record
+}
+
+func (q *fakeQueue) LinkWorks(string) (bool, error) { return !q.stale, nil }
+
+func (q *fakeQueue) BeginNotice(id, user string) error {
+	if q.begun[id] {
+		return store.ErrMailUnknown
+	}
+	q.begun[id] = true
+	q.calls = append(q.calls, "begin "+user+" "+id)
+	return nil
+}
+
+func (q *fakeQueue) NoticeNotSent(id string) error {
+	delete(q.begun, id)
+	q.calls = append(q.calls, "not sent")
+	return nil
 }
 
 func (q *fakeQueue) QueueMail(m store.QueuedMail) error {
@@ -384,5 +403,55 @@ func TestDeploymentSMTPSettings(t *testing.T) {
 	}
 	if _, err := DeploymentSMTP(fallbackForTest(t, f, nil), "{}", "https://id.example.test", roots); err == nil {
 		t.Error("empty key accepted")
+	}
+}
+
+// A link replaced while the server was being reached stays unsent, and isn't tried again.
+func TestDirectSendsNoReplacedLink(t *testing.T) {
+	captureLog(t)
+	s := startScripted(t)
+	q := &fakeQueue{smtp: s, stale: true}
+	settings, _ := s.direct(t).Source(q, make([]byte, 32))()
+	err := settings.SendCode(PasswordReset, "hash", "to@example.test", "Subject", "text")
+	if len(s.mails) != 0 || Outcome(err) != store.MailRefused || errors.Is(err, ErrQueued) {
+		t.Fatalf("%d sent, %v", len(s.mails), err)
+	}
+	if !slices.Equal(q.calls, []string{"queue hash with 0 sent", store.MailRefused}) {
+		t.Errorf("calls %q", q.calls)
+	}
+}
+
+// A notice of a queue that sends its own has one Message-ID at every attempt. It goes out at most
+// once: not after an unknown outcome, and not when the server stopped before it kept the outcome.
+func TestDirectSendsANoticeOnce(t *testing.T) {
+	captureLog(t)
+	s := startScripted(t)
+	q := &fakeQueue{smtp: s, begun: map[string]bool{}}
+	settings, _ := s.direct(t).Source(q, make([]byte, 32))()
+	send := func(source, answer string) error {
+		s.say(map[string]string{"RCPT": answer})
+		return settings.Once(store.NoticeSource{User: "u1", ID: source}).Send(Alert, "to@example.test", "Subject", "text")
+	}
+	for range 2 {
+		if err := send("alert:1", "452 later"); !errors.Is(err, store.ErrMailLater) || errors.Is(err, ErrQueued) {
+			t.Fatal(err)
+		}
+	}
+	if err := send("alert:1", "250 ok"); err != nil || len(s.mails) != 1 {
+		t.Fatalf("%d sent, %v", len(s.mails), err)
+	}
+	if len(q.calls) != 5 || q.calls[0] != q.calls[2] || q.calls[2] != q.calls[4] || strings.Contains(q.calls[0], "alert") {
+		t.Fatalf("calls %q", q.calls)
+	}
+	id := strings.TrimPrefix(q.calls[4], "begin u1 ")
+	if !strings.Contains(s.mails[0], "Message-ID: <m-"+id+"@") {
+		t.Fatalf("no Message-ID %s in %s", id, s.mails[0])
+	}
+	// The queue asks again, as after a crash between the two.
+	if err := send("alert:1", "250 ok"); len(s.mails) != 1 || !errors.Is(err, ErrEmailUncertain) || !errors.Is(Safe(err), store.ErrMailUnknown) {
+		t.Fatalf("%d sent, %v", len(s.mails), err)
+	}
+	if err := send("alert:2", "250 ok"); err != nil || len(s.mails) != 2 {
+		t.Fatalf("another notice: %d sent, %v", len(s.mails), err)
 	}
 }

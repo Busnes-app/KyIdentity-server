@@ -14,7 +14,6 @@ import (
 
 // sendKeyringNotices mails people that a new browser or passkey can open their keyring.
 func (e *Engine) sendKeyringNotices(ctx context.Context, now time.Time, settings *mail.Settings) error {
-	send := alertSender(settings, mail.Notice)
 	return e.store.DeliverKeyringNotices(ctx, now, func(n store.KeyringNotice) error {
 		to := n.Email
 		if n.RecoveryID != "" {
@@ -26,7 +25,7 @@ func (e *Engine) sendKeyringNotices(ctx context.Context, now time.Time, settings
 			to = string(plain)
 		}
 		subject, body := keyringNoticeMail(e.multiTenant, n)
-		err := send(to, subject, body)
+		err := alertSender(settings.Once(n.Source), mail.Notice)(to, subject, body)
 		if errors.Is(err, mail.ErrEmailUncertain) {
 			return nil // it may have gone out, and must not be submitted again
 		}

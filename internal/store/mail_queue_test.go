@@ -498,9 +498,10 @@ func TestEraseNoticesAndTheMailServer(t *testing.T) {
 		t.Fatalf("%+v, %v", out, err)
 	}
 	now := time.Now().UTC()
+	sources := map[NoticeSource]int{}
 	pass := func(at time.Time, answer error) (tried int) {
 		t.Helper()
-		if _, err := s.Platform().SendEraseNotices(t.Context(), at, func(EraseNotice) error { tried++; return answer }); err != nil {
+		if _, err := s.Platform().SendEraseNotices(t.Context(), at, func(EraseNotice) error { tried++; return answer }, func(n NoticeSource) { sources[n]++ }); err != nil {
 			t.Fatal(err)
 		}
 		return tried
@@ -519,6 +520,10 @@ func TestEraseNoticesAndTheMailServer(t *testing.T) {
 	}
 	if n := countRows(t, s, `SELECT count(*) FROM audit_events WHERE action='account.erase_notice' AND details_json LIKE '%"reason":"refused"%'`); n != 2 {
 		t.Fatalf("%d audit rows for a refusal, want 2", n)
+	}
+	// The one tried twice has one name, the other its own.
+	if len(sources) != 2 {
+		t.Fatalf("sources %v", sources)
 	}
 }
 
@@ -547,4 +552,131 @@ func TestKeyringNoticesAndTheMailServer(t *testing.T) {
 	if n := countRows(t, s, `SELECT count(*) FROM keyring_notices`); n != 0 {
 		t.Fatalf("%d refused notices left", n)
 	}
+}
+
+// The attempt with a notice is on record from before it until well after it, also when the account's
+// password changes in between. It raises no alert and doesn't count as waiting.
+func TestNoticeAttemptIsRemembered(t *testing.T) {
+	t.Parallel()
+	q := newMailQueueTest(t)
+	begin := func(want error) {
+		t.Helper()
+		if err := q.s.BeginNotice("n1", q.u.ID); !errors.Is(err, want) {
+			t.Fatalf("got %v, want %v", err, want)
+		}
+	}
+	begin(nil)
+	begin(ErrMailUnknown)
+	if err := q.s.NoticeNotSent("n1"); err != nil {
+		t.Fatal(err)
+	}
+	begin(nil)
+	mustExec(t, q.s, `UPDATE users SET password_hash='changed' WHERE id=?`, q.u.ID)
+	mustExec(t, q.s, endProofsSQL(`TRUE`))
+	q.wants("handed out", q.due())
+	if at, err := q.s.OldestWaitingMail(time.Now()); err != nil || !at.IsZero() {
+		t.Fatalf("waiting since %s, %v", at, err)
+	}
+	age := func(d time.Duration) {
+		mustExec(t, q.s, `UPDATE recovery_outbox SET next_at=?,expires_at=?`, time.Now().Add(-d).Unix(), time.Now().Add(2*noticeAttemptLife-d).Unix())
+		if err := q.s.DeleteExpiredRecoveryRows(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age(noticeAttemptLife - time.Hour)
+	begin(ErrMailUnknown)
+	age(noticeAttemptLife + time.Hour)
+	if q.rows() != 0 {
+		t.Fatal("kept for good")
+	}
+}
+
+// Nothing keeps the text of a message that nobody sends again.
+func TestEndedMailLosesItsText(t *testing.T) {
+	t.Parallel()
+	q := newMailQueueTest(t)
+	sealed := func(id string) int {
+		return rowCount(t, q.s, `SELECT COUNT(*) FROM recovery_outbox WHERE id='`+id+`' AND sealed<>''`)
+	}
+	add := func(id string, attempted bool, next, expires time.Duration) {
+		mustExec(t, q.s, `INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at,proof_id,attempted) VALUES(?,'email',?,'',TRUE,'text',?,?,'p',?)`,
+			id, q.u.ID, time.Now().Add(expires).Unix(), time.Now().Add(next).Unix(), attempted)
+	}
+	add("unknown", true, 0, time.Hour)
+	q.finish("unknown", MailUnknown)
+	if sealed("unknown") != 0 || q.rows() != 1 {
+		t.Error("an unknown outcome keeps the text, or loses the row the page and the alert read")
+	}
+	add("stopped", true, -time.Hour, time.Hour)
+	add("expired", false, 0, -time.Minute)
+	add("under way", true, 0, time.Hour)
+	add("waits", false, -time.Hour, time.Hour)
+	if err := q.s.WipeEndedMail(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if sealed("stopped") != 0 || sealed("expired") != 0 || sealed("under way") != 1 || sealed("waits") != 1 || q.rows() != 5 {
+		t.Error("wrong texts deleted")
+	}
+}
+
+func TestLinkWorks(t *testing.T) {
+	t.Parallel()
+	q := newMailQueueTest(t)
+	works := func(proof string, want bool) {
+		t.Helper()
+		if got, err := q.s.LinkWorks(proof); err != nil || got != want {
+			t.Fatalf("%v, %v; want %v", got, err, want)
+		}
+	}
+	first := q.link(time.Hour)
+	works(first, true)
+	second := q.link(time.Hour)
+	works(first, false)
+	works(second, true)
+	works("no such link", false)
+}
+
+// Whoever sends its own notices never repeats one whose outcome nobody knows, and names every attempt
+// with one notice alike.
+func TestUnknownNoticesEnd(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "admin")
+	mustExec(t, s, `UPDATE users SET email='ada@example.test',email_unsettled=FALSE`)
+	now := time.Now().UTC().Truncate(time.Second)
+	var ids []string
+	each := func(n NoticeSource) {
+		if n.User != u.ID {
+			t.Errorf("source %+v", n)
+		}
+		ids = append(ids, n.ID)
+	}
+	answers := []error{errors.New("no answer"), ErrMailUnknown}
+	next := func(string, string, string) error { return answers[len(ids)-1] }
+	twice := func(what string, pass func(at time.Time) error) {
+		t.Helper()
+		ids = nil
+		for i := range 4 { // no more than two of them have anything to send
+			if err := pass(now.Add(time.Duration(i) * 2 * time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(ids) != 2 || ids[0] != ids[1] {
+			t.Errorf("%s: attempts %q", what, ids)
+		}
+	}
+	mustExec(t, s, `INSERT INTO alerts(id,org_id,rule,key,severity,status,title,summary,count,first_seen,last_seen) VALUES('a',?,'r','a','warning','open','t','s',1,?,?)`, DefaultOrgID, now, now)
+	mustExec(t, s, `INSERT INTO alert_deliveries(alert_id,user_id,kind,status,next_attempt_at,created_at,updated_at) VALUES('a',?,'opened','pending',?,?,?)`, u.ID, now, now, now)
+	twice("alert", func(at time.Time) error {
+		_, err := s.DeliverAlerts(t.Context(), at, next, each)
+		return err
+	})
+	if err := s.HoldNotice(u.ID, "s", "b", now); err != nil {
+		t.Fatal(err)
+	}
+	twice("held notice", func(at time.Time) error { return s.DeliverHeldNotices(t.Context(), at, next, each) })
+	now = queueKeyringNotice(t, s, u.ID)
+	mustExec(t, s, `DELETE FROM keyring_notices WHERE to_recovery`)
+	twice("keyring notice", func(at time.Time) error {
+		return s.DeliverKeyringNotices(t.Context(), at, func(n KeyringNotice) error { each(n.Source); return next("", "", "") })
+	})
 }

@@ -363,16 +363,23 @@ decides what happens next:
 | no connection, TLS or login, or `421` | not sent; nothing else would get through either | keeps it, and leaves the other waiting mail for the next pass |
 | another `4xx`, or a refused sender | not sent | keeps it and goes on with the next one |
 | `5xx` to the recipient or the message | refused for good | ends it, counts it and goes on |
-| the connection breaks after the text began | unknown: it may be out | never sends it again |
+| the connection breaks after the text began | unknown: it may be out | never sends it again, whatever kind it is |
 
 What is kept waits in the database, encrypted, and one replica at a time tries it:
 
-- a sign-up code, recovery link or recovery notice as before: every minute, until it expires;
+- a sign-up code or recovery link as before: every minute, until it expires;
+- the notice of a reset password: for up to 24 hours (with Twilio Email a week);
 - a password reset, invitation, activation or deletion code: every minute for up to an hour, while
   its code or link works for at least 3 more minutes. It is deleted once it is sent, used or
   replaced, so only the newest goes out;
 - other notices to an account: for up to 24 hours, at first every minute, later every 15;
-- deletion and new-device notices and alert mails in the queues they already have.
+- deletion and new-device notices, notices held for an address that isn't settled, and alert mails
+  in the queues they already have. An attempt is noted before it starts, so if a replica stops in
+  the middle of one, that message counts as unknown and isn't sent again.
+
+A code or link is checked once more right before its text goes to the server, so one that was used or
+replaced in the meantime isn't sent. The encrypted text of a message that may be out is deleted
+within minutes.
 
 A restore ends what waited in the backup. Watch
 [`kyidentity_mail_oldest_waiting_seconds`](#postgresql-connection-budget) from outside: KyIdentity's

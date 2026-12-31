@@ -52,6 +52,12 @@ type Settings struct {
 	queue  *sealedQueue
 	// user is whom a queued notice is for (To).
 	user string
+	// source names the message of a queue that sends its own (Once).
+	source store.NoticeSource
+	// With links set, nothing is sent unless they say that proof still works once the server has
+	// taken the recipient.
+	links Links
+	proof string
 }
 
 // View is what the browser sees: everything but the password, plus whether one is set.
@@ -254,6 +260,15 @@ func (s *Settings) transmit(id, to, subject, body, page string) (stage, error) {
 	}
 	if err := c.Rcpt(to); err != nil {
 		return stageMessage, err
+	}
+	if s.links != nil {
+		works, err := s.links.LinkWorks(s.proof)
+		if err == nil && !works {
+			err = errUnsendable
+		}
+		if err != nil {
+			return stageMessage, err
+		}
 	}
 	w, err := c.Data()
 	if err != nil {

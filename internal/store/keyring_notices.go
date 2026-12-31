@@ -71,6 +71,7 @@ type KeyringNotice struct {
 	Email                      string
 	RecoveryID, RecoverySealed string
 	HasPassword                bool // the account has one to change
+	Source                     NoticeSource
 }
 
 // DeliverKeyringNotices sends what is due. A row without a sign-in email waits until the account
@@ -102,7 +103,7 @@ func (s *Store) DeliverKeyringNotices(ctx context.Context, now time.Time, send f
 		} else if err != nil {
 			return err
 		}
-		n.AddedAt = time.Unix(added, 0).UTC()
+		n.AddedAt, n.Source = time.Unix(added, 0).UTC(), NoticeSource{User: user, ID: "keyring:" + id}
 		owed, err := s.addressKeyringNotice(&n, user, recovery)
 		if err != nil {
 			return err
@@ -117,7 +118,7 @@ func (s *Store) DeliverKeyringNotices(ctx context.Context, now time.Time, send f
 			if errors.Is(err, ErrMailRouteDown) {
 				return nil
 			}
-			if err != nil && !errors.Is(err, ErrMailRefused) {
+			if err != nil && !errors.Is(err, ErrMailRefused) && !errors.Is(err, ErrMailUnknown) {
 				continue
 			}
 		}

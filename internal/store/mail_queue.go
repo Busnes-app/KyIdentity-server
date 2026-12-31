@@ -16,6 +16,8 @@ var (
 	ErrMailRouteDown = errors.New("the mail server is not available")
 	// ErrMailRefused: the server will never take this message.
 	ErrMailRefused = errors.New("the mail server refused the message")
+	// ErrMailUnknown: the message may have been taken, so it is never sent again.
+	ErrMailUnknown = errors.New("it is not known whether the message was sent")
 )
 
 // How an attempt to hand a message to the deployment's own SMTP server ended. MailUnknown is the
@@ -34,7 +36,15 @@ const (
 	queuedNoticeLife = 24 * time.Hour
 	// queuedNoticeRetryMax is the longest wait between two attempts for a notice.
 	queuedNoticeRetryMax = 15 * time.Minute
+	// noticeAttemptLife is how long BeginNotice remembers an attempt: longer than the queue it comes
+	// from waits before the next one, and than a server is away.
+	noticeAttemptLife = 14 * 24 * time.Hour
+	// endedMailWait is well past the longest attempt, which takes less than a minute.
+	endedMailWait = 5 * time.Minute
 )
+
+// noticeAttempt is the proof_id of a row of BeginNotice.
+const noticeAttempt = "once"
 
 // queuedMailPrefix begins the proof_id of what QueueMail puts in recovery_outbox; the hash of the
 // code or link follows. A recovery message has the id of its proof there, without a colon.
@@ -86,7 +96,7 @@ func dropUselessMailTx(tx *sql.Tx, now time.Time) error {
 
 // FinishMail records how the attempt with a queued message ended. MailLater queues it again, and
 // anything else deletes it. A message of a recovery also gets its outcome in recovery_sends, and
-// stays held when nobody knows whether it was taken, where the recovery alert shows it.
+// stays held without its text when nobody knows whether it was taken: the recovery alert shows it.
 func (s *Store) FinishMail(id, outcome string) error {
 	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
 		sent := map[string]string{MailAccepted: "accepted", MailLater: "refused", MailRefused: "refused"}[outcome]
@@ -102,12 +112,60 @@ func (s *Store) FinishMail(id, outcome string) error {
 			_, err = tx.Exec(`UPDATE recovery_outbox SET attempted=FALSE,next_at=?+CASE WHEN NOT notice THEN 60 WHEN attempts<? THEN attempts*60 ELSE ? END WHERE id=? AND attempted`,
 				now.Unix(), int64(queuedNoticeRetryMax/time.Minute), int64(queuedNoticeRetryMax/time.Second), id)
 		case MailUnknown:
-			_, err = tx.Exec(`DELETE FROM recovery_outbox WHERE id=? AND attempted AND proof_id LIKE '`+queuedMailPrefix+`%'`, id)
+			if _, err = tx.Exec(`DELETE FROM recovery_outbox WHERE id=? AND attempted AND proof_id LIKE '`+queuedMailPrefix+`%'`, id); err == nil {
+				_, err = tx.Exec(`UPDATE recovery_outbox SET sealed='' WHERE id=? AND attempted`, id)
+			}
 		default:
 			_, err = tx.Exec(`DELETE FROM recovery_outbox WHERE id=? AND attempted`, id)
 		}
 		return err
 	})
+}
+
+// WipeEndedMail deletes the text of messages nobody sends again: one that expired, and one whose
+// server stopped during the attempt. Their rows stay for the recovery alert.
+func (s *Store) WipeEndedMail(now time.Time) error {
+	const ended = ` FROM recovery_outbox WHERE channel='email' AND sealed<>'' AND (expires_at<=? OR attempted AND next_at<=?)`
+	args := []any{now.Unix(), now.Add(-endedMailWait).Unix()}
+	if some, err := s.hasWork(`SELECT EXISTS(SELECT 1`+ended+`)`, args...); err != nil || !some {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE recovery_outbox SET sealed='' WHERE id IN (SELECT id`+ended+`)`, args...)
+	return err
+}
+
+// NoticeSource names one message of a queue that sends its own notices: alerts, held notices, and
+// the notices of a new keyring device and of an erasure. ID is the same at every attempt.
+type NoticeSource struct{ User, ID string }
+
+// BeginNotice records that the attempt with a notice starts, before it does. If an earlier one is on
+// record, that one went out or its outcome was lost with its server: ErrMailUnknown, and nothing
+// may be sent. The row has no text and no pass hands it out; id says nothing about user. It goes
+// after noticeAttemptLife (DeleteExpiredRecoveryRows), before it would expire and raise an alert.
+func (s *Store) BeginNotice(id, user string) error {
+	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		res, err := tx.Exec(`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at,proof_id,attempted,attempts,attempt_id) VALUES(?,'email',?,'',TRUE,'',?,?,'`+noticeAttempt+`',TRUE,1,?) ON CONFLICT(id) DO NOTHING`,
+			id, user, now.Add(2*noticeAttemptLife).Unix(), now.Unix(), id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, ErrMailUnknown)
+		}
+		return nil
+	})
+}
+
+// NoticeNotSent takes back BeginNotice after an attempt that sent nothing.
+func (s *Store) NoticeNotSent(id string) error {
+	_, err := s.db.Exec(`DELETE FROM recovery_outbox WHERE id=? AND proof_id='`+noticeAttempt+`'`, id)
+	return err
+}
+
+// LinkWorks reports whether the code or link with this hash can still be used: nobody replaced it.
+func (s *Store) LinkWorks(proof string) (bool, error) {
+	a := secondUsableArgs(rowTime())
+	return s.hasWork(`SELECT `+usableProofSQL("?"), proof, a[0], proof, a[1], a[2], proof, a[3])
 }
 
 // usableProofSQL: the code or link with the hash that proof reads works past the given time. Its

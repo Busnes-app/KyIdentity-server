@@ -32,6 +32,7 @@ const (
 	recoveryLinkTTL      = 15 * time.Minute
 	recoveryTicketTTL    = 10 * time.Minute
 	recoveryNoticeTTL    = 7 * 24 * time.Hour
+	directNoticeTTL      = 24 * time.Hour // through the deployment's own SMTP server, as every notice there
 )
 
 // recoveryDataCopy is the #347 wording shown wherever a password is set or reset.
@@ -150,6 +151,11 @@ func (s *Server) deliverRecovery(ctx context.Context) {
 // Each message is leased just before its bounded send. Failures stay queued and
 // logs contain no contacts, codes or links. The channels never wait for each other.
 func (s *Server) deliverRecoveryChannel(ctx context.Context, channel string) {
+	if channel == "email" && s.direct != nil {
+		if err := s.store.WipeEndedMail(time.Now()); err != nil {
+			log.Print("recovery delivery: cannot delete the text of ended messages")
+		}
+	}
 	for range 20 {
 		if ctx.Err() != nil {
 			return
@@ -529,6 +535,10 @@ func (h *WebAuthnHandler) verifyUserAssertion(w http.ResponseWriter, userID, pur
 }
 
 func (s *Server) recoveryResetNotices(contacts []store.RecoveryContact) ([]store.RecoveryMessage, error) {
+	life := recoveryNoticeTTL
+	if s.direct != nil {
+		life = directNoticeTTL
+	}
 	var out []store.RecoveryMessage
 	for _, c := range contacts {
 		if c.Kind != "email" {
@@ -539,7 +549,7 @@ func (s *Server) recoveryResetNotices(contacts []store.RecoveryContact) ([]store
 			return nil, err
 		}
 		m, err := s.recoveryMessage(mail.Notice, "email", to, "Your password was reset",
-			"The password for your account was just reset and every device was signed out. If this was not you, contact support now.", time.Now().UTC().Add(recoveryNoticeTTL))
+			"The password for your account was just reset and every device was signed out. If this was not you, contact support now.", time.Now().UTC().Add(life))
 		if err != nil {
 			return nil, err
 		}

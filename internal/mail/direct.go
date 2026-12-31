@@ -2,6 +2,8 @@ package mail
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -71,6 +73,14 @@ func DeploymentSMTP(smtp, dkim, origin string, roots *x509.CertPool) (*Direct, e
 type mailQueue interface {
 	QueueMail(m store.QueuedMail) error
 	FinishMail(id, result string) error
+	BeginNotice(id, user string) error
+	NoticeNotSent(id string) error
+	Links
+}
+
+// Links says whether the code or link with a hash still works.
+type Links interface {
+	LinkWorks(proof string) (bool, error)
 }
 
 // sealedQueue is a mailQueue and the key its messages are sealed with.
@@ -91,8 +101,9 @@ func (d *Direct) Source(q mailQueue, key []byte) Source {
 // Submit makes one attempt. Its error matches store.ErrMailLater when the message was not taken and
 // can be tried again (with store.ErrMailRouteDown when no other message would get through either),
 // ErrEmailRefused when the server will never take it, and ErrEmailUncertain when it may have been
-// taken. The log names the Message-ID, which is the same at every attempt, and never a contact.
-func (d *Direct) Submit(ctx context.Context, id string, m Envelope) error {
+// taken. A code or link that links says was replaced or used while the server was reached is refused.
+// The log names the Message-ID, which is the same at every attempt, and never a contact.
+func (d *Direct) Submit(ctx context.Context, links Links, id string, m Envelope) error {
 	if err := ctx.Err(); err != nil {
 		return errors.Join(store.ErrMailLater, store.ErrMailRouteDown, err)
 	}
@@ -106,7 +117,11 @@ func (d *Direct) Submit(ctx context.Context, id string, m Envelope) error {
 	if err != nil {
 		err = errUnsendable
 	} else {
-		at, err = d.smtp.transmit(id, m.To, m.Subject, m.Body, page)
+		smtp := *d.smtp
+		if m.Proof != "" {
+			smtp.links, smtp.proof = links, m.Proof
+		}
+		at, err = smtp.transmit(id, m.To, m.Subject, m.Body, page)
 	}
 	err = classify(at, err)
 	result := HandoverAccepted
@@ -168,7 +183,7 @@ func classify(at stage, err error) error {
 	down := &sendError{err, []error{store.ErrMailLater, store.ErrMailRouteDown}}
 	switch {
 	case at == stageText && !answered:
-		return &sendError{err, []error{ErrEmailUncertain}}
+		return &sendError{err, []error{ErrEmailUncertain, store.ErrMailUnknown}}
 	case !answered || answer.Code == 421 || at == stageConnect:
 		return down
 	case answer.Code >= 500 && at != stageSender:
@@ -182,7 +197,7 @@ func classify(at stage, err error) error {
 // to try again.
 func Safe(err error) error {
 	safe := &sendError{err: errors.New(SafeError(err))}
-	for _, means := range []error{store.ErrMailLater, store.ErrMailRouteDown, store.ErrMailRefused} {
+	for _, means := range []error{store.ErrMailLater, store.ErrMailRouteDown, store.ErrMailRefused, store.ErrMailUnknown} {
 		if errors.Is(err, means) {
 			safe.means = append(safe.means, means)
 		}
@@ -214,14 +229,54 @@ func (s *Settings) To(user string) *Settings {
 	return &c
 }
 
+// Once is s for one message of a queue that sends its own. Through Direct every attempt with it has the
+// same Message-ID, and none follows one that may have sent it, even if the server stopped before it
+// could say so. Every other way ignores it.
+func (s *Settings) Once(from store.NoticeSource) *Settings {
+	if s == nil || s.direct == nil {
+		return s
+	}
+	c := *s
+	c.source = from
+	return &c
+}
+
+// noticeID is a source as a Message-ID, which only this deployment can work out.
+func noticeID(key []byte, source string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("mail notice\x00" + source))
+	id, _ := uuid.FromBytes(mac.Sum(nil)[:16]) // 16 bytes always are one
+	return id.String()
+}
+
+func (s *Settings) sendOnce(m Envelope) error {
+	id := noticeID(s.queue.key, s.source.ID)
+	if err := s.queue.BeginNotice(id, s.source.User); errors.Is(err, store.ErrMailUnknown) {
+		log.Printf("email: delivery %s (%s) not repeated: an earlier attempt may have sent it", messageID(id, m), m.Kind)
+		return &sendError{err, []error{ErrEmailUncertain}}
+	} else if err != nil {
+		return &sendError{fmt.Errorf("mail queue: %w", err), []error{store.ErrMailLater}}
+	}
+	err := s.direct.Submit(context.Background(), s.queue, id, m)
+	if errors.Is(err, store.ErrMailLater) || errors.Is(err, store.ErrMailRefused) {
+		if derr := s.queue.NoticeNotSent(id); derr != nil {
+			log.Printf("email: delivery %s: cannot record that it was not sent", id)
+		}
+	}
+	return err
+}
+
 // sendDirect sends through Direct. A message with a code or link, or a notice To an account, is put
 // in the queue first, as an attempt already under way: whatever happens to this process, no other
 // one sends it while it may have gone out.
 func (s *Settings) sendDirect(kind Kind, proof, to, subject, body string) error {
 	id := uuid.NewString()
 	m := Envelope{To: to, Subject: subject, Body: body, Kind: kind, Proof: proof}
+	if s.source.ID != "" {
+		return s.sendOnce(m)
+	}
 	if proof == "" && s.user == "" {
-		return s.direct.Submit(context.Background(), id, m)
+		return s.direct.Submit(context.Background(), s.queue, id, m)
 	}
 	sealed, err := SealEnvelope(s.queue.key, id, m)
 	if err != nil {
@@ -230,7 +285,7 @@ func (s *Settings) sendDirect(kind Kind, proof, to, subject, body string) error 
 	if err := s.queue.QueueMail(store.QueuedMail{ID: id, User: s.user, Proof: proof, Sealed: sealed}); err != nil {
 		return fmt.Errorf("mail queue: %w", err)
 	}
-	err = s.direct.Submit(context.Background(), id, m)
+	err = s.direct.Submit(context.Background(), s.queue, id, m)
 	if ferr := s.queue.FinishMail(id, Outcome(err)); ferr != nil {
 		log.Printf("email: delivery %s: cannot record its outcome", id)
 		if errors.Is(err, store.ErrMailLater) {

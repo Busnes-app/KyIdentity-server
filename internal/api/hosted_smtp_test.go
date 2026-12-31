@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"mime/quotedprintable"
@@ -22,6 +23,8 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -442,6 +445,75 @@ func TestHostedSMTPForgottenPasswordTellsNothing(t *testing.T) {
 	}
 	if !auditContains(t, db, "not_sent_yet_") {
 		t.Error("the audit log doesn't say that the link waited")
+	}
+}
+
+// The notice of a reset password is kept for a day, as every notice is through this server; with
+// Twilio Email it stays at a week.
+func TestHostedSMTPResetNoticeWaitsADay(t *testing.T) {
+	_, use := newMainWay(t)
+	for name, c := range map[string]struct {
+		opts []func(*config.Config)
+		want time.Duration
+	}{"smtp": {[]func(*config.Config){use}, 24 * time.Hour}, "other": {nil, 7 * 24 * time.Hour}} {
+		ps, _ := newGuidedSuite(t, c.opts...)
+		sealed, err := crypto.Seal(ps.srv.cfg.EncryptionKey, "recovery_contact", "id", []byte("verified@elsewhere.test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages, err := ps.srv.recoveryResetNotices([]store.RecoveryContact{{ID: "id", Kind: "email", Sealed: sealed}})
+		if err != nil || len(messages) != 1 {
+			t.Fatalf("%s: %+v %v", name, messages, err)
+		}
+		if left := time.Until(messages[0].Expires); left > c.want || left < c.want-time.Minute {
+			t.Errorf("%s: kept for %v, want %v", name, left, c.want)
+		}
+	}
+}
+
+// A notice of a queue with its own rows goes out once, also if the result of the first attempt was
+// never recorded there, as after a crash; one that wasn't sent goes out later under the same ID.
+func TestHostedSMTPNoticeGoesOutOnce(t *testing.T) {
+	w, use := newMainWay(t)
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, use)
+	defer cleanup()
+	u := newUser(t, db, "user")
+	send := func(id string) error {
+		t.Helper()
+		settings, err := srv.mailSource()
+		if err != nil || settings == nil {
+			t.Fatalf("settings: %v %v", settings, err)
+		}
+		return settings.Once(store.NoticeSource{User: u.ID, ID: id}).Send(mail.Alert, u.Email, "subject", "body")
+	}
+	w.say(func(verb, _ string) string {
+		if verb == "TEXT" {
+			return "drop"
+		}
+		return ""
+	})
+	if err := send("alert:1"); !errors.Is(err, store.ErrMailUnknown) {
+		t.Fatalf("connection broke in the text: %v", err)
+	}
+	w.say(nil)
+	if err := send("alert:1"); !errors.Is(err, store.ErrMailUnknown) {
+		t.Fatalf("second attempt: %v", err)
+	}
+	if mails, tries := w.got(); len(mails) != 0 || len(tries) != 1 {
+		t.Fatalf("sent again: %q", tries)
+	}
+	w.away()
+	if err := send("alert:2"); !errors.Is(err, store.ErrMailLater) {
+		t.Fatalf("server away: %v", err)
+	}
+	w.say(nil)
+	for i, want := range []error{nil, store.ErrMailUnknown} {
+		if err := send("alert:2"); !errors.Is(err, want) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	if mails, _ := w.got(); len(mails) != 1 {
+		t.Fatalf("%d mails, want 1", len(mails))
 	}
 }
 
