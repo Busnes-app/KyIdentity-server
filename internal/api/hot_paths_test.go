@@ -111,7 +111,9 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 	parallel(flows, func(i int) {
 		ref, holder := fmt.Sprintf("c%d", i), fmt.Sprintf("c%d@example.test", i)
 		began := time.Now()
-		code, out, raw := ps.callHolder(ps.billing, "POST", "/platform/v1/orgs", "create-"+ref, orgBody(ref, holder, 1, ""), "")
+		code, out, raw := patient(func() (int, map[string]any, string) {
+			return ps.callHolder(ps.billing, "POST", "/platform/v1/orgs", "create-"+ref, orgBody(ref, holder, 1, ""), "")
+		})
 		slowest <- time.Since(began)
 		if code != http.StatusCreated {
 			errs <- fmt.Sprintf("create %s: %d %s", ref, code, raw)
@@ -149,8 +151,10 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 			return
 		}
 		began := time.Now()
-		code, _, raw := ps.callHolder(ps.portal, "POST", "/platform/v1/orgs/"+orgs[i]+"/members", fmt.Sprintf("add-c%d", i),
-			fmt.Sprintf(`{"email":"m%d@example.test","name":"M%d"}`, i, i), tokens[i])
+		code, _, raw := patient(func() (int, map[string]any, string) {
+			return ps.callHolder(ps.portal, "POST", "/platform/v1/orgs/"+orgs[i]+"/members", fmt.Sprintf("add-c%d", i),
+				fmt.Sprintf(`{"email":"m%d@example.test","name":"M%d"}`, i, i), tokens[i])
+		})
 		slowest <- time.Since(began)
 		if code != http.StatusCreated {
 			errs <- fmt.Sprintf("add member c%d: %d %s", i, code, raw)
@@ -172,6 +176,18 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 		t.Errorf("a transaction waited %s for the writer lock, over %s", w, bound)
 	}
 	t.Logf("%d flows; slowest platform write %s; longest writer lock wait %s", flows, worst, ps.db.MaxWriterLockWait())
+}
+
+// patient repeats a call the platform listener refuses because too many bodies from one address
+// arrive at the same moment, as a client does.
+func patient(call func() (int, map[string]any, string)) (code int, out map[string]any, raw string) {
+	for try := 0; ; try++ {
+		code, out, raw = call()
+		if code != http.StatusServiceUnavailable || !strings.Contains(raw, "server_busy") || try == 20 {
+			return code, out, raw
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // activationLinkAsync is activationLink that answers "" instead of failing the test.

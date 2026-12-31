@@ -12,6 +12,7 @@ import (
 	"log"
 	"maps"
 	"net/textproto"
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
@@ -101,7 +102,8 @@ func (d *Direct) Source(q mailQueue, key []byte) Source {
 // Submit makes one attempt. Its error matches store.ErrMailLater when the message was not taken and
 // can be tried again (with store.ErrMailRouteDown when no other message would get through either),
 // ErrEmailRefused when the server will never take it, and ErrEmailUncertain when it may have been
-// taken. A code or link that links says was replaced or used while the server was reached is refused.
+// taken. A 5xx that begins with 5.7., a refusal by policy, can be tried again. A code or link that
+// links says was replaced or used while the server was reached is refused.
 // The log names the Message-ID, which is the same at every attempt, and never a contact.
 func (d *Direct) Submit(ctx context.Context, links Links, id string, m Envelope) error {
 	if err := ctx.Err(); err != nil {
@@ -186,10 +188,11 @@ func classify(at stage, err error) error {
 		return &sendError{err, []error{ErrEmailUncertain, store.ErrMailUnknown}}
 	case !answered || answer.Code == 421 || at == stageConnect:
 		return down
-	case answer.Code >= 500 && at != stageSender:
+	case answer.Code >= 500 && at != stageSender && !strings.HasPrefix(answer.Msg, "5.7."):
 		return &sendError{err, []error{ErrEmailRefused, store.ErrMailRefused}}
 	}
-	// A refused sender says nothing about this message: it is the same for all of them.
+	// A refused sender, or a refusal by policy (RFC 3463, 5.7.x), is about this deployment and not
+	// about the message: the server may be closed to it for now.
 	return &sendError{err, []error{store.ErrMailLater}}
 }
 

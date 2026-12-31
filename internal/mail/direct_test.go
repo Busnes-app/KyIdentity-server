@@ -161,12 +161,18 @@ func TestDirectOutcomes(t *testing.T) {
 		{"RCPT", "421 closing", down},
 		{"RCPT", "452 over the hourly limit", later},
 		{"RCPT", "550 to@example.test unknown", refused},
+		{"RCPT", "550 5.1.1 no such user", refused},
+		{"RCPT", "554 5.5.3 one recipient only, not 5.7.1", refused},
+		{"RCPT", "554 5.7.1 not available", later}, // closed to this deployment: not about the message
+		{"DATA", "554 5.7.1 not available", later},
 		{"DATA", "451 later", later},
 		{"DATA", "554 no", refused},
 		{"DATA", "drop", down},
 		{"TEXT", "421 closing", down},
 		{"TEXT", "451 later", later},
 		{"TEXT", "554 wrong Message-ID", refused},
+		{"TEXT", "554 5.7.1 not available", later},
+		{"TEXT", "554 5.6.0 malformed", refused},
 		{"TEXT", "drop", unknown},
 	} {
 		t.Run(tc.verb+" "+tc.answer, func(t *testing.T) {
@@ -439,8 +445,8 @@ func TestDirectSendsANoticeOnce(t *testing.T) {
 		s.say(map[string]string{"RCPT": answer})
 		return settings.Once(store.NoticeSource{User: "u1", ID: source}).Send(Alert, "to@example.test", "Subject", "text")
 	}
-	for range 2 {
-		if err := send("alert:1", "452 later"); !errors.Is(err, store.ErrMailLater) || errors.Is(err, ErrQueued) {
+	for _, answer := range []string{"452 later", "554 5.7.1 not available"} {
+		if err := send("alert:1", answer); !errors.Is(err, store.ErrMailLater) || errors.Is(err, ErrQueued) {
 			t.Fatal(err)
 		}
 	}

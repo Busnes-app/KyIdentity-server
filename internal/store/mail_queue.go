@@ -203,7 +203,8 @@ func (s *Store) CloseMailResults() error {
 
 // OldestWaitingMail says since when the oldest message waits that was not handed to the deployment's
 // own SMTP server yet; the zero time when none waits. One nobody may send again doesn't count, nor
-// one held back for a settled address.
+// one held back for a settled address. Nothing says when an address was settled, so until its first
+// attempt a held notice counts since it was written: too old for a moment rather than too young.
 func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 	var oldest time.Time
 	older := func(at time.Time) {
@@ -216,7 +217,7 @@ func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 		args []any
 	}{
 		{`SELECT COALESCE(MIN(queued_at),0) FROM recovery_outbox WHERE channel='email' AND NOT attempted AND queued_at>0 AND expires_at>?`, []any{now.Unix()}},
-		{`SELECT COALESCE(MIN(n.next_attempt_at-n.attempts*?),0) FROM held_notices n JOIN users u ON u.id=n.user_id WHERE n.attempts>0 AND u.email<>'' AND NOT u.email_unsettled`, []any{int64(heldMailWait / time.Second)}},
+		{`SELECT COALESCE(MIN(CASE WHEN n.attempts=0 THEN n.held_at ELSE n.next_attempt_at-n.attempts*? END),0) FROM held_notices n JOIN users u ON u.id=n.user_id WHERE u.email<>'' AND NOT u.email_unsettled`, []any{int64(heldMailWait / time.Second)}},
 		{`SELECT COALESCE(MIN(n.added_at),0) FROM keyring_notices n JOIN users u ON u.id=n.user_id WHERE n.added_at>? AND (n.to_recovery OR n.email<>'' OR (u.email<>'' AND NOT u.email_unsettled))`, []any{now.Add(-KeyringNoticeLife).Unix()}},
 	} {
 		var at int64
@@ -255,12 +256,13 @@ func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 // DirectCodeResult is SignupCodeResult for the deployment's own SMTP server, which tells nothing
 // about what arrived: MailWaiting while the mail with user's current sign-up code is tried again,
 // MailUnknown when it may or may not be out, MailUndelivered when the server will not take it, and
-// otherwise "".
+// otherwise "". FinishMail takes the text of a mail whose outcome is unknown; next_at is for one whose
+// server stopped before that.
 func (s *Store) DirectCodeResult(user string) (string, error) {
 	var result string
 	err := s.rdb.QueryRow(`SELECT CASE WHEN o.id IS NULL AND r.outcome='refused' THEN '`+MailUndelivered+`'
   WHEN NOT o.attempted AND o.attempts>0 THEN '`+MailWaiting+`'
-  WHEN o.attempted AND o.next_at<=unixepoch() THEN '`+MailUnknown+`' ELSE '' END
+  WHEN o.attempted AND (o.sealed='' OR o.next_at<=unixepoch()) THEN '`+MailUnknown+`' ELSE '' END
  FROM recovery_proofs p JOIN recovery_sends r ON r.proof_id=p.id LEFT JOIN recovery_outbox o ON o.id=r.id
  WHERE p.user_id=? AND p.purpose='verify' AND p.kind='email' AND p.expires_at>unixepoch() LIMIT 1`, user).Scan(&result)
 	if errors.Is(err, sql.ErrNoRows) {
