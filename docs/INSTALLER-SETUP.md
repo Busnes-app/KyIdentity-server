@@ -480,10 +480,12 @@ hour per connector:
   time of the last finished run ([metrics](RUNNING.md#running-more-than-one-replica)).
 
 A hosted build has this command only with `--removed-only`; a full resync there is **Resync
-directory** on the connector. It reads the server's own configuration (the same variables, key files
-and database role as a server), takes no `--db`, needs no network but the database, and never changes
-the schema. It exits 1 on a database with another schema version, and on one that was restored and
-not fenced yet. Suspend the timer before you restore or fence KyIdentity's own database:
+directory** on the connector. Give it the servers' whole configuration: the same variables, Secrets,
+key files and database role. It compares them with what the servers recorded in the database, and
+exits 1 if a [shared setting](RUNNING.md#shared-configuration) differs or no server has started there
+yet, so it can't work on the wrong database. It takes no `--db`, needs no network but the database,
+and never changes the schema. It also exits 1 on a database with another schema version, and on one
+that was restored and not fenced yet. Suspend the timer before you restore or fence KyIdentity's own database:
 `fence-restored-database` refuses while another session uses it.
 
 It doesn't replace the full resync after you restore an app's database: see

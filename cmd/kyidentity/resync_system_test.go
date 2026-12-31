@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
@@ -286,6 +287,7 @@ func hostedResync(t *testing.T, cfg *config.Config, path string, command func(ar
 	refused("only with --removed-only", "--client", "kyq-app")
 	refused("only with --removed-only", "--client", "kyq-app", "--removed-only=false", "--wait", "1s")
 	refused("takes no --db", append(timer, "--db", filepath.Join(t.TempDir(), "other.db"))...)
+	refused("takes no --db", append(timer, "--db=")...)
 
 	// Not the servers' schema yet: the timer leaves the migration to them.
 	top := count(`SELECT MAX(version) FROM schema_migrations`)
@@ -310,6 +312,38 @@ func hostedResync(t *testing.T, cfg *config.Config, path string, command func(ar
 	set(store.TenancySetting, "single")
 	refused("single-tenant", timer...)
 	set(store.TenancySetting, "multi")
+
+	// The database is told from another installation's by the servers' recorded settings and keys,
+	// which only a start records.
+	refused("no server has started", timer...)
+	if _, err := s.GetSetting(config.ReplicaConfigSetting); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("the timer recorded its own settings", err)
+	}
+	keys, err := loadReplicaKeys(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := *cfg
+	other.IssuerURL = "https://other.example.test"
+	if err := checkReplicaConfig(&other, s, keys); err != nil {
+		t.Fatal(err)
+	}
+	refused("KYIDENTITY_ISSUER_URL. Is it the right database?", timer...)
+	other = *cfg
+	other.EncryptionKey = bytes.Repeat([]byte{7}, 32)
+	exec(`DELETE FROM system_settings WHERE key=?`, config.ReplicaConfigSetting)
+	if err := checkReplicaConfig(&other, s, keys); err != nil {
+		t.Fatal(err)
+	}
+	refused("KYIDENTITY_ENCRYPTION_KEY. Is it the right database?", timer...)
+	exec(`DELETE FROM system_settings WHERE key=?`, config.ReplicaConfigSetting)
+	if n := count(`SELECT COUNT(*) FROM system_settings WHERE key='` + store.DatabaseMarkSetting + `'`); n != 0 {
+		t.Fatal("a refused run marked the database")
+	}
+	if err := checkReplicaConfig(cfg, s, keys); err != nil {
+		t.Fatal(err)
+	}
+
 	// Restored and not fenced yet: the servers would refuse to start.
 	set(store.DatabaseMarkSetting, `{"timeline":999999,"at":1}`)
 	refused("fence-restored-database", timer...)
@@ -353,7 +387,10 @@ func TestResyncSystemHosted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{Tenancy: "multi", DatabaseURL: u}
+	keyDir := t.TempDir()
+	newKeys(t, keyDir)
+	cfg := &config.Config{Tenancy: "multi", DatabaseURL: u, IssuerURL: "https://id.example.test", EncryptionKey: bytes.Repeat([]byte{1}, 32),
+		RSAKeyPath: filepath.Join(keyDir, "rsa.key"), VAPIDKeyPath: filepath.Join(keyDir, "vapid.key")}
 	hostedResync(t, cfg, path, func(args []string, out io.Writer) error {
 		return resyncSystem(args, out, func() (*config.Config, error) { return cfg, nil })
 	})

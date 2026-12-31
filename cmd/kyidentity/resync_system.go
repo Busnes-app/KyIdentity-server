@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
@@ -57,7 +58,9 @@ func resyncSystem(args []string, out io.Writer, load func() (*config.Config, err
 		if !*removedOnly {
 			return errors.New("this is a hosted build: resync-system is available only with --removed-only; for a full resync use Resync directory on the connector")
 		}
-		if *db != "" {
+		given := false
+		flags.Visit(func(f *flag.Flag) { given = given || f.Name == "db" }) // also an empty one
+		if given {
 			return errors.New("this is a hosted build: resync-system takes no --db")
 		}
 		s, err = openHostedResync(load)
@@ -145,7 +148,7 @@ func openResync(path string) (*store.Store, error) {
 
 // openHostedResync opens the PostgreSQL database of a hosted server's own configuration, for a
 // timer that nobody watches start: it never migrates, and refuses what a start would refuse, a
-// database of the other tenancy mode and one restored but not fenced yet.
+// database whose servers run with other settings or keys and one restored but not fenced yet.
 func openHostedResync(load func() (*config.Config, error)) (*store.Store, error) {
 	cfg, err := load()
 	if err != nil {
@@ -173,6 +176,15 @@ func checkHostedResync(cfg *config.Config, s *store.Store) error {
 	}
 	if err := sameTenancy(cfg, s, false); err != nil {
 		return err
+	}
+	// A start would record its settings; the timer must find the servers' own, or it may be at
+	// another installation's database.
+	if diff, recorded, err := recordedDiff(cfg, s); err != nil {
+		return err
+	} else if !recorded {
+		return errors.New("no server has started on this database yet: start the servers first")
+	} else if len(diff) > 0 {
+		return fmt.Errorf("this configuration differs from the servers' recorded in the database: %s. Is it the right database? Give the timer the servers' own settings and keys", strings.Join(diff, ", "))
 	}
 	return checkDatabaseMark(s, func(string, ...any) {}) // the server's start says what it logs
 }
