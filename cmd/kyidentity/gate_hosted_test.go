@@ -94,25 +94,22 @@ func hostedEnv(t *testing.T) (*config.Config, string) {
 // put-back-records in a hosted build, with the configuration it really loads: a trial run, and a
 // run that adds an organisation.
 func TestHostedCommandsPutBackRecords(t *testing.T) {
-	cfg, path := hostedEnv(t)
+	_, path := hostedEnv(t)
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil } // the tests share one role
 	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
 	t.Setenv(carryFromVariable, "")
 	t.Setenv(carryFromVariable+"_FILE", "")
-	s, err := openStore(cfg)
-	if err != nil {
+	if _, err := startCheck(t); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Close() })
 	raw, err := store.OpenRawForTest(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = raw.Close() })
-	for key, v := range map[string]string{store.TenancySetting: "multi", store.RestoreGenerationSetting: "restore-1"} {
-		if _, err := raw.Exec(`INSERT INTO system_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, v); err != nil {
-			t.Fatal(err)
-		}
+	confirm := []string{"--confirm", "id.krotri.app", "--reason", "restore-31-Dec"}
+	if out, err := fence(t, confirm...); err != nil {
+		t.Fatal(out, err)
 	}
 	list := filepath.Join(t.TempDir(), "billing")
 	text := `{"format":"` + store.AppPeopleFormat + `","issuer":"https://id.krotri.app","client":"` + store.BillingList + `","at":"2026-12-31T06:40:01Z"}
@@ -134,7 +131,7 @@ func TestHostedCommandsPutBackRecords(t *testing.T) {
 		t.Fatalf("trial run: %v, %q", err, out.String())
 	}
 	out.Reset()
-	if err := runPutBackRecords([]string{"--list", list, "--confirm", "id.krotri.app", "--reason", "restore-31-Dec"}, &out, &out); err != nil || orgs() != 1 {
+	if err := runPutBackRecords(append([]string{"--list", list}, confirm...), &out, &out); err != nil || orgs() != 1 {
 		t.Fatalf("%v, %q", err, out.String())
 	}
 }
