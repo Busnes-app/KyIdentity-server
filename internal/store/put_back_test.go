@@ -252,6 +252,30 @@ func TestPutBackRecordsWithTheOldDatabase(t *testing.T) {
 	}
 }
 
+// An organisation that was ended in the old database comes back closed and is ended again.
+func TestPutBackRecordsEndsAnEndedOrgAgain(t *testing.T) {
+	t.Parallel()
+	f := newPutBackFixture(t, func(f *eraseFixture) { f.end(t, "delta") })
+	lines := f.mustPutBack(t, f.old, PutBackReport{People: 4, Orgs: 1, Known: 9})
+	delta := f.orgs["delta"]
+	if got := lines[delta]; !strings.Contains(got, PutBackWasDeleted) {
+		t.Errorf("the ended one: %q", got)
+	}
+	report, list := f.carry(t)
+	if report.EndAgain != 1 || report.DeleteAgain != 0 {
+		t.Fatalf("carry: %+v", report)
+	}
+	if _, err := f.run(list, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.text(t, f.restored, `SELECT status FROM orgs WHERE id=?`, delta); got != "deleted" {
+		t.Errorf("delta is %s", got)
+	}
+	if got := f.text(t, f.restored, `SELECT COUNT(*)::text FROM users WHERE org_id=? AND status='active'`, delta); got != "0" {
+		t.Errorf("%s people of delta may sign in", got)
+	}
+}
+
 // Without it the lists are all there is: names and the holder come from them, and every record
 // that may have been erased since is named.
 func TestPutBackRecordsFromTheListsAlone(t *testing.T) {

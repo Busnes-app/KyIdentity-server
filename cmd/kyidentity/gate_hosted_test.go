@@ -16,7 +16,7 @@ import (
 // A hosted build runs the server and the subcommands that load the multi-tenant
 // configuration; every other subcommand would open a single-tenant install.
 func TestHostedCommands(t *testing.T) {
-	for _, args := range [][]string{nil, {"backfill-holder-apps"}, {"platform-token"}, {"purge-key"}, {"bootstrap-admin"}, {"accept-replica-config", "x"}, {"resync-system"}, {"healthcheck"}} {
+	for _, args := range [][]string{nil, {"backfill-holder-apps"}, {"platform-token"}, {"purge-key"}, {"put-back-records"}, {"bootstrap-admin"}, {"accept-replica-config", "x"}, {"resync-system"}, {"healthcheck"}} {
 		if err := checkHostedCommand(args); err != nil {
 			t.Errorf("%q: %v", args, err)
 		}
