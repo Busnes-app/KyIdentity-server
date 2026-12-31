@@ -497,7 +497,9 @@ all before the first start:
 3. `carry-keyrings`, with an old database
 4. `erase-restored-accounts`, with an old database. It has to come after 2, so that somebody
    erased since the restore point is erased again
-5. `list-app-keys`
+5. `seen-heads-raise-generation`, only for [device records that were not
+   carried](#device-records-that-were-not-carried)
+6. `list-app-keys`
 
 **The lists.** One from every app of the suite that is connected, and one from billing. Make them
 after `fence-restored-database`, with a query on each app's own database that only reads. An older list
@@ -647,6 +649,11 @@ and what the apps sealed since would stay closed. `kyidentity carry-keyrings` co
 from the database as it was before the restore. So keep that database until this is done, or restore
 into a new one beside it.
 
+It copies people's **device records** too ([SEEN-HEADS.md](SEEN-HEADS.md)). By such a record a
+person's KyDrive devices notice when a server shows them an older state than they have seen, and they
+refuse it then. A restored record is an older state. So without the carry the devices that saw the
+later one refuse to open that person's encrypted files until a check on the device has been done again.
+
 Both must be PostgreSQL. Run it after `fence-restored-database`, on a multi-tenant install also after
 `put-back-records`, and before any server starts, with the servers' full environment and with the release that last ran on the old database. No server may
 use the old database any more. The command only reads it, and locks its account and keyring tables
@@ -673,17 +680,20 @@ until it is done, so no server can change them. Use the role that owns the table
      A line without a client is an account that is here again, with or without a keyring.
      `erase_again`: it was erased since; the next section erases it again. `delete_again`: the old
      database has no trace of it, or not of its deletion. Look at it before you let people in, and
-     delete it if it shouldn't be there.
+     delete it if it shouldn't be there. A reason that begins with `record_` names somebody whose
+     device record is [not carried](#device-records-that-were-not-carried).
    - `--erase-again`: what was erased since, for
      [the next section](#erase-again-what-was-erased-since-the-restore-point).
 
 3. Do it:
 
    ```bash
-   kyidentity carry-keyrings --erase-again erase-again.tsv --confirm id.example.com --reason restore-1234
+   kyidentity carry-keyrings --at-risk at-risk-done.tsv --erase-again erase-again.tsv --confirm id.example.com --reason restore-1234
    ```
 
 4. If it says so, go on with the next section before you start a server.
+5. If it ends with *not complete: device records were left out*, everything else is carried. Go on
+   under [Device records that were not carried](#device-records-that-were-not-carried).
 
 **Who is carried:** everybody with a keyring in the old database who has the same account in both:
 same organisation, same ID, same time of creation. They get the whole keyring as it was last: the
@@ -692,6 +702,11 @@ had revoked stays revoked. Mails about a new browser or passkey that were still 
 along too. Somebody erased since the restore point is left out. Transfers to a new browser that were
 under way are not carried; start them again. It is one transaction, all or nothing, and a second run
 changes nothing.
+
+**Whose device record is carried:** everybody with one in the old database who has the same account in
+both, with or without a keyring. The whole record goes over, or nothing of it: key, generation, logs
+and devices. It has to pass these checks first: every entry has this server's receipt for its place, no
+entry is missing in the middle, and the restored record is an earlier state of it.
 
 **Deletions that still wait for their date are carried too:** whoever was deleted since the restore
 point is deleted in the restored database as well, with the keyring and with the dates of the
@@ -747,6 +762,74 @@ database, and run the command again: it carries what is still different.
 Everybody has to sign in again, with the password and second factor they had at the restore point.
 A trusted browser still opens the keyring, and so does the newest Emergency Kit. A kit that was
 replaced doesn't.
+
+### Device records that were not carried
+
+`carry-keyrings` ends with *not complete: device records were left out* if somebody's record failed a
+check. That person keeps the restored record, unchanged. Everybody else is carried. The `--at-risk`
+file has a line for each, without a client:
+
+| Reason | What it means |
+|---|---|
+| `record_older` | The restored record is ahead of the old database's. Is it the right old database? |
+| `record_forked` | The two went different ways after a common start, or never had one |
+| `record_other_key` | Another record key, without the change of generation that belongs to it |
+| `record_not_in_old` | Only the restored database has a record |
+| `record_broken` | It doesn't fit together: an entry is missing or changed, or a receipt isn't this server's |
+| `record_no_account` | No account here. `put-back-records` before the carry adds it |
+| `record_other_account` | The same ID, but another account |
+
+Each of them means that one of the two databases was changed by something else than KyIdentity, or that
+they don't belong together. Find out which before you go on. `record_no_account` is the exception: it
+is normal for somebody created after the restore point.
+
+**What a carry from an old database that somebody tampered with can and can't do.** The receipts and
+the chain of entries prove that this server accepted every entry in its place, and that none is missing
+in the middle. Without this server's encryption key nobody can add an entry the server never accepted.
+They don't prove that the end is there: somebody who can write to the old database can cut off the
+newest entries. Nor do they prove that the generation, the record key or the devices' positions are
+right, or that a log begun since the restore point is this person's own. So a record can also be made
+to look as if its owner had reset it, or had begun a new log and no device needed the older ones any
+more. KyIdentity deletes entries in both cases, and the carry then deletes them in the restored
+database too, **also entries from before the restore point**. The backup still has those. The carry
+refuses such a record only where it contradicts itself or the restored one, for example a reset
+without a higher generation. It can't notice the rest. The devices still check on their own what they
+get, against what they have seen themselves: one that saw more than was carried refuses. And such a database can keep the carry from ending, with more rows than there is memory for or
+with IDs that don't fit in a list. Then nothing is changed.
+
+**If the old database is lost, or you don't trust it, don't carry from it.** Then the way is the check
+on the devices: each person confirms again on a device what the state of their encrypted files is.
+
+**Raise the generation** only for people whose record was not carried. After the restore their record
+can have a lower generation than their devices have seen, if the record key was changed or reset since
+the restore point. Such a device refuses the record, and the check on the device doesn't help while the
+generation is too low. `kyidentity seen-heads-raise-generation` sets it to at least the number you
+give. It never lowers one, and it changes no key, no entry and no device's position.
+
+```bash
+kyidentity seen-heads-raise-generation --to 1000 --from at-risk-done.tsv
+kyidentity seen-heads-raise-generation --to 1000 --from at-risk-done.tsv --confirm id.example.com --reason restore-1234
+```
+
+The first only counts and ends with an error. The second is written to the audit log, with the counts
+and without names. PostgreSQL only, with every server stopped and the servers' full environment, on a
+database that `fence-restored-database` has fenced. `--user ID`, once per person, names people
+yourself.
+
+- **When:** after the carry, for the people it left out. If the old database is lost or not trusted, with
+  `--all`; then there is no carry. It may also be later, with the servers stopped again, if somebody's
+  device still refuses.
+- **When not:** for anybody whose record was carried, since theirs is right already. The command refuses
+  `--all` after a carry, as long as the carry is in the audit log. That log is kept for
+  `KYIDENTITY_AUDIT_RETENTION`, 180 days if not set, so later name the people yourself. Never before the carry: a raised record looks newer than the old database's,
+  and the carry leaves it out as `record_older`.
+- **Which number:** higher than any change of the record key can have reached. A person's generation
+  goes up by one with each, so 1000 is enough the first time. After another restore take a higher
+  one, such as 2000. The step can be large, but not without limit: the command says what the most is.
+- **A device that has seen a still higher generation** goes on refusing. Run the command again with a
+  higher number.
+- **It doesn't replace the check.** The raise only makes the check possible again. The devices still
+  ask for it.
 
 ### Erase again what was erased since the restore point
 

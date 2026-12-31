@@ -389,6 +389,8 @@ var orgSQLAllowlist = map[string]string{
 	"Store.evaluateSpray":                           "platform: spraying is install-wide; its alert is the platform's (NULL org)",
 	"Store.evaluateOutages":                         "platform: the alert worker over every org; each alert carries its org_id",
 	"migrateOrgIDRequiredPostgres":                  "migration: lifts and restores the alerts org_id trigger around the platform-alert move",
+	"Store.RaiseSeenGeneration":                     "platform: an operator's command after a restore, over the accounts it names or every org's",
+	"carriedSinceRestore":                           "platform: asks whether this database's own restore was followed by a carry, not about an org",
 	"Store.OldestWaitingMail":                       "platform: a metric of the whole server, one time over every org's waiting mail",
 	"Store.QueueMail":                               "a code or link found by its hash names its own account",
 	"Store.NoticeAddressHolds":                      "one worker for the whole server; a queued notice names its account by ID",

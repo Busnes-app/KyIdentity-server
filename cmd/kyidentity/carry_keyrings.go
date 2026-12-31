@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/api"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
@@ -23,14 +24,16 @@ const carryUsage = "Usage: kyidentity carry-keyrings [--at-risk FILE] [--erase-a
 	"Run it once after fence-restored-database, before any server starts, with the servers' full\n" +
 	"environment. It replaces people's keyrings in the restored PostgreSQL database with those of\n" +
 	"the database from before the restore, so what their apps sealed since still opens, and deletes\n" +
-	"again who was waiting for their erasure there, with the same dates. That database is only read; " + carryFromVariable + "[_FILE] names it, and no\n" +
+	"again who was waiting for their erasure there, with the same dates. The records by which people's\n" +
+	"devices notice an older state come along too. That database is only read; " + carryFromVariable + "[_FILE] names it, and no\n" +
 	"server may use it any more. Without --confirm it only counts, changes nothing in the database\n" +
-	"and exits with an error. See docs/RESTORE.md.\n\n" +
+	"and exits with an error. It also does if a device record was left out. See docs/RESTORE.md.\n\n" +
 	"  --confirm HOST       the host name of this server's KYIDENTITY_ISSUER_URL\n" +
 	"  --reason TEXT        why, for the audit log: no names, 3 to 100 letters, digits and . _ : / # -\n" +
 	"  --at-risk FILE       write the app keys the restored database lacks to a new file: organisation,\n" +
 	"                       user and client IDs, and what becomes of each; and the accounts that\n" +
-	"                       are here again and have to be erased or deleted again\n" +
+	"                       are here again and have to be erased or deleted again; and the people whose\n" +
+	"                       device record is not carried, with the reason\n" +
 	"  --erase-again FILE   write what was erased since the restore point to a new file, for\n" +
 	"                       erase-restored-accounts. What a refusal is about goes to FILE.refused\n" +
 	"  --without-client ID  leave out the app keys of a client the restored database doesn't have\n"
@@ -97,11 +100,11 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	if err := alone(); err != nil {
 		return err
 	}
-	opt := store.KeyringCarryOptions{DryRun: dryRun, WithoutClients: without, Alone: alone}
+	opt := store.KeyringCarryOptions{DryRun: dryRun, WithoutClients: without, Alone: alone, Receipt: api.SeenReceiptCheck(cfg.EncryptionKey)}
 	// The function's own result: a list goes with a refusal, but stays if the keyrings may have
 	// been carried.
 	kept := func() bool {
-		return err == nil || errors.Is(err, errCarryTrial) || errors.Is(err, store.ErrCarryUncertain) || errors.Is(err, store.ErrCarryStale)
+		return err == nil || errors.Is(err, errCarryTrial) || errors.Is(err, errRecordsLeft) || errors.Is(err, store.ErrCarryUncertain) || errors.Is(err, store.ErrCarryStale)
 	}
 	if *atRisk != "" {
 		f, openErr := newOwnerFile(*atRisk)
@@ -152,6 +155,8 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 		"Here again without a trace in the old database: %d\nOrganisations with another date for their erasure: %d\nWaiting for an erasure that was cancelled since: %d\n",
 		report.InOld, verb, report.Carried, report.Unchanged, report.Deleted, report.NoAccount, report.OtherAccount, report.AppKeysLeft, report.AtRisk,
 		report.Deletions, report.EraseAgain, report.EndAgain, report.ErasedOnly, report.DeleteAgain, report.OrgsWaiting, report.CancelledSince)
+	fmt.Fprintf(out, "People with a device record in the old database: %d\n%s: %d\nAlready the same: %d\nLeft out, erased since: %d\nDevice records NOT carried: %d\n",
+		report.Records, verb, report.RecordsCarried, report.RecordsUnchanged, report.RecordsDeleted, report.RecordsLeft)
 	if dryRun {
 		return fmt.Errorf("%w. To do it, add --confirm %s --reason TEXT", errCarryTrial, host.Hostname())
 	}
@@ -171,6 +176,9 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	if report.DeleteAgain > 0 {
 		fmt.Fprintln(out, "Let nobody but administrators in until somebody has looked at the accounts without a trace. --at-risk lists them, also in another run before the first start.")
 	}
+	if report.RecordsLeft > 0 {
+		return fmt.Errorf("%w: %d. Everything else is done. --at-risk FILE lists the people with the reason, also in another run before the first start. Go on under \"Device records that were not carried\" in docs/RESTORE.md", errRecordsLeft, report.RecordsLeft)
+	}
 	fmt.Fprintln(out, "Done. Continue in docs/RESTORE.md.")
 	return nil
 }
@@ -180,11 +188,21 @@ var carryKeyrings = (*store.Store).CarryKeyrings
 
 var errCarryTrial = errors.New("nothing was changed in the database: this was a trial run")
 
+// errRecordsLeft comes after the commit: what could be carried is.
+var errRecordsLeft = errors.New("not complete: device records were left out")
+
+const atRiskHeading = "org_id\tuser_id\tclient_id\tafter"
+
 func writeAtRisk(f *os.File, keys []store.KeyringAtRisk) error {
 	w := bufio.NewWriter(f)
-	fmt.Fprintln(w, "org_id\tuser_id\tclient_id\tafter")
+	fmt.Fprintln(w, atRiskHeading)
 	for _, k := range keys {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", k.OrgID, k.UserID, k.ClientID, k.After)
+		line := strings.Join([]string{k.OrgID, k.UserID, k.ClientID, k.After}, "\t")
+		if strings.Count(line, "\t") != 3 || strings.ContainsAny(line, "\r\n") {
+			// KyIdentity makes no such ID, and the line would name somebody else.
+			return fmt.Errorf("an ID in one of the databases has a tab or a line break: %q. Somebody has changed that database", line)
+		}
+		fmt.Fprintln(w, line)
 	}
 	if err := w.Flush(); err != nil {
 		return err

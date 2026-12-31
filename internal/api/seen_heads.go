@@ -67,6 +67,14 @@ func seenHeadsPublisher(encryptionKey []byte) *hybridsig.PrivateKey {
 	return key
 }
 
+// SeenReceiptCheck checks receipts that a server with this encryption key gave.
+func SeenReceiptCheck(encryptionKey []byte) store.SeenReceiptCheck {
+	key := seenHeadsPublisher(encryptionKey).Public()
+	return func(logID string, link store.SeenLink, signature []byte) error {
+		return key.Verify(seenHeadsReceiptDomain, SeenReceiptMessage(logID, link), signature)
+	}
+}
+
 func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey), verify: s.oauthEngine.ReadingAccessToken}
 	h.routes(mux)
