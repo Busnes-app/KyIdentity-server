@@ -406,3 +406,5 @@ revocation state. An Emergency Kit must match the restored recovery wrapper.
 After a restore with PostgreSQL's own tools, `kyidentity carry-keyrings` brings the envelopes
 from the database before the restore into the restored one, per person all or none:
 [RESTORE.md](RESTORE.md#carry-the-keyrings-over). It copies ciphertext and opens nothing.
+`kyidentity list-app-keys` then writes who has a key for one app, without any key, so that the
+app can check what it holds: [RESTORE.md](RESTORE.md#list-an-apps-keys).
