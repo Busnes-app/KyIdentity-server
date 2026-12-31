@@ -51,7 +51,7 @@ var errDatabaseRewound = fmt.Errorf("%w: it runs on a new timeline, on a databas
 func checkDatabaseMark(s *store.Store, logf func(string, ...any)) error {
 	watched, err := s.MarkDatabase()
 	if errors.Is(err, store.ErrFencePending) {
-		return fmt.Errorf("%w. Keep every server stopped and run it again (docs/RESTORE.md)", err)
+		return fmt.Errorf("%w. Keep every server stopped and run it to the end (docs/RESTORE.md)", err)
 	}
 	if errors.Is(err, store.ErrDatabaseRewound) {
 		return errDatabaseRewound

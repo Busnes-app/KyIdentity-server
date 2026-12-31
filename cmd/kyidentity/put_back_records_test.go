@@ -218,6 +218,23 @@ func TestPutBackRecordsCommand(t *testing.T) {
 	if out, err := putBack(t, with("--check")...); err != nil || !strings.HasSuffix(out, "Nothing is open.\n") {
 		t.Fatalf("check at the end: %q, %v", out, err)
 	}
+
+	// The Staff organisation, which nothing names to the app: shown, and the check ends well.
+	const staff = "0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c21"
+	if _, err := raw[restoredURL].Exec(`INSERT INTO orgs(id,name,kind,status,home_region,created_at,updated_at) VALUES($1,'Staff','staff','active','local',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, staff); err != nil {
+		t.Fatal(err)
+	}
+	const line = "Staff organisation, active in the app but not told to this app, so not counted: \"notes\"\n"
+	lists = []string{"--list", billing, "--list", list(here, "notes", `{"org":"`+org+`"}`, `{"user":"`+user+`","org":"`+org+`"}`, `{"org":"`+staff+`","active":true}`)}
+	if out, err := putBack(t, with("--check")...); err != nil || !strings.Contains(out, "have that app off: 0\n") || !strings.HasSuffix(out, line+"Nothing is open.\n") {
+		t.Fatalf("check with Staff: %q, %v", out, err)
+	}
+	if _, err := raw[restoredURL].Exec(`INSERT INTO org_apps(org_id,app_id,enabled,quotas_json) SELECT $1,id,FALSE,'{}' FROM app_registry WHERE client_id='notes'`, staff); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := putBack(t, with("--check")...); !refusedWith(err, "still open") || !strings.Contains(out, "have that app off: 1\n") || strings.Contains(out, "not told") {
+		t.Fatalf("check with Staff and the app off: %q, %v", out, err)
+	}
 }
 
 // startStoreOnly opens the configured database without a server's start checks.

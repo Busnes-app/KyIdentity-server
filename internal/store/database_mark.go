@@ -33,8 +33,9 @@ const (
 // ErrDatabaseRewound is a database that looks restored and hasn't been fenced.
 var ErrDatabaseRewound = errors.New("this database looks restored from a backup")
 
-// ErrFencePending is a fence that was started and hasn't finished (BeginFence).
-var ErrFencePending = fmt.Errorf("%w, and fence-restored-database was started on it and did not finish", ErrDatabaseRewound)
+// ErrFencePending is a database waiting for its fence: one was started and hasn't finished
+// (BeginFence), or whoever swapped the database in wrote the empty mark and none was started.
+var ErrFencePending = fmt.Errorf("%w, and fence-restored-database has not finished on it", ErrDatabaseRewound)
 
 // ErrAlreadyFenced is a second fence of the same restore.
 var ErrAlreadyFenced = errors.New("this restore was fenced before")

@@ -209,7 +209,7 @@ func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
 	s := open()
 	err := checkDatabaseMark(s, t.Logf)
 	_ = s.Close()
-	if !errors.Is(err, store.ErrFencePending) || !refusedWith(err, "run it again") {
+	if !errors.Is(err, store.ErrFencePending) || !refusedWith(err, "fence-restored-database has not finished on it. Keep every server stopped and run it to the end") {
 		t.Fatal("a server starts on a migrated copy that isn't fenced:", err)
 	}
 	exec(`DROP INDEX one_restore`)
