@@ -24,8 +24,10 @@ func TestStartAfterARestoreMarksLogoutsOnlyOnSQLite(t *testing.T) {
 	if err := applyRestoreMarker(dir, s, audit.NewLogger(s)); err != nil {
 		t.Fatal(err)
 	}
-	if d := onlyLogout(t, s); d.Reason != store.LogoutSignInAgain || d.Restored == s.Postgres() {
-		t.Fatalf("PostgreSQL %v: %s, restored %v", s.Postgres(), d.Reason, d.Restored)
+	for _, d := range bothLogouts(t, s) {
+		if d.Reason != store.LogoutSignInAgain || d.Restored == s.Postgres() {
+			t.Fatalf("PostgreSQL %v: %s, restored %v", s.Postgres(), d.Reason, d.Restored)
+		}
 	}
 }
 
@@ -48,13 +50,14 @@ func signInToApp(t *testing.T, s *store.Store) {
 	}
 }
 
-func onlyLogout(t *testing.T, s *store.Store) store.LogoutDelivery {
+// bothLogouts are the one of the login s1 and the one for all of u1.
+func bothLogouts(t *testing.T, s *store.Store) []store.LogoutDelivery {
 	t.Helper()
 	rows, err := s.DefaultOrg().ListLogoutDeliveries("u1", 0)
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("%d logouts, %v", len(rows), err)
+	if err != nil || len(rows) != 2 || rows[0].SID+rows[1].SID != "s1" {
+		t.Fatalf("logouts %+v, %v", rows, err)
 	}
-	return rows[0]
+	return rows
 }
 
 // Other sessions stop the fence before it writes anything, also the update of an older schema, and it

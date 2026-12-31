@@ -31,6 +31,7 @@ func TestEraseRestoredCommand(t *testing.T) {
 	sessions := 0
 	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
 	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	noStrangers(t)
 	const gone, stays = "erased-since", "stays-here"
 	for _, url := range []string{restoredURL, oldURL} { // the old database is used last
 		t.Setenv("KYIDENTITY_DATABASE_URL", url)

@@ -97,6 +97,7 @@ func TestHostedCommandsPutBackRecords(t *testing.T) {
 	_, path := hostedEnv(t)
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil } // the tests share one role
 	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	noStrangers(t)
 	t.Setenv(carryFromVariable, "")
 	t.Setenv(carryFromVariable+"_FILE", "")
 	if _, err := startCheck(t); err != nil {

@@ -233,6 +233,13 @@ func strangers(n *int) func(*store.Store, string) ([]store.DatabaseSession, erro
 	}
 }
 
+// noStrangers leaves out the sessions of the tests that share the database.
+func noStrangers(t *testing.T) {
+	t.Helper()
+	anySessions = strangers(new(int))
+	t.Cleanup(func() { anySessions = (*store.Store).AnyOtherSessions })
+}
+
 func TestFenceRestoredDatabaseOfAnOlderRelease(t *testing.T) {
 	dbURL, _ := replicaEnv(t)
 	t.Setenv("KYIDENTITY_REPLICATED", "false")
@@ -333,16 +340,16 @@ func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
 	// The session comes after the first look, as a pooler's does.
 	pooled := os.Getenv("KYIDENTITY_TEST_POOLED") != ""
 	var kept *sql.DB
-	otherSessions = func(s *store.Store, app string) (int, error) {
-		n, err := s.OtherSessions(app)
-		if err == nil && n == 0 && kept == nil && !pooled {
+	anySessions = func(s *store.Store, app string) ([]store.DatabaseSession, error) {
+		found, err := s.AnyOtherSessions(app)
+		if err == nil && len(found) == 0 && kept == nil && !pooled {
 			if kept, err = sql.Open("pgx", u.String()); err == nil {
 				err = kept.Ping()
 			}
 		}
-		return n, err
+		return found, err
 	}
-	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	t.Cleanup(func() { anySessions = (*store.Store).AnyOtherSessions })
 	fences := func() (n int) {
 		t.Helper()
 		db, err := sql.Open("pgx", u.String())
@@ -378,8 +385,10 @@ func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
 	}
 	s = open()
 	defer func() { _ = s.Close() }()
-	if d := onlyLogout(t, s); d.Reason != store.LogoutSignInAgain || !d.Restored {
-		t.Fatalf("the app isn't told about the restore: %+v", d)
+	for _, d := range bothLogouts(t, s) {
+		if d.Reason != store.LogoutSignInAgain || !d.Restored {
+			t.Fatalf("the app isn't told about the restore: %+v", d)
+		}
 	}
 }
 

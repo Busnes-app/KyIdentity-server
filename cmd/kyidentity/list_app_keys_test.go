@@ -152,6 +152,7 @@ func TestListAppKeysOnARestoredDatabase(t *testing.T) {
 	replicaEnv(t)
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil }
 	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	noStrangers(t)
 	s, err := startCheck(t)
 	if err != nil {
 		t.Fatal(err)

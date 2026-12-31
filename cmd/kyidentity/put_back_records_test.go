@@ -39,6 +39,7 @@ func TestPutBackRecordsCommand(t *testing.T) {
 	sessions := 0
 	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
 	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	noStrangers(t)
 	t.Setenv(carryFromVariable, "")
 	t.Setenv(carryFromVariable+"_FILE", "")
 	raw := map[string]*sql.DB{}
