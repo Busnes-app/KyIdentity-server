@@ -479,8 +479,9 @@ all before the first start:
 5. `list-app-keys`
 
 **The lists.** One from every app of the suite that is connected, and one from billing. Make them
-after the restore, with a query on each app's own database that only reads. A list is UTF-8 with one
-JSON object per line:
+after `fence-restored-database`, with a query on each app's own database that only reads. An older list
+can lack somebody the app has now, so it is refused. A list is UTF-8 with one JSON object per line, each
+at most 64 KiB long:
 
 ```json
 {"format":"ky-app-people/1","issuer":"https://id.example.com","client":"kycalendar","at":"2026-12-31T06:40:01Z"}
@@ -490,7 +491,8 @@ JSON object per line:
 ```
 
 - `issuer` is this server's `KYIDENTITY_ISSUER_URL`, `client` the app's client ID, or `billing`.
-  `end` is the number of entries.
+  `end` is the number of entries. `at` is when the query began, by the clock of the app's database.
+  Never enter it by hand: it is how an old list is noticed.
 - An entry with `user` is a person, one without is an organisation. Both IDs are KyIdentity's, in
   lower case. `active` says whether the app lets them in now.
 - `name`, `email` and `mailbox` only where the app has them. `mailbox` is an address on this
@@ -556,6 +558,8 @@ not added), the organisation ID, the user ID, and notes for staff:
   `--report FILE` the new file `FILE.refused` names them. Find out in the apps which is right.
 - *nothing tells the home region:* give it with `--home-region`. It goes for every organisation whose
   region neither billing nor the old database has.
+- *older than the fence:* that list was made too early. Make all of them again. *Later than the clock:*
+  the clocks of the two database servers are more than 5 minutes apart. Set them right first.
 - *line N:* the list isn't whole or has a field this format doesn't have. Make it again.
 
 **Check it before you let anybody in.** Apart from the logouts, the apps hear nothing while their connections are held. So do
@@ -567,7 +571,8 @@ still open:
 kyidentity put-back-records --check --list kycalendar.jsonl --list kypost.jsonl --list billing.jsonl
 ```
 
-It changes nothing and servers may run. It ends with an error while an app knows somebody who is
+It changes nothing and servers may run. It refuses lists from before the last run that put somebody back,
+or from before the last update about these people that an app confirmed: make them again. It ends with an error while an app knows somebody who is
 unknown here, has a person as active who is closed, deleted or without access to it here, has an
 organisation as active that isn't or has the app switched off here, or hasn't confirmed an update.
 An app that is switched off here for everybody isn't counted: nobody can sign in to it.

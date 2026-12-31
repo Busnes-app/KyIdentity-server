@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,12 @@ const AppPeopleFormat = "ky-app-people/1"
 
 // BillingList is the client of the billing service's list, which is no app.
 const BillingList = "billing"
+
+// maxAppPeopleLine is more than any entry needs: names, addresses and plan are short.
+const maxAppPeopleLine = 64 << 10
+
+// listClockAhead is how far the clock of an app's database may be ahead of this one's.
+const listClockAhead = 5 * time.Minute
 
 // AppPeople is who and which organisations one app holds now.
 type AppPeople struct {
@@ -61,14 +68,17 @@ func (r AppPeopleRow) onlyApp() AppPeopleRow {
 // names the line and never quotes it.
 func ReadAppPeople(from io.Reader, issuer string) (AppPeople, error) {
 	var list AppPeople
-	r := bufio.NewReader(from)
+	r := bufio.NewReaderSize(from, maxAppPeopleLine)
 	n := 0
 	bad := func(what string) (AppPeople, error) {
 		return AppPeople{}, fmt.Errorf("line %d: %s", n, what)
 	}
 	next := func(into any) error {
 		n++
-		line, err := r.ReadBytes('\n')
+		line, err := r.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return errors.New("the line is too long")
+		}
 		if err != nil {
 			return errors.New("the list has no last line with its number of entries")
 		}
@@ -80,7 +90,10 @@ func ReadAppPeople(from io.Reader, issuer string) (AppPeople, error) {
 		Client string    `json:"client"`
 		At     time.Time `json:"at"`
 	}
-	if err := next(&head); err != nil || head.Format != AppPeopleFormat || head.Client == "" || head.At.IsZero() {
+	if err := next(&head); err != nil {
+		return bad("this is not a " + AppPeopleFormat + " list: " + err.Error())
+	}
+	if head.Format != AppPeopleFormat || head.Client == "" || head.At.IsZero() {
 		return bad("this is not a " + AppPeopleFormat + " list")
 	}
 	if head.Issuer != issuer {
@@ -118,6 +131,30 @@ func ReadAppPeople(from io.Reader, issuer string) (AppPeople, error) {
 		seen[key] = true
 		list.Rows = append(list.Rows, row)
 	}
+}
+
+// freshLists refuses a list made before since, which is when what happened: it can lack somebody
+// who is in the app now, and then nothing would tell. Times are compared in whole seconds.
+func freshLists(lists []AppPeople, now, since time.Time, what string) error {
+	for _, l := range lists {
+		at := l.At.UTC().Format(time.RFC3339)
+		if l.At.Before(since.Truncate(time.Second)) {
+			return refusePutBack("the list of %q is from %s, older than %s (%s). Make new lists of every app and of billing", l.Client, at, what, since.UTC().Format(time.RFC3339))
+		}
+		if l.At.After(now.Add(listClockAhead)) {
+			return refusePutBack("the list of %q is from %s, later than the clock of this database (%s). Set the clocks right and make it again", l.Client, at, now.UTC().Format(time.RFC3339))
+		}
+	}
+	return nil
+}
+
+// fencedAt is when this database was fenced after its last restore.
+func fencedAt(tx *sql.Tx) (time.Time, error) {
+	raw, mark, err := readMark(tx, RestoreFenceSetting)
+	if err == nil && raw == "" {
+		err = refusePutBack("this database was never fenced after a restore, so there is nothing to put back")
+	}
+	return time.UnixMicro(mark.At), err
 }
 
 // strictJSON reads one object and refuses fields that into doesn't have. Its errors don't quote.

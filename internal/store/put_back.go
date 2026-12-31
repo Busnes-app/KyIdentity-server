@@ -143,6 +143,13 @@ func (s *Store) PutBackRecords(audit *AuditEvent, opt PutBackOptions) (PutBackRe
 		if err != nil {
 			return err
 		}
+		fence, err := fencedAt(tx)
+		if err != nil {
+			return err
+		}
+		if err := freshLists(opt.Lists, time.UnixMicro(mark.At), fence, "the fence of this restore"); err != nil {
+			return err
+		}
 		w := &putBack{tx: tx, now: time.Now().UTC(), old: old, opt: opt, report: &report, people: map[string]*putBackPerson{}, orgs: map[string]*putBackOrg{}}
 		if err := w.plan(); err != nil {
 			return err
