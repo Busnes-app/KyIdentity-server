@@ -22,12 +22,23 @@ const hostedAuthentication = "hosted_authenticate"
 var passkeyB64 = base64.RawURLEncoding
 
 func (h *WebAuthnHandler) beginHostedPasskey(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Grant string }
+	var req struct {
+		Grant     string
+		Agreement *store.Agreement
+	}
 	if !readHostedCeremony(w, r, &req) {
 		return
 	}
 	u, err := h.store.HostedPasskeyHolder(req.Grant)
 	if !hostedCeremonyAccount(w, u, err) {
+		return
+	}
+	// Before the device makes a passkey, which a refusal at the finish would leave there unused.
+	if err := h.store.CheckAgreement(u.ID, req.Agreement); errors.Is(err, store.ErrAgreementRequired) {
+		writeAgreementRequired(w)
+		return
+	} else if err != nil {
+		stepUpInternalError(w)
 		return
 	}
 	challenge, err := h.issueChallenge(u.ID, hostedRegistration)
@@ -44,7 +55,8 @@ func (h *WebAuthnHandler) beginHostedPasskey(w http.ResponseWriter, r *http.Requ
 func (h *WebAuthnHandler) activateHostedPasskey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		finishRegistrationRequest
-		Grant string
+		Grant     string
+		Agreement *store.Agreement
 	}
 	if !readHostedCeremony(w, r, &req) {
 		return
@@ -77,7 +89,11 @@ func (h *WebAuthnHandler) activateHostedPasskey(w http.ResponseWriter, r *http.R
 		ID: uuid.NewString(), UserID: u.ID, CredentialID: passkeyB64.EncodeToString(id),
 		PublicKeySPKI: passkeyB64.EncodeToString(reg.PublicKeySPKI), SignCount: reg.SignCount,
 		Name: "Passkey", BackupEligible: reg.BackupEligible(), BackupState: reg.BackupState(),
-	}, enrolled.Row)
+	}, req.Agreement, enrolled.Row)
+	if errors.Is(err, store.ErrAgreementRequired) {
+		writeAgreementRequired(w)
+		return
+	}
 	if !hostedCeremonyAccount(w, u, err) {
 		return
 	}

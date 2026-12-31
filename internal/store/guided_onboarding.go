@@ -170,7 +170,8 @@ func (s *Store) CompleteGuidedCredential(ctx context.Context, tx *sql.Tx, userID
 // RegisterGuidedCredential is OPAQUE register/finish under authority onboarding_grant: it
 // stores the holder's record, registered under credential version next, and completes the
 // credential step with the raw grant, in one transaction. It returns the setup credential.
-func (s *Store) RegisterGuidedCredential(ctx context.Context, userID, grant string, version int, next int64, record []byte) (string, error) {
+// ErrAgreementRequired leaves the grant unspent.
+func (s *Store) RegisterGuidedCredential(ctx context.Context, userID, grant string, version int, next int64, record []byte, agreed *Agreement) (string, error) {
 	var setup string
 	err := s.UserWrite(userID, func(tx *sql.Tx) error {
 		var err error
@@ -181,7 +182,11 @@ func (s *Store) RegisterGuidedCredential(ctx context.Context, userID, grant stri
 		if err := tx.QueryRow(`SELECT org_id FROM users WHERE id=?`, userID).Scan(&org); err != nil {
 			return err
 		}
-		return putOpaqueRecordTx(tx, org, userID, version, next, record, time.Now().UTC())
+		now := time.Now().UTC()
+		if err := s.agreeTx(tx, userID, agreed, now); err != nil {
+			return err
+		}
+		return putOpaqueRecordTx(tx, org, userID, version, next, record, now)
 	})
 	return setup, err
 }

@@ -256,19 +256,19 @@ func TestCompleteGuidedCredentialRefusals(t *testing.T) {
 	}
 	// register/finish: a stale registration context fails the record write, and the same
 	// transaction leaves the grant unspent; then the right one spends it with the record.
-	if _, err := s.RegisterGuidedCredential(ctx, userA, grantA, 1, 7, []byte("record")); !errors.Is(err, ErrCredentialChanged) {
+	if _, err := s.RegisterGuidedCredential(ctx, userA, grantA, 1, 7, []byte("record"), nil); !errors.Is(err, ErrCredentialChanged) {
 		t.Fatalf("stale registration: %v", err)
 	}
 	if got, err := s.GuidedGrantUser(ctx, grantA); err != nil || got != userA {
 		t.Fatalf("a failed record write spent the grant: %q %v", got, err)
 	}
-	if setup, err := s.RegisterGuidedCredential(ctx, userA, grantA, 1, 1, []byte("record")); err != nil || setup == "" {
+	if setup, err := s.RegisterGuidedCredential(ctx, userA, grantA, 1, 1, []byte("record"), nil); err != nil || setup == "" {
 		t.Fatalf("guided registration: %v", err)
 	}
 	if record, version, err := s.OpaqueRecord(userA); err != nil || string(record) != "record" || version != 1 {
 		t.Fatalf("record %q v%d: %v", record, version, err)
 	}
-	if _, err := s.RegisterGuidedCredential(ctx, userA, grantA, 1, 2, []byte("again")); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RegisterGuidedCredential(ctx, userA, grantA, 1, 2, []byte("again"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("grant replay: %v", err)
 	}
 	// Past onboarding_deadline the grant authorizes nothing.

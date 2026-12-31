@@ -5,6 +5,7 @@ import { hostedPasskeyLogin } from '../hostedPasskey';
 import { parseBeginRegistration, parseSuccess } from '../parsers';
 import { createPasskey, isPasskeySupported } from '../webauthn';
 import { AuthFrame } from './AuthFrame';
+import { SetupAgreement, useSetupAgreement } from './SetupAgreement';
 import { usePoW } from '../pow';
 import { PoWCheck, heldButton } from './PoWCheck';
 
@@ -16,27 +17,29 @@ export function HostedPasskeySignup() {
   const supported = isPasskeySupported();
   // The finish activates the account, so it carries a proof, solved while the page is open.
   const pow = usePoW('hosted_signup', Boolean(grant) && supported && !address);
+  const agreement = useSetupAgreement(supported ? 'hosted_passkey' : null, grant);
 
   useEffect(() => {
     if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
   }, []);
 
   async function enroll() {
-    if (pow.blocked) return;
+    if (pow.blocked || agreement.blocked) return;
     setBusy(true);
     setError('');
     try {
       const options = await apiJson('/api/auth/hosted-passkey/enroll/begin', parseBeginRegistration, {
-        method: 'POST', body: JSON.stringify({ grant }),
+        method: 'POST', body: JSON.stringify({ grant, ...agreement.body }),
       });
       const registration = await createPasskey(options);
       await apiJson('/api/auth/hosted-passkey/enroll/finish', parseSuccess, {
-        method: 'POST', body: JSON.stringify({ grant, ...registration }),
+        method: 'POST', body: JSON.stringify({ grant, ...registration, ...agreement.body }),
         proof: pow.take,
       });
       setGrant('');
       setAddress(options.username);
     } catch (err) {
+      agreement.refused(err);
       setError(errorMessage(err, `Could not create your passkey. Return to ${suite} signup if your setup link has expired.`));
     } finally {
       setBusy(false);
@@ -72,8 +75,9 @@ export function HostedPasskeySignup() {
         ) : grant && supported ? (
           <>
             <p className="ky-auth-note">Use your device’s screen lock or security key to set up sign-in for your new address.</p>
+            <SetupAgreement agreement={agreement} />
             <PoWCheck state={pow.state} onRetry={pow.retry} action="create your passkey" />
-            <button className="ky-auth-submit" type="button" onClick={enroll} disabled={busy} {...heldButton(pow.blocked)}>
+            <button className="ky-auth-submit" type="button" onClick={enroll} disabled={busy || agreement.blocked} {...heldButton(pow.blocked)}>
               {busy ? 'Creating passkey…' : 'Create passkey'}
             </button>
           </>

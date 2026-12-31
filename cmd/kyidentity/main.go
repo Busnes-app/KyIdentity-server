@@ -236,6 +236,7 @@ func main() {
 	backup.SweepScratch(cfg.DataDir)
 	dbStore.SetRecoveryTextLimit(cfg.RecoveryTextsPerDay)
 	dbStore.SetDKIMSuffix(cfg.DKIMSuffix)
+	dbStore.SetAgreement(store.Agreement{EULA: cfg.EULAVersion, Privacy: cfg.PrivacyVersion})
 	mailCells, err := config.ParseMailCells(cfg.MailCells)
 	if err != nil {
 		log.Fatalf("mail cells: %v", err)

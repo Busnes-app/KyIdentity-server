@@ -26,6 +26,22 @@ platform outbox. Guided expiry compares that exact timestamp; absent completion 
 the original setup deadline to have passed. Hosted conversion uses `resume-hosted` with
 the recorded deletion deadline and cannot revive a never-completed reservation.
 
+**Agreement at first setup (hosted customer organisations).** Everybody who sets up an account
+in a customer organisation agrees to the EULA and confirms having read the Privacy Policy, once.
+The box is greyed out until the person has opened both documents from the page. The server can't
+prove that somebody opened or read them; it only checks that the setup names the current versions,
+and refuses it with `409 agreement_required` before a password or a passkey is stored, so the same
+link still works. The versions are the documents' "Last updated" dates, `KYIDENTITY_EULA_VERSION`
+and `KYIDENTITY_PRIVACY_VERSION` (`YYYY-MM-DD`). They are never fetched: change them when a
+document changes. A hosted build doesn't start without both. While servers have different dates,
+a setup that meets two of them is asked again. `user_agreements` keeps the time and the versions,
+no IP address and no browser, and the row goes when the account is erased.
+
+Not asked: the holder whose agreement billing passed on (`holder_agreement`, see
+[SUITE-DIRECTORY.md](SUITE-DIRECTORY.md)), also if the versions here are newer by then; staff
+accounts; anybody whose account was set up before; and recovery, a new device or a password reset.
+A server with one organisation shows and stores nothing, and refuses to start with these settings.
+
 **Plan-holder application access.** Platform org creation gives its holder ordinary
 assignments for the requested apps whose entitlement, application and OAuth client are
 enabled. These grants commit with org creation and the `platform.holder_apps_assigned`

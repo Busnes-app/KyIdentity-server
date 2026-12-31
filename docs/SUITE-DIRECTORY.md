@@ -770,6 +770,20 @@ sufficient. Identity accepts a positive Unix second at most 60 seconds ahead of 
 clock, which it keeps as its own time now, persists the first value only, and commits the audit and globally ordered revision with it.
 Omitted or null values preserve it; subsequent payments never change it. The optional
 create field is omitted from the create hash when absent, preserving old retries.
+
+`POST /platform/v1/orgs`, `/orgs/passkey` and `/orgs/onboarding` also take what the holder agreed
+to when signing up at billing:
+
+```json
+"holder_agreement": {"agreed_at": 1798700000, "eula_version": "2026-12-20", "privacy_version": "2026-12-20", "refund_version": "2026-12-20"}
+```
+
+`agreed_at` is the Unix second at which billing's server accepted the sign-up, at most 60 seconds
+ahead of Identity's clock. The versions are the documents' dates; they are stored as sent and not
+compared with Identity's own. All four are required when the object is there, otherwise the answer
+is `400 invalid_request` and nothing is created. With it the holder isn't asked at first setup,
+without it they are. It is part of the create hash, left out of it when absent, and in no answer or
+feed. A server from before schema version 91 refuses the field.
 The platform org read returns the stored timestamp when present.
 
 For seven days from that timestamp, Identity computes `ramp`, then `plan`, at read

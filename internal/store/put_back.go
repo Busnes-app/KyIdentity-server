@@ -821,6 +821,11 @@ func (w *putBack) addPerson(p *putBackPerson, customer bool) error {
 		w.generation, sql.NullString{String: mailbox, Valid: mailbox != ""}, ends, p.org, p.id); err != nil {
 		return err
 	}
+	if p.old != nil {
+		if err := copyAgreement(w.old.tx, w.tx, p.id); err != nil {
+			return err
+		}
+	}
 	w.report.People++
 	if p.old == nil && !slices.Contains(p.notes, PutBackHolderAdded) {
 		if w.old != nil && w.old.traces[p.id].org != "" {

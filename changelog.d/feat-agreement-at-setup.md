@@ -1,0 +1,3 @@
+Added
+
+- **People agree to the EULA and confirm the Privacy Policy when they first set up their account (schema version 91).** For hosted servers only. The box can be ticked once both documents have been opened, and setup can't be finished without it. It is asked once, not at a password reset, a recovery or on a new device, and not of the holder who already agreed when signing up. KyIdentity keeps the time and the version of each document, and no IP address. `KYIDENTITY_EULA_VERSION` and `KYIDENTITY_PRIVACY_VERSION` are the documents' dates; a hosted server doesn't start without them. Nothing changes on a server with one organisation.

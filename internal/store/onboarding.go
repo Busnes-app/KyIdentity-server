@@ -221,6 +221,12 @@ func (s *Store) AccountTokenUser(raw, kind string) (string, error) {
 // remaining link ends, so a reset also evicts whoever held the old password. Anything
 // but a live link for an eligible account is ErrNotFound.
 func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, record []byte, audit *AuditEvent) (*User, error) {
+	return s.RedeemAccountTokenAgreed(raw, kind, version, next, record, nil, audit)
+}
+
+// RedeemAccountTokenAgreed is RedeemAccountToken with what the person agreed to. An activation
+// that needs an agreement and lacks it is ErrAgreementRequired, and the link stays good.
+func (s *Store) RedeemAccountTokenAgreed(raw, kind string, version int, next int64, record []byte, agreed *Agreement, audit *AuditEvent) (*User, error) {
 	if len(record) == 0 {
 		return nil, ErrNotFound
 	}
@@ -271,6 +277,11 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 		var org string
 		if err := tx.QueryRow(`SELECT org_id FROM users WHERE id=?`, userID).Scan(&org); err != nil {
 			return err
+		}
+		if kind == "activation" {
+			if err := s.agreeTx(tx, userID, agreed, now); err != nil {
+				return err
+			}
 		}
 		if err := putOpaqueRecordTx(tx, org, userID, version, next, record, now); err != nil {
 			return err

@@ -55,7 +55,7 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 	if _, err := s.ResumeGuided(ctx, user); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("resume before the credential step: %v", err)
 	}
-	setup, err := s.RegisterGuidedCredential(ctx, user, grant, 1, 1, []byte("record"))
+	setup, err := s.RegisterGuidedCredential(ctx, user, grant, 1, 1, []byte("record"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

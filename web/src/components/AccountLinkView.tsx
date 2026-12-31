@@ -9,6 +9,7 @@ import { AlertCircle } from 'lucide-react';
 import { usePoW } from '../pow';
 import { PoWCheck, heldButton } from './PoWCheck';
 import { dropTicket } from '../recoveryTicket';
+import { SetupAgreement, useSetupAgreement } from './SetupAgreement';
 
 export function parseRegistration(value: unknown) {
   const v = value as Record<string, unknown> | null;
@@ -43,11 +44,12 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboard
   const [done, setDone] = useState(false);
   // Solved while the user chooses a password (pow.ts).
   const pow = usePoW(resets ? 'reset' : 'activate', Boolean(token) && !done);
+  const agreement = useSetupAgreement(kind === 'activation' || kind === 'onboarding_grant' ? kind : null, token);
   const title = resets ? 'Choose a new password' : 'Choose your password';
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pow.blocked) return;
+    if (pow.blocked || agreement.blocked) return;
     if (password !== confirm) { setError('The two passwords do not match.'); return; }
     const problem = passwordProblem(password);
     if (problem) { setError(problem); return; }
@@ -60,7 +62,7 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboard
       const registration = await opaqueRegister(password, (registrationRequest) =>
         apiJson('/api/auth/opaque/register/start', parseRegistration, { method: 'POST', body: JSON.stringify({ authority, registrationRequest }) }));
       const username = await apiJson('/api/auth/opaque/register/finish', parseRedeemed, {
-        method: 'POST', body: JSON.stringify({ authority, ...registration }),
+        method: 'POST', body: JSON.stringify({ authority, ...registration, ...agreement.body }),
         proof: pow.take,
       });
       if (kind === 'recovery_ticket') dropTicket();
@@ -71,6 +73,7 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboard
       const invalid = err instanceof ApiError && err.code === 'invalid_link';
       if (invalid && onInvalid) return onInvalid();
       if (kind === 'recovery_ticket' && invalid) dropTicket();
+      agreement.refused(err);
       setError(errorMessage(err, 'This link could not be used'));
     } finally {
       setBusy(false);
@@ -101,8 +104,9 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboard
             <label htmlFor="confirm-password">Repeat password</label>
             <input id="confirm-password" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} minLength={12} required />
           </div>
+          <SetupAgreement agreement={agreement} />
           <PoWCheck state={pow.state} onRetry={pow.retry} />
-          <button type="submit" className="ky-auth-submit" disabled={busy} {...heldButton(pow.blocked)}>{resets ? 'Set new password' : kind === 'activation' ? 'Activate account' : 'Set password'}</button>
+          <button type="submit" className="ky-auth-submit" disabled={busy || agreement.blocked} {...heldButton(pow.blocked)}>{resets ? 'Set new password' : kind === 'activation' ? 'Activate account' : 'Set password'}</button>
           {kind === 'recovery_ticket' && <a className="ky-auth-link" href="/" onClick={dropTicket}>Back to sign in</a>}
         </form>
       )}
