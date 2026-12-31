@@ -59,14 +59,64 @@ type cluster struct {
 	procs               []*process
 }
 
+// handedOutPorts are the ports pickPort returned in this test run.
+var (
+	handedOutPortsMu sync.Mutex
+	handedOutPorts   = map[int]bool{}
+)
+
+// pickPort returns a port nothing listens on. The caller binds it only later, so the system
+// may offer the same port again before that: one port is never returned twice in a run.
+func pickPort() (string, error) {
+	handedOutPortsMu.Lock()
+	defer handedOutPortsMu.Unlock()
+	for {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return "", err
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		_ = l.Close()
+		if !handedOutPorts[port] {
+			handedOutPorts[port] = true
+			return strconv.Itoa(port), nil
+		}
+	}
+}
+
 func freePort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := pickPort()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	return port
+}
+
+// Two servers of one test must never get the same port. The system picks at random, so this
+// many draws repeat one unless pickPort remembers them.
+func TestFreePortNeverRepeats(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 250 {
+				port, err := pickPort()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				if seen[port] {
+					t.Errorf("port %s was handed out twice", port)
+				}
+				seen[port] = true
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // spawn starts a server with an empty data directory; extra overrides the environment.
