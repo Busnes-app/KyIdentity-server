@@ -743,9 +743,11 @@ capsule's logins. `kyidentity.db` and the restore marker are then removed from `
 the servers with its `data` directory (or its keys in the Secret).
 
 A database that holds any row is refused. `-replace-database` empties every table first,
-inside the same transaction: if the load fails, the old rows are still there. If a server still uses
-the database, the restore works as well, but the logouts it sends don't carry `ky_restored`
-([INTEGRATIONS.md](INTEGRATIONS.md)).
+inside the same transaction: if the load fails, the old rows are still there. If a server or
+anything else still uses the database, the restore works as well, but the apps are not told that it was
+one: browsers delete their keys, and KyMessages messages that aren't in the key backup yet can be lost.
+The command warns before it reads the shares: stop it there, close the sessions it names and start again
+([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)).
 
 After restoring PostgreSQL with its own tools, run `kyidentity fence-restored-database` before any
 server starts: [RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools). Keep the

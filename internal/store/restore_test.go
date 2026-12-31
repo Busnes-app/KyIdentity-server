@@ -157,14 +157,14 @@ func TestRestoreAnnouncesTheLoginsItEnds(t *testing.T) {
 	if report.LogoutsQueued != 1 {
 		t.Fatalf("logouts queued: %+v", report)
 	}
-	if n := countRows(t, s, `SELECT COUNT(*) FROM logout_deliveries`); n != 2 {
+	if n := countRows(t, s, `SELECT COUNT(*) FROM logout_deliveries WHERE sid<>''`); n != 2 {
 		t.Fatalf("logout deliveries after the restore: %d", n)
 	}
 	if n := countRows(t, s, `SELECT COUNT(*) FROM logout_deliveries WHERE id='ld-1' AND status='queued' AND attempts=0 AND claim_token=''`); n != 1 {
 		t.Fatal("the delivery this server already owed was lost or left in flight")
 	}
 	// The restore took nobody's access away, and says so; the older logout keeps its cause.
-	if n := countRows(t, s, `SELECT COUNT(*) FROM logout_deliveries WHERE (id='ld-1' AND reason='') OR (id<>'ld-1' AND reason='sign_in_again' AND session_id='restored')`); n != 2 {
+	if n := countRows(t, s, `SELECT COUNT(*) FROM logout_deliveries WHERE (id='ld-1' AND reason='') OR (id<>'ld-1' AND sid<>'' AND reason='sign_in_again' AND session_id='restored')`); n != 2 {
 		t.Fatalf("%d of 2 logouts carry the right reason", n)
 	}
 	// Both are deliverable: one per client, which is the worker's own limit.

@@ -219,11 +219,16 @@ func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, users []strin
 	if !event.everywhere() {
 		return nil
 	}
+	return queueMarkersTx(tx, now, event.reason(), users)
+}
+
+// queueMarkersTx queues the users' markers with that reason.
+func queueMarkersTx(tx *sql.Tx, now time.Time, reason string, users []string) error {
 	where, ids := inListSQL(`u.id`, users)
 	before := strconv.FormatInt(max(now.Unix(), time.Now().Unix()), 10)
 	for _, m := range markerClients {
 		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, reason, status, attempts, next_attempt_at, created_at, updated_at)
- SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, CAST(? AS TEXT)||lower(hex(randomblob(16)))||lower(hex(randomblob(16))), '`+event.reason()+`', 'queued', 0, ?, ?, ?
+ SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, CAST(? AS TEXT)||lower(hex(randomblob(16)))||lower(hex(randomblob(16))), '`+reason+`', 'queued', 0, ?, ?, ?
  FROM users u JOIN oauth_clients c ON c.id=? WHERE `+where+` AND c.had_logout_receiver`,
 			m.prefix+before+".", now, now, now, m.client, ids); err != nil {
 			return err

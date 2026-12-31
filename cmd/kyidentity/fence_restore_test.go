@@ -62,7 +62,7 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 	// Tests share one database, so other sessions are always there.
 	sessions := 1
 	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
-	anySessions = otherSessions
+	anySessions = strangers(&sessions)
 	t.Cleanup(func() {
 		otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
 	})
@@ -85,6 +85,7 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 		"no reason":                {[]string{"--confirm", "localhost"}, "needs --reason"},
 		"an address in the reason": {[]string{"--confirm", "localhost", "--reason", "asked by a@example.test"}, "needs --reason"},
 		"an argument":              {[]string{"now"}, "check the options"},
+		"others and not a restore": {[]string{"--allow-other-sessions", "--not-a-restore"}, "check the options"},
 		"again and not a restore":  {[]string{"--again", "--not-a-restore"}, "check the options"},
 		"a trial run":              {nil, "nothing was changed"},
 		"a trial run of accepting": {[]string{"--not-a-restore"}, "nothing was changed"},
@@ -222,11 +223,28 @@ func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
 	}
 }
 
+// strangers answers for anySessions: n sessions of a login of their own.
+func strangers(n *int) func(*store.Store, string) ([]store.DatabaseSession, error) {
+	return func(*store.Store, string) (found []store.DatabaseSession, _ error) {
+		for i := range *n {
+			found = append(found, store.DatabaseSession{PID: int64(4000 + i), Login: "monitor", App: "grafana\n"})
+		}
+		return found, nil
+	}
+}
+
+// noStrangers leaves out the sessions of the tests that share the database.
+func noStrangers(t *testing.T) {
+	t.Helper()
+	anySessions = strangers(new(int))
+	t.Cleanup(func() { anySessions = (*store.Store).AnyOtherSessions })
+}
+
 func TestFenceRestoredDatabaseOfAnOlderRelease(t *testing.T) {
 	dbURL, _ := replicaEnv(t)
 	t.Setenv("KYIDENTITY_REPLICATED", "false")
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil }
-	anySessions = otherSessions
+	anySessions = strangers(new(int))
 	t.Cleanup(func() {
 		otherSessions, anySessions = (*store.Store).OtherSessions, (*store.Store).AnyOtherSessions
 	})
@@ -322,16 +340,16 @@ func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
 	// The session comes after the first look, as a pooler's does.
 	pooled := os.Getenv("KYIDENTITY_TEST_POOLED") != ""
 	var kept *sql.DB
-	otherSessions = func(s *store.Store, app string) (int, error) {
-		n, err := s.OtherSessions(app)
-		if err == nil && n == 0 && kept == nil && !pooled {
+	anySessions = func(s *store.Store, app string) ([]store.DatabaseSession, error) {
+		found, err := s.AnyOtherSessions(app)
+		if err == nil && len(found) == 0 && kept == nil && !pooled {
 			if kept, err = sql.Open("pgx", u.String()); err == nil {
 				err = kept.Ping()
 			}
 		}
-		return n, err
+		return found, err
 	}
-	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	t.Cleanup(func() { anySessions = (*store.Store).AnyOtherSessions })
 	fences := func() (n int) {
 		t.Helper()
 		db, err := sql.Open("pgx", u.String())
@@ -346,7 +364,7 @@ func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
 	}
 	confirm := []string{"--confirm", "localhost", "--reason", "restore ticket 1"}
 	out, err := fence(t, confirm...)
-	if !refusedWith(err, "nothing is fenced yet") || !refusedWith(err, "wait 70 seconds") || !pooled && !refusedWith(err, ": 1 other sessions use the database") || strings.Contains(out, "Done.") || fences() != 0 {
+	if !refusedWith(err, "nothing is fenced yet") || !refusedWith(err, "wait 70 seconds") || !pooled && !refusedWith(err, ". 1 other sessions use this database") || strings.Contains(out, "Done.") || fences() != 0 {
 		t.Fatalf("%v:\n%s", err, out)
 	}
 	s := open()
@@ -367,8 +385,10 @@ func TestFenceStopsAtSessionsAfterTheSchemaUpdate(t *testing.T) {
 	}
 	s = open()
 	defer func() { _ = s.Close() }()
-	if d := onlyLogout(t, s); d.Reason != store.LogoutSignInAgain || !d.Restored {
-		t.Fatalf("the app isn't told about the restore: %+v", d)
+	for _, d := range bothLogouts(t, s) {
+		if d.Reason != store.LogoutSignInAgain || !d.Restored {
+			t.Fatalf("the app isn't told about the restore: %+v", d)
+		}
 	}
 }
 

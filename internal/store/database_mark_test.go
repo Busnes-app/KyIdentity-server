@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -294,6 +295,40 @@ func TestAnUnfinishedFenceRefusesEveryStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending(false)
+}
+
+// The statement docs/RESTORE.md gives for a dump loaded on the same timeline does what BeginFence
+// does, with and without an earlier note.
+func TestTheDocumentedMarkRefusesEveryStart(t *testing.T) {
+	t.Parallel()
+	doc, err := os.ReadFile("../../docs/RESTORE.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, mark, found := strings.Cut(string(doc), "```sql\nINSERT INTO system_settings")
+	mark, _, closed := strings.Cut(mark, "```")
+	if !found || !closed {
+		t.Fatal("docs/RESTORE.md has no statement for the mark")
+	}
+	mark = "INSERT INTO system_settings" + mark
+	for _, noted := range []bool{false, true} {
+		s, cleanup := setupTestStore(t)
+		defer cleanup()
+		mustExec(t, s, `DELETE FROM system_settings WHERE key=?`, DatabaseMarkSetting)
+		if noted {
+			mustExec(t, s, `INSERT INTO system_settings(key,value) VALUES(?,'{"timeline":1,"at":5}')`, DatabaseMarkSetting)
+		}
+		mustExec(t, s, mark)
+		if _, err := s.MarkDatabase(); !errors.Is(err, ErrFencePending) {
+			t.Fatalf("noted %v: %v", noted, err)
+		}
+		if _, err := s.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.MarkDatabase(); err != nil {
+			t.Fatalf("noted %v, fenced: %v", noted, err)
+		}
+	}
 }
 
 // A managed PostgreSQL may refuse the question for its timeline.

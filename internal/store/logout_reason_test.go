@@ -119,10 +119,11 @@ func (f *reasonFixture) runExpiries() {
 	f.ok(err)
 }
 
-// want checks the member's logouts: per app the reasons and states, oldest first.
+// want checks the logouts of the member's logins and their markers: per app the reasons and states,
+// oldest first. restore_logout_test.go checks those of the whole person.
 func (f *reasonFixture) want(app string, want ...string) {
 	f.t.Helper()
-	rows, err := f.s.db.Query(`SELECT status||':'||reason FROM logout_deliveries WHERE user_id=? AND client_id=? ORDER BY created_at,id`, f.member.ID, app)
+	rows, err := f.s.db.Query(`SELECT status||':'||reason FROM logout_deliveries WHERE user_id=? AND client_id=? AND sid<>'' ORDER BY created_at,id`, f.member.ID, app)
 	f.ok(err)
 	got, err := scanStrings(rows, err)
 	f.ok(err)
@@ -161,7 +162,7 @@ func (f *reasonFixture) deliver() map[string]string {
 			return told
 		}
 		f.ok(f.s.Platform().FinishLogoutDelivery(d, nil))
-		if d.UserID == f.member.ID {
+		if d.UserID == f.member.ID && d.SID != "" {
 			told[d.ClientID] = d.Reason
 		}
 	}
@@ -608,13 +609,13 @@ func TestRestoreEndsTheLoginsAnAppKept(t *testing.T) {
 				for _, app := range []string{"app", "other"} {
 					f.want(app, "queued:"+LogoutSignInAgain, "queued:"+LogoutSignInAgain)
 				}
-				if n := countDeliveries(t, f.s, `attempts=0 AND last_error='' AND claim_token='' AND lease_until IS NULL`); n != 4 {
+				if n := countDeliveries(t, f.s, `sid<>'' AND attempts=0 AND last_error='' AND claim_token='' AND lease_until IS NULL`); n != 4 {
 					t.Fatalf("pass %d: %d of 4 start afresh", pass, n)
 				}
-				if n := count(t, f.s, `SELECT COUNT(DISTINCT client_id||sid) FROM logout_deliveries`); n != 4 {
+				if n := count(t, f.s, `SELECT COUNT(DISTINCT client_id||sid) FROM logout_deliveries WHERE sid<>''`); n != 4 {
 					t.Fatalf("pass %d: %d different logouts", pass, n)
 				}
-				if n := countDeliveries(t, f.s, restoredLogoutSQL); n != 2 {
+				if n := countDeliveries(t, f.s, restoredLogoutSQL+` AND sid<>''`); n != 2 {
 					t.Fatalf("pass %d: %d logouts say that the restore is their only cause, want the login that was still there", pass, n)
 				}
 				report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)

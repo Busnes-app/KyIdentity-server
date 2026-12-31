@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] [--again] [--confirm HOST --reason TEXT]\n\n" +
+const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] [--again] [--allow-other-sessions] [--confirm HOST --reason TEXT]\n\n" +
 	"Run it once, with every server stopped and the servers' full environment, after the database\n" +
 	"was restored by its own tools (docs/RESTORE.md). It ends every session and pending link, holds\n" +
 	"the connectors and customer organisations, and lets the servers start. It updates the schema\n" +
@@ -25,7 +25,13 @@ const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] 
 	"  --confirm HOST    the host name of this server's KYIDENTITY_ISSUER_URL\n" +
 	"  --reason TEXT     why, for the audit log: no names, 3 to 100 letters, digits and . _ : / # -\n" +
 	"  --not-a-restore   nothing was restored: only accept the database's new timeline\n" +
-	"  --again           the database was restored once more after the last fence\n"
+	"  --again           the database was restored once more after the last fence\n" +
+	"  --allow-other-sessions\n" +
+	"                    PostgreSQL: go on although other sessions use the database. The apps are\n" +
+	"                    then not told that a restore ended the sign-ins, so browsers delete their\n" +
+	"                    keys, and KyMessages messages that aren't in the key backup yet can be\n" +
+	"                    lost. Not a normal step: close the sessions instead. Every KyIdentity\n" +
+	"                    server has to be stopped all the same: it would go on writing\n"
 
 // otherSessions is a variable because tests share one database.
 var otherSessions = (*store.Store).OtherSessions
@@ -80,13 +86,14 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	reason := fs.String("reason", "", "")
 	notRestored := fs.Bool("not-a-restore", false, "")
 	again := fs.Bool("again", false, "")
+	allow := fs.Bool("allow-other-sessions", false, "")
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
 	} else if err != nil {
 		return err
 	}
 	dryRun := *confirm == ""
-	if fs.NArg() != 0 || *again && *notRestored || !dryRun && !fenceReason.MatchString(*reason) {
+	if fs.NArg() != 0 || (*again || *allow) && *notRestored || !dryRun && !fenceReason.MatchString(*reason) {
 		fs.Usage()
 		return errors.New("fence-restored-database: check the options; --confirm needs --reason")
 	}
@@ -120,15 +127,32 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	if err := sameInstall(cfg, s, older); err != nil {
 		return fmt.Errorf("refusing: %w", err)
 	}
+	var sessions []store.DatabaseSession
 	if n, err := otherSessions(s, app); err != nil {
 		return err
-	} else if n > 0 {
-		return fmt.Errorf("refusing: %d other sessions use this database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n)
-	}
-	if older && dryRun {
-		if err := sayOtherSessions(s, app, *notRestored, out); err != nil {
+	} else if n > 0 && !*allow {
+		if sessions, err = anySessions(s, app); err != nil {
 			return err
 		}
+		goOn := ""
+		if !*notRestored {
+			goOn = " Only if one can't be closed and is no server's, --allow-other-sessions goes on all the same, but then " + unmarkedLoss + "."
+		}
+		return fmt.Errorf("refusing: %d other sessions use this database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time, and SELECT pg_terminate_backend(PID) closes one at once.%s Sessions of every role here:%s", n, goOn, nameSessions(sessions))
+	} else if n > 0 {
+		fmt.Fprintf(out, "WARNING: %d of the other sessions use the role of the servers. Every KyIdentity server has to be stopped: one that runs goes on writing to this database. If one did, stop it and restore once more.\n", n)
+	}
+	if !*notRestored {
+		if sessions, err = anySessions(s, app); err != nil {
+			return err
+		}
+		if len(sessions) > 0 && dryRun {
+			fmt.Fprintln(out, sessionsInTheWay(sessions))
+		} else if len(sessions) > 0 && !*allow {
+			return errors.New("refusing: " + sessionsInTheWay(sessions))
+		}
+	}
+	if older && dryRun {
 		return fmt.Errorf("nothing was changed in the database: this was a trial run. The database has the schema of an older release, so what would end can't be counted yet. "+
 			"With --confirm %s --reason TEXT the command updates the schema first. Don't start a server for that", host.Hostname())
 	}
@@ -151,19 +175,20 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		details["restoredAt"], details["source"] = event.CreatedAt, store.FenceSource
 		event.Action, event.TargetID, event.TargetType = "system.restored", "restore", "system"
 		event.DetailsJSON = jsonText(details)
-		// The schema is up to date, so no older server can start from here on. One that runs may use
-		// another login. No reason to refuse: it may be monitoring, or a session a pooler kept.
-		sessions, err := anySessions(s, app)
-		if err != nil {
+		// Only now that the schema is up to date can no older server start any more, so look again.
+		// After the fence nothing brings the word to the apps back: stop while closing them helps.
+		// They may be this command's own, kept by a pooler, but a server's look the same.
+		if sessions, err = anySessions(s, app); err != nil {
 			return unfinished(err, older)
 		}
-		// After the fence nothing brings the word to the apps back, so stop while closing them helps.
-		// They may be this command's own, kept by a pooler, but a server's look the same.
-		if older && sessions > 0 {
-			return fmt.Errorf("nothing is fenced yet, only the schema is updated: %d other sessions use the database. They may be this command's own that a connection pooler keeps for its idle time, or a server's or monitoring's. "+
-				"Keep every server stopped and wait 70 seconds, or longer if the pooler's idle time is over a minute. Then look again without --confirm, close the sessions it still names, and run this same command again (docs/RESTORE.md)", sessions)
+		if len(sessions) > 0 && !dryRun && !*allow {
+			if !older {
+				return errors.New("refusing: " + sessionsInTheWay(sessions))
+			}
+			return fmt.Errorf("nothing is fenced yet, only the schema is updated. %s\nThey may be this command's own that a connection pooler keeps for its idle time. "+
+				"Keep every server stopped and wait 70 seconds, or longer if the pooler's idle time is over a minute. Then look again without --confirm, close the sessions it still names, and run this same command again (docs/RESTORE.md)", sessionsInTheWay(sessions))
 		}
-		report, err := s.FenceRestoredDatabase(event, *again, dryRun, sessions == 0)
+		report, err := s.FenceRestoredDatabase(event, *again, dryRun, len(sessions) == 0)
 		if errors.Is(err, store.ErrAlreadyFenced) {
 			return alreadyFenced(err)
 		}
@@ -171,13 +196,8 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 			return unfinished(err, older)
 		}
 		fmt.Fprintf(out, "%s. Customer organisations held: %d.\n", describeRestore(report), report.HeldOrgs)
-		if dryRun {
-			err = sayOtherSessions(s, app, false, out)
-		} else if sessions > 0 {
-			fmt.Fprintln(out, plainLogouts(sessions)+" Running this command again doesn't change that. Restoring the database once more does, if no server was started since: close the sessions, then run it with --again.")
-		}
-		if err != nil {
-			return err
+		if !dryRun && len(sessions) > 0 {
+			fmt.Fprintln(out, plainLogouts(len(sessions))+" Running this command again doesn't change that. Restoring the database once more does, if no server was started since: close the sessions, then run it with --again.")
 		}
 	}
 	if dryRun {
@@ -190,18 +210,34 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	return nil
 }
 
-// sayOtherSessions is the trial run's warning, while the sessions can still be closed.
-func sayOtherSessions(s *store.Store, app string, notRestored bool, out io.Writer) error {
-	n, err := anySessions(s, app)
-	if err == nil && n > 0 && !notRestored {
-		fmt.Fprintf(out, "%d other sessions use this database. Close them before you run this with --confirm: servers, a connection pooler's, monitoring, psql. Otherwise the apps are not told that a restore ended the sign-ins, and browsers may have to unlock their keys again. Running the command a second time doesn't change that.\n", n)
+// besideSessions says what a restore costs while n other sessions use the database.
+func besideSessions(n int) string {
+	return fmt.Sprintf("%d other sessions use this database: servers, a connection pooler's, monitoring or psql. Beside them the apps are not told that a restore ended the sign-ins, so %s.", n, unmarkedLoss)
+}
+
+const unmarkedLoss = "browsers delete their keys, and KyMessages messages that aren't in the key backup yet can be lost"
+
+// sessionsInTheWay is why the fence stops, with the sessions to close.
+func sessionsInTheWay(sessions []store.DatabaseSession) string {
+	return besideSessions(len(sessions)) + " Stop every KyIdentity server and close them. Only if one can't be closed and is no server's, --allow-other-sessions goes on all the same." + nameSessions(sessions)
+}
+
+// nameSessions lists at most 20 sessions, one on a line.
+func nameSessions(sessions []store.DatabaseSession) string {
+	var b strings.Builder
+	for i, d := range sessions {
+		if i == 20 {
+			fmt.Fprintf(&b, "\n  and %d more", len(sessions)-i)
+			break
+		}
+		fmt.Fprintf(&b, "\n  %s", d)
 	}
-	return err
+	return b.String()
 }
 
 // plainLogouts says that a restore's logouts don't carry ky_restored (restoredLogoutsVersion).
 func plainLogouts(sessions int) string {
-	return fmt.Sprintf("%d other sessions used the database, so the apps are not told that a restore ended these sign-ins: browsers may have to unlock their keys again.", sessions)
+	return fmt.Sprintf("%d other sessions used the database, so the apps are not told that a restore ended these sign-ins: %s.", sessions, unmarkedLoss)
 }
 
 func jsonText(v any) string { b, _ := json.Marshal(v); return string(b) }

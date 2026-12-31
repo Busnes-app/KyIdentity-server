@@ -505,6 +505,8 @@ type ImportOptions struct {
 	// Restored, when set, applies the restored state (ApplyRestoredState) in the same
 	// transaction and records this system.restored row with its counts.
 	Restored *AuditEvent
+	// App is the application name of the import's own sessions; one is made up if it is empty.
+	App string
 }
 
 // ImportResult is what one import copied.
@@ -532,7 +534,10 @@ func importSQLite(rawURL, searchPath, srcPath string, opt ImportOptions) (res Im
 		return res, err
 	}
 	defer done()
-	app := "kyidentity-import-" + uuid.NewString()[:8]
+	app := opt.App
+	if app == "" {
+		app = "kyidentity-import-" + uuid.NewString()[:8]
+	}
 	if rawURL, err = WithApplicationName(rawURL, app); err != nil {
 		return res, err
 	}
@@ -836,9 +841,11 @@ func (s *Store) importTx(lite *sql.DB, opt ImportOptions, app string, unchanged 
 	if opt.Restored != nil {
 		// A server that starts now waits for the migration lock and then checks the schema version;
 		// one that runs already may be older and is counted here.
-		if res.OtherSessions, err = importSessions(tx, app); err != nil {
+		others, err := importSessions(tx, app)
+		if err != nil {
 			return res, err
 		}
+		res.OtherSessions = len(others)
 		if res.Restore, err = s.applyRestoredStateTx(tx, time.Now().UTC(), opt.Restored, res.OtherSessions == 0); err != nil {
 			return res, err
 		}

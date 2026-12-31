@@ -1218,8 +1218,8 @@ func restoredEvent(l *audit.Logger, marker restoreMarker) *audit.Pending {
 }
 
 func describeRestore(report store.RestoreReport) string {
-	return fmt.Sprintf("Restored directory applied: %d credential(s) invalidated, %d queued delivery/deliveries closed, %d directory password(s) discarded, %d back-channel logout(s) queued for the logins it ended, provisioning held on %v until each is reconciled; review their stored credentials for rotation",
-		report.Credentials, report.QueuedDeliveries, report.ADEntriesDiscarded, report.LogoutsQueued, report.Connectors)
+	return fmt.Sprintf("Restored directory applied: %d credential(s) invalidated, %d queued delivery/deliveries closed, %d directory password(s) discarded, %d back-channel logout(s) queued for the logins it ended and %d for whole persons, one for each app, provisioning held on %v until each is reconciled; review their stored credentials for rotation",
+		report.Credentials, report.QueuedDeliveries, report.ADEntriesDiscarded, report.LogoutsQueued, report.PeopleLoggedOut, report.Connectors)
 }
 
 // sha256Hex is a capsule's digest as KyRecovery records it at deposit.
@@ -1274,6 +1274,9 @@ const restoreUsage = "Usage: kyidentity restore -capsule <file.kycap> -to <dir> 
 	"loaded into Postgres, with the restored state applied in the same transaction. A Postgres\n" +
 	"database that holds rows is refused unless -replace-database is given.\n\n"
 
+// sessionsOn is a variable because tests share one database.
+var sessionsOn = store.SessionsOn
+
 func restoreCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, prompt bool) error {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -1300,6 +1303,13 @@ func restoreCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, pr
 	}
 	if *replace && databaseURL == "" {
 		return errors.New("-replace-database applies only to a restore into Postgres (KYIDENTITY_DATABASE_URL)")
+	}
+	app := "kyidentity-restore-" + uuid.NewString()[:8]
+	if databaseURL != "" {
+		// While they can still be closed. A database that can't be reached fails the import below.
+		if sessions, err := sessionsOn(databaseURL, app); err == nil && len(sessions) > 0 {
+			fmt.Fprintf(stderr, "WARNING: %s If you can, stop this restore now and close them.%s\n", besideSessions(len(sessions)), nameSessions(sessions))
+		}
 	}
 	var raw []byte
 	switch {
@@ -1340,7 +1350,7 @@ func restoreCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, pr
 		return fmt.Errorf("restore unpacked but the restore marker could not be written (%v); the next start would treat the old sessions, tokens and queued deliveries as live", err)
 	}
 	if databaseURL != "" {
-		return restoreIntoPostgres(databaseURL, *target, *capsulePath, strings.ToLower(strings.TrimSpace(*digest)), *replace, stdout)
+		return restoreIntoPostgres(databaseURL, *target, *capsulePath, strings.ToLower(strings.TrimSpace(*digest)), app, *replace, stdout)
 	}
 	fmt.Fprintln(stdout, "Restored. On first start the server invalidates the sessions, tokens and invitations this capsule contains, holds outbound provisioning until each connector is reconciled, and turns scheduled backup deposits off; turn them back on once this server is the one in service.")
 	return nil
@@ -1350,11 +1360,11 @@ func restoreCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, pr
 // restored state with its audit row in the same transaction, so no replica ever sees the
 // capsule's sessions. The SQLite file and the marker stay until that commits: a failure
 // leaves Postgres unchanged and the directory as a SQLite restore would leave it.
-func restoreIntoPostgres(databaseURL, target, capsulePath, digest string, replace bool, stdout io.Writer) error {
+func restoreIntoPostgres(databaseURL, target, capsulePath, digest, app string, replace bool, stdout io.Writer) error {
 	dbPath := filepath.Join(target, "data", "kyidentity.db")
 	restoreLogger := audit.NewLoggerWithHasher(nil, nil)
 	event := restoredEvent(restoreLogger, restoreMarker{Capsule: filepath.Base(capsulePath), Digest: digest, RestoredAt: time.Now().UTC()})
-	res, err := store.ImportSQLite(databaseURL, dbPath, store.ImportOptions{Replace: replace, Restored: event.Row})
+	res, err := store.ImportSQLite(databaseURL, dbPath, store.ImportOptions{Replace: replace, Restored: event.Row, App: app})
 	if err != nil {
 		return fmt.Errorf("loading the capsule's database into Postgres at %s failed; the database is unchanged: %w", pgdialect.Describe(databaseURL), err)
 	}

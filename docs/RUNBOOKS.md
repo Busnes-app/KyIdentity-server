@@ -212,7 +212,8 @@ have to act on now.
 
 Ending every login here is not something the relying parties can see, so the restore
 queues a back-channel logout for each login it ends, to the clients that registered a
-receiver, and keeps any logout it already owed. A login that an app may have kept because its
+receiver, and one for every person to each client that has them, because sign-ins made after the
+capsule are unknown here. It keeps any logout it already owed. A login that an app may have kept because its
 organisation wasn't active (`org_not_active`) ends too, as `sign_in_again`. Expect those
 deliveries to go out shortly after the start; a client that is down raises the usual
 failed-delivery alert.

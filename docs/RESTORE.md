@@ -320,12 +320,16 @@ updates without KyIdentity being told. One command does then what a start does a
 organisations of a multi-tenant install, and numbers the lists for the apps anew.
 
 Either way the apps are told with `ky_restored` that a restore ended these sign-ins
-([INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). They are told nothing about a sign-in made
-after the restore point: the app keeps that session until its own limit. If that matters, end the
-sessions in the app itself. `ky_restored` is left out, and browsers may have to unlock their keys again,
-if another session used the database in PostgreSQL during `kyidentity restore` or
-`fence-restored-database`; the command then says so. Sessions of every login count: a server, a
-connection pooler's, monitoring, an open `psql`. So close them first. This lists them, itself left out:
+([INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). Each app is also told once for every person to
+end all their sessions, so sign-ins made after the restore point end too. See
+[Everybody is signed out of the apps](#everybody-is-signed-out-of-the-apps).
+
+**Close every other session of the database first.** Beside one the apps can't be told that it was a
+restore, so browsers delete their keys, and KyMessages messages that aren't in the key backup yet can
+be lost. Sessions of every login count: a server, a connection pooler's, monitoring, an open `psql`.
+`fence-restored-database` refuses beside them before it writes anything, and names them. `kyidentity
+restore` doesn't refuse: it warns before it reads the shares, so stop it there and close them. This
+lists them, itself left out:
 
 ```sql
 SELECT pid, usename, application_name FROM pg_stat_activity
@@ -336,8 +340,8 @@ Running `fence-restored-database` a second time doesn't add `ky_restored`. Only 
 long as no server was started since: restore the database again, close the sessions, and run the command
 with `--again`; or run `kyidentity restore` again with `-replace-database` and a new empty directory.
 
-**Start no server, above all none of an older release, until the command is done.** It looks for other
-sessions once, before it writes. Afterwards only this release or a newer one may run on that database.
+**Start no server, above all none of an older release, until the command is done.** It doesn't look for
+other sessions again once it has begun to write the restore. Afterwards only this release or a newer one may run on that database.
 With SQLite the command can't see other sessions at all.
 
 1. Stop every KyIdentity server, restore the database, and leave the servers stopped. Pause monitoring
@@ -363,16 +367,20 @@ With SQLite the command can't see other sessions at all.
 4. Before any server starts: on a multi-tenant install
    [put back who was created after the restore point](#put-back-who-was-created-after-the-restore-point),
    and then, if the database from before the restore still exists,
-   [carry people's keyrings over](#carry-the-keyrings-over).
+   [carry people's keyrings over](#carry-the-keyrings-over) and
+   [erase again](#erase-again-what-was-erased-since-the-restore-point) whoever was erased after the
+   restore point.
 5. Start the servers with the address still closed to everybody but administrators. Accounts that
-   were deleted or erased after the restore point are here again and can sign in, with the keyring
-   they had. Delete them again, and do the rest of [What you reapply by hand](#what-you-reapply-by-hand),
-   before you let people in. Then go on with the sections below, as after a capsule.
+   were deleted after the restore point, or erased and not erased again in step 4, are here again and
+   can sign in, with the keyring they had. Delete them again, and do the rest of
+   [What you reapply by hand](#what-you-reapply-by-hand), before you let people in. Then go on
+   with the sections below, as after a capsule.
 
-It needs the servers' full environment, and refuses when another session of the same database role
-is open, when the configuration isn't the one recorded in the database, and when a newer release
-wrote the schema. A connection pooler keeps sessions of stopped servers for its idle time. Run a
-second time, it says that this restore was done already; after one more restore, add `--again`.
+It needs the servers' full environment, and refuses when another session of the database is open
+(`fence-restored-database -h` has the way out for one that can't be closed), when the configuration
+isn't the one recorded in the database, and when a newer release wrote the schema. A connection
+pooler keeps sessions of stopped servers for its idle time; `SELECT pg_terminate_backend(PID)` closes
+one at once. Run a second time, it says that this restore was done already; after one more restore, add `--again`.
 
 **A copy from an older release:** the command updates the schema itself before it does the rest.
 Never start a server for that: it would serve the old sessions. The trial run then only says that
@@ -385,8 +393,7 @@ the command's own sessions. Then:
 2. Look again, as in step 2 above. Find and close every session it still names; the query above lists
    them.
 3. Run the same command again, without `--again` if you didn't use it before. It goes on from there
-   and sets `ky_restored`. Don't skip the look: this run no longer stops at a session of another
-   login, but leaves `ky_restored` out.
+   and sets `ky_restored`.
 
 If the command fails after it began, no server of this release starts on the database; run the
 command again.
@@ -413,6 +420,51 @@ the database goes.
   the servers kept running, to a moment after the last note one of them wrote: what the last
   minute changed is then gone, and nothing says so. So run the command after every restore
   that wasn't made with `kyidentity restore`.
+
+**Only KyIdentity's database, on a server that keeps running for others:** a new database there, with
+the dump loaded into it, stays on the same timeline. So a KyIdentity server would start on it without a
+word, with the old sign-ins valid. Close that gap yourself: run this in the restored database right
+after loading the dump, before you rename it or give anybody its address. It is what the fence itself
+writes when it begins:
+
+```sql
+INSERT INTO system_settings (key, value) VALUES ('database_mark', '{"timeline":0,"at":0}')
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP;
+```
+
+From then on every start refuses until `fence-restored-database` has finished. That holds for this
+release and later ones, not for one from before this check. Never run it in the database in use, and
+don't use `--not-a-restore` afterwards: that takes the mark away and fences nothing. If the dump is from
+after an earlier fence on the same timeline, the command says "this restore was fenced before". Add
+`--again` then.
+
+### Everybody is signed out of the apps
+
+This goes for `kyidentity restore` too. The restored server doesn't know who signed in after the
+restore point, so it sends each app one logout for every person, which ends whatever sessions they
+have there. Phones and computers keep their data and ask for a new sign-in. AI agent and bot tokens,
+and computers linked to KyDrive, stay as they are for somebody the restored database knows. For
+somebody put back by `put-back-records` they end.
+
+- **Before any restore, KyCalendar must have run a release with
+  [KyCalendar #490](https://github.com/Busnes-app/KyCalendar/pull/490) on every replica for 24 hours.**
+- **Keep the address closed to everybody but administrators until these logouts are delivered.** One
+  that arrives late also ends a session opened since. They go out when a server runs, to each app one
+  after the other. This shows what is left; at the end it has no lines:
+
+  ```sql
+  SELECT client_id, count(*) FROM logout_deliveries
+  WHERE sid = '' AND status <> 'delivered' GROUP BY client_id;
+  ```
+
+- Logouts for an app that is switched off, or that has no logout URI at the moment, wait for 90 days.
+  They end the sessions there when it is back.
+- **An app that never had a logout URI gets none.** End the sessions in that app yourself.
+- **Every app with a logout URI gets the user IDs of all people, also of those who never used it.**
+  Access given after the restore point isn't in this database, so it can't tell who used which app.
+  Think of that if one of your apps belongs to somebody else. The IDs are random; on a multi-tenant
+  install the organisation ID comes with them. No name, address or role does. An app whose
+  OAuth client is disabled gets nothing while it is.
 
 ### Put back who was created after the restore point
 
@@ -516,11 +568,14 @@ not added), the organisation ID, the user ID, and notes for staff:
   `--report FILE` the new file `FILE.refused` names them. Find out in the apps which is right.
 - *nothing tells the home region:* give it with `--home-region`. It goes for every organisation whose
   region neither billing nor the old database has.
-- *older than the fence:* that list was made too early. Make all of them again. *Later than the clock:*
-  the clocks of the two database servers are more than 5 minutes apart. Set them right first.
+- *other sessions:* a server, a pooler, monitoring or a `psql` uses the restored database, under any
+  login. Stop every server and close them, also if `fence-restored-database` went on beside them.
+- *not newer than the fence:* that list was made too early, or in the same second. Make all of them
+  again. *Later than the clock:* the clocks of the two database servers are more than 5 minutes
+  apart. Set them right first.
 - *line N:* the list isn't whole or has a field this format doesn't have. Make it again.
 
-**Check it before you let anybody in.** The apps hear nothing while their connections are held. So do
+**Check it before you let anybody in.** Apart from the logouts, the apps hear nothing while their connections are held. So do
 this after the connections are open again and the last Resync has run
 ([What you reapply by hand](#what-you-reapply-by-hand), 7 and 9). Make new lists, and count what is
 still open:
@@ -633,7 +688,10 @@ cancelled here: `--erase-again` names the person (`cancelled`), and you restore 
 - *a server has started since:* somebody may have new keys already, and the command won't choose
   between two keyrings. Don't use `fence-restored-database --again` to get past this. Restore
   once more, fence, and carry before the first start.
-- *still writing to the old database,* or *other sessions:* a server still runs. Stop it.
+- *still writing to the old database,* or *other sessions:* a server still runs. Stop it. *Other
+  sessions* counts only those of the database role this command itself uses. It doesn't notice one of
+  another role, such as `postgres`: look for those with the query
+  [above](#if-postgresql-was-restored-with-its-own-tools), in both databases.
 - *no OAuth client:* somebody who would be carried has a key for an app that was added after the
   restore point. If you don't want it back, leave its
   keys out with `--without-client ID`. If you do, restore to a later moment: a client made anew
@@ -824,7 +882,9 @@ it keeps that state, but its members' export stays closed, and the apps read it 
 `export`.
 
 1. Reconcile the restored directory against **live billing and erasure records**, including
-   changes after the capsule, in the order of [What you reapply by hand](#what-you-reapply-by-hand). Reapply cancellations, erasures, limits, entitlements and
+   changes after the capsule: items 1 to 6 of [What you reapply by hand](#what-you-reapply-by-hand), in
+   that order. Items 7 and 9 need the apps running and come after step 2, item 8 is step 4, and
+   item 10 comes after it. Reapply cancellations, erasures, limits, entitlements and
    membership removals before admitting any restored customer. A restore cannot recover
    a post-capsule erasure record; replay it from the authoritative external record.
 2. Start each app and let it read its lists once. The restore numbers every organisation,
@@ -949,16 +1009,24 @@ closes access comes first, and the apps hear of it before anybody is let in agai
    Domains added after the capsule are gone here; the organisation adds and proves them again.
 6. **People and organisations created after the capsule** are unknown, except those that
    [`put-back-records`](#put-back-who-was-created-after-the-restore-point) added on a multi-tenant
-   install: check each person, and let them in as that section says. Creating anybody by hand gives
-   them a new ID, and their data in the apps stays under the old one, so settle first what
+   install: check each person, and let them in as that section says. That includes a new person in an
+   organisation that is known here. As long as they are unknown, their open sessions in the apps go
+   on, and an app may extend them with each use: end those in the app yourself. Creating anybody by
+   hand gives them a new ID, and their data in the apps stays under the old one, so settle first what
    happens to it.
 7. **Connectors:** bring each one out of its hold, as
    [Reconciling after a restore](RUNBOOKS.md#reconciling-after-a-restore) says.
 8. **Organisations** (multi-tenant): settle each one, as step 4 above says. One that was
    deleted after the capsule is settled as `suspended` with the reason `operator`, then gets a
    deletion date with `schedule-deletion` and is deleted when that has passed.
-9. **Last, run Resync on every connector.** It sends each account's state again with a version
+9. **Then run Resync on every connector.** It sends each account's state again with a version
    above any the app has seen, so nothing from after the capsule stays in the apps unnoticed.
+10. **Account holders** (multi-tenant): one that changed after the capsule is the earlier one again.
+    Compare with billing before you open the organisation. Only billing's call
+    `PATCH /platform/v1/orgs/{id}` with `account_holder_user_id` changes it, and while the
+    organisation is held that is refused (`409 restore_reconciliation_required`). So do it right after
+    step 4 above, before customer traffic is open again. `erase-restored-accounts` puts the later
+    one in only if the earlier one was erased.
 
 ## Afterwards
 

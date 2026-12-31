@@ -33,6 +33,7 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	sessions := 0
 	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
 	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	noStrangers(t)
 
 	const userID, version = "3f0f9f6e-1f7a-4d0e-9d55-0d5c1f1b7a11", "version-one"
 	created := time.Now().UTC().Truncate(time.Second)

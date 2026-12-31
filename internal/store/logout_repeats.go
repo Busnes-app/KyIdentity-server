@@ -57,7 +57,7 @@ const logoutRepeatsSQL = `(CASE WHEN repeat_tried_at>created_at THEN COALESCE(re
 // logoutRepeatTrueSQL holds for a delivered logout that is still true as it was sent: it names
 // one login, which is over here too, nothing stronger or newer is known of it, and the person
 // still has access of their own (else the reason would be wrong).
-var logoutRepeatTrueSQL = `status='delivered' AND reason='` + LogoutSignInAgain + `' AND sid<>'' AND ` + loginSIDSQL + ` AND ` + logoutClientOnSQL + `
+var logoutRepeatTrueSQL = `status='delivered' AND reason='` + LogoutSignInAgain + `' AND ` + loginSIDSQL + ` AND ` + logoutClientOnSQL + `
  AND NOT EXISTS(SELECT 1 FROM oidc_client_sessions l WHERE l.sid=logout_deliveries.sid)
  AND NOT EXISTS(SELECT 1 FROM app_session_links l WHERE l.sid=logout_deliveries.sid)
  AND NOT EXISTS(SELECT 1 FROM logout_deliveries o WHERE o.client_id=logout_deliveries.client_id AND o.sid=logout_deliveries.sid AND o.id<>logout_deliveries.id

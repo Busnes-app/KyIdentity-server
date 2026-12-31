@@ -492,6 +492,9 @@ func (w *putBack) write() error {
 	if err := w.closeInApps(); err != nil {
 		return err
 	}
+	if err := w.logOut(); err != nil {
+		return err
+	}
 	for _, id := range orgs {
 		if err := w.finishOrg(w.orgs[id]); err != nil {
 			return err
@@ -870,6 +873,22 @@ func (w *putBack) closeInApps() error {
 		w.lines = append(w.lines, PutBackLine{PutBackPerson, p.org, id, p.notes})
 	}
 	return nil
+}
+
+// logOut ends what the added people still have open at every app. The restore did so for everybody
+// who was here then (restoreLogoutsTx). They are the only ones whose tokens of agents and linked
+// computers end too: nobody here can look after those, and the owner may not be the person who
+// is let back in.
+func (w *putBack) logOut() error {
+	ids := slices.Sorted(maps.Keys(w.people))
+	if len(ids) == 0 {
+		return nil
+	}
+	where, list := inListSQL(`u.id`, ids)
+	if _, err := endEveryoneTx(w.tx, w.now, true, where, list); err != nil {
+		return err
+	}
+	return queueMarkersTx(w.tx, w.now, LogoutSignInAgain, ids)
 }
 
 func (w *putBack) finishOrg(o *putBackOrg) error {
