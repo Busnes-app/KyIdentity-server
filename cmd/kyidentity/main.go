@@ -1477,6 +1477,7 @@ func purgeExpired(s *store.Store, now time.Time, auditRetention time.Duration) e
 		{"alerts", func() error { return s.DeleteAlertsOlderThan(now.Add(-auditRetention)) }},
 		{"facts kept beside the audit trail", func() error { return s.DeleteOldAuditFacts(now) }},
 		{"held notices", func() error { return s.DeleteHeldNoticesOlderThan(now.Add(-30 * 24 * time.Hour)) }},
+		{"notices of new keyring devices", func() error { return s.DeleteKeyringNoticesOlderThan(now.Add(-store.KeyringNoticeLife)) }},
 		{"organisations no app reports any more", func() error { return s.Platform().DeleteOldUnknownOrgs(now.Add(-store.UnknownOrgLife)) }},
 		{"platform API answers", func() error { return s.Platform().DeleteExpiredPlatformRequests(now) }},
 		{"delivered platform events", func() error { return s.Platform().DeleteDeliveredPlatformEvents(now.Add(-7 * 24 * time.Hour)) }},
