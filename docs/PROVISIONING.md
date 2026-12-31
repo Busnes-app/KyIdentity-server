@@ -296,7 +296,7 @@ Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
 With `--removed-only` it repeats only removals that are due, small enough for an hourly timer; those
-wait behind every other update, at most 10 per round. See
+wait behind every other update, at most 10 per round. A hosted build has only that form. See
 [Repeating removals on a timer](INSTALLER-SETUP.md#repeating-removals-on-a-timer).
 
 For KyPost recovery (type `kypost`, or a suite webhook linked to the client `kypost`), `POST /api/admin/systems/{id}/recovery-evidence`

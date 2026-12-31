@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
+	"strings"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -32,6 +35,14 @@ type resyncResult struct {
 // inside the container: installers run it after a downstream app restores a backup.
 // The running server's worker delivers; --wait watches the outbox drain.
 func runResyncSystem(args []string, out io.Writer) error {
+	if config.HostedBuild {
+		return resyncSystem(args, out, config.Load)
+	}
+	return resyncSystem(args, out, nil)
+}
+
+// resyncSystem runs as in a hosted build when load, its configuration, is given.
+func resyncSystem(args []string, out io.Writer, load func() (*config.Config, error)) error {
 	flags := flag.NewFlagSet("resync-system", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	client := flags.String("client", "", "OAuth client ID whose app owns the connector")
@@ -41,14 +52,23 @@ func runResyncSystem(args []string, out io.Writer) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 || !setupName.MatchString(*client) || *wait < 0 || *wait > 24*time.Hour {
 		return errors.New("usage: kyidentity resync-system --client CLIENT_ID [--removed-only] [--wait DURATION (max 24h)]")
 	}
-	path := setupDatabasePath(*db)
-	// Never create a database: this acts on an initialized, possibly running, product.
-	if sqliteFileMissing(path) {
-		return errors.New("resync-system requires an initialized KyIdentity database")
+	var s *store.Store
+	var err error
+	if load != nil {
+		if !*removedOnly {
+			return errors.New("this is a hosted build: resync-system is available only with --removed-only; for a full resync use Resync directory on the connector")
+		}
+		given := false
+		flags.Visit(func(f *flag.Flag) { given = given || f.Name == "db" }) // also an empty one
+		if given {
+			return errors.New("this is a hosted build: resync-system takes no --db")
+		}
+		s, err = openHostedResync(load)
+	} else {
+		s, err = openResync(setupDatabasePath(*db))
 	}
-	s, err := store.OpenInstallerStore(path, false)
 	if err != nil {
-		return errors.New("cannot open KyIdentity database")
+		return err
 	}
 	defer s.Close()
 	systemID, err := s.SystemForClient(*client)
@@ -112,4 +132,59 @@ func runResyncSystem(args []string, out io.Writer) error {
 		return errors.New("resync-system: " + r.Status)
 	}
 	return nil
+}
+
+func openResync(path string) (*store.Store, error) {
+	// Never create a database: this acts on an initialized, possibly running, product.
+	if sqliteFileMissing(path) {
+		return nil, errors.New("resync-system requires an initialized KyIdentity database")
+	}
+	s, err := store.OpenInstallerStore(path, false)
+	if err != nil {
+		return nil, errors.New("cannot open KyIdentity database")
+	}
+	return s, nil
+}
+
+// openHostedResync opens the PostgreSQL database of a hosted server's own configuration, for a
+// timer that nobody watches start: it never migrates, and refuses what a start would refuse, a
+// database whose servers run with other settings or keys and one restored but not fenced yet.
+func openHostedResync(load func() (*config.Config, error)) (*store.Store, error) {
+	cfg, err := load()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load configuration: %w", err)
+	}
+	if cfg.Tenancy != "multi" || cfg.DatabaseURL == "" {
+		return nil, errors.New("resync-system in a hosted build requires KYIDENTITY_TENANCY=multi and PostgreSQL")
+	}
+	s, err := store.OpenMaintenanceStore(cfg.DatabaseURL, "", "kyidentity-resync")
+	if err != nil {
+		return nil, fmt.Errorf("failed to open the database: %w", err)
+	}
+	if err := checkHostedResync(cfg, s); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("refusing: %w", err)
+	}
+	return s, nil
+}
+
+func checkHostedResync(cfg *config.Config, s *store.Store) error {
+	if older, err := s.SchemaIsOlder(); err != nil {
+		return err
+	} else if older {
+		return errors.New("the database has an older schema version than this release: start the new servers first")
+	}
+	if err := sameTenancy(cfg, s, false); err != nil {
+		return err
+	}
+	// A start would record its settings; the timer must find the servers' own, or it may be at
+	// another installation's database.
+	if diff, recorded, err := recordedDiff(cfg, s); err != nil {
+		return err
+	} else if !recorded {
+		return errors.New("no server has started on this database yet: start the servers first")
+	} else if len(diff) > 0 {
+		return fmt.Errorf("this configuration differs from the servers' recorded in the database: %s. Is it the right database? Give the timer the servers' own settings and keys", strings.Join(diff, ", "))
+	}
+	return checkDatabaseMark(s, func(string, ...any) {}) // the server's start says what it logs
 }
