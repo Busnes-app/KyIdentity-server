@@ -174,7 +174,7 @@ func checkPutBack(s *store.Store, lists []store.AppPeople, without []string, out
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "People and organisations of the lists that are unknown here: %d\nClosed or deleted people whom an app still has as active: %d\nHeld or deleted organisations that an app still has as active: %d\nUpdates about closed people that no app has confirmed: %d\n",
+	fmt.Fprintf(out, "People and organisations of the lists that are unknown here: %d\nPeople whom an app has as active though here they are closed, deleted or without that app: %d\nOrganisations that an app has as active though here they are not, or have that app off: %d\nUpdates about closed people that no app has confirmed: %d\n",
 		open.Unknown, open.StillActive, open.OrgsActive, open.Waiting)
 	if !open.Done() {
 		return errors.New("something is still open. Look at it, make new lists and check again")
@@ -201,11 +201,17 @@ func aloneOn(app string, sides []maintained) error {
 	return nil
 }
 
+// writePutBack writes the report. A client ID in the notes is free text, so whatever could end its
+// field or its line, or look like another note, is percent-encoded.
 func writePutBack(f *os.File, lines []store.PutBackLine) error {
 	w := bufio.NewWriter(f)
 	fmt.Fprintln(w, "kind\torg_id\tuser_id\tnotes")
 	for _, l := range lines {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", l.Kind, l.OrgID, l.UserID, strings.Join(l.Notes, ","))
+		notes := make([]string, len(l.Notes))
+		for i, n := range l.Notes {
+			notes[i] = url.PathEscape(n)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", l.Kind, l.OrgID, l.UserID, strings.Join(notes, ","))
 	}
 	return errors.Join(w.Flush(), f.Sync())
 }

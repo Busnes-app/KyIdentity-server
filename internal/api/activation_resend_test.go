@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,5 +137,87 @@ func TestActivationResendIsMultiTenantOnly(t *testing.T) {
 	defer cleanup()
 	if rr := anonPost(t, srv, "/api/auth/activation/resend", map[string]string{"email": "a@example.test"}); rr.Code != http.StatusNotFound {
 		t.Fatalf("single-tenant: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+// An invited address is one that nobody has confirmed yet. Its first link and a resent one work
+// all the same: only an email that is not settled any more gets none.
+func TestInvitationsToAnUnconfirmedAddressWork(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	home := ps.create("home", "home@example.test")["id"].(string)
+	holder := ps.activate("home@example.test")
+	invite := func(addr string) string {
+		t.Helper()
+		ps.holderToken(home, holder)
+		code, out, raw := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+home+"/members", "m-"+addr, `{"email":"`+addr+`","name":"M"}`)
+		if code != http.StatusCreated {
+			t.Fatalf("invite %s: %d %v %s", addr, code, out, raw)
+		}
+		return home
+	}
+	create := func(addr string) string {
+		return ps.create(strings.TrimSuffix(addr, "@example.test"), addr)["id"].(string)
+	}
+	staff, err := store.CreateOrgForTest(ps.db, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := newSession(t, ps.db, newOrgUser(t, ps.db, staff, "admin"), time.Now().Add(time.Hour))
+	ps.srv.onboarding.activationSink = true // the staff link of a .test address comes back in a header
+	tries := 0
+	redeem := func(link string) *httptest.ResponseRecorder { // each from another address, for the rate limit
+		tries++
+		return redeemLinkFrom(t, ps.srv, fmt.Sprintf("192.0.2.%d", 100+tries), "activation", link, "correct-horse-battery")
+	}
+	for name, c := range map[string]struct {
+		start  func(addr string) string
+		resend func(org string, u *store.User) string
+	}{
+		"holder of a sign-up": {create, func(_ string, u *store.User) string {
+			inv, err := ps.db.Platform().ResendHolderActivation(u.Email, "192.0.2.1", "test", time.Now().UTC(), func(string) bool { return true })
+			if err != nil || inv == nil {
+				t.Fatalf("self-service resend: %v, %v", inv, err)
+			}
+			return inv.Raw
+		}},
+		"member invited by the holder": {invite, func(org string, u *store.User) string {
+			code, _, raw := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+org+"/members/"+u.ID+"/resend-invite", "again-"+u.ID, "")
+			if code != http.StatusOK {
+				t.Fatalf("resend: %d %s", code, raw)
+			}
+			return ps.activationLink(u.Email)
+		}},
+		"holder whom staff send a new link": {create, func(org string, u *store.User) string {
+			rr := staffCall(t, ps.srv, http.MethodPost, "/api/admin/users/"+u.ID+"/activation-link", admin, org, `{"send":true}`)
+			_, raw, ok := strings.Cut(rr.Header().Get(activationURLHeader), "token=")
+			if rr.Code != http.StatusOK || !ok {
+				t.Fatalf("staff resend: %d %s", rr.Code, rr.Body)
+			}
+			return raw
+		}},
+	} {
+		slug := strings.ReplaceAll(name, " ", "-")
+		for _, again := range []bool{false, true} {
+			addr := fmt.Sprintf("%s-%t@example.test", slug, again)
+			org := c.start(addr)
+			link := ps.activationLink(addr)
+			u, err := ps.db.GetUserByEmail(addr)
+			if err != nil || u == nil || !u.Pending || u.EmailVerifiedAt != nil {
+				t.Fatalf("%s: %+v, %v, want a pending account with an unconfirmed email", name, u, err)
+			}
+			if again {
+				old := link
+				if link = c.resend(org, u); link == old {
+					t.Fatalf("%s: the same link again", name)
+				}
+				if rr := redeem(old); rr.Code == http.StatusOK {
+					t.Errorf("%s: the old link still works", name)
+				}
+			}
+			if rr := redeem(link); rr.Code != http.StatusOK {
+				t.Errorf("%s, resent %t: %d %s", name, again, rr.Code, rr.Body)
+			}
+		}
 	}
 }

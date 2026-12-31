@@ -536,7 +536,7 @@ not added), the organisation ID, the user ID, and notes for staff:
 | `holder_from_billing` | no app knows the account holder, so a new account was made from billing's name and address |
 | `holder_in_no_list` | only the old database has the account holder, who was added because the organisation needs one |
 | `no_holder` | nobody knows the account holder: set one |
-| `active_in:ID` | the app with this client ID let them in. A hint for step 5 below, not a grant: app access never comes back by itself |
+| `active_in:ID` | the app with this client ID let them in; special characters in the ID are percent-encoded. A hint for step 5 below, not a grant: app access never comes back by itself |
 | `app_without_connection` | one of their apps gets no updates from KyIdentity. Close them there yourself |
 | `in_no_list` | only the old database has this account and no app does, so it was not added |
 | `erased_here`, `organisation_deleted` | the restored database has them as deleted. Close them in the app yourself if it still lets them in |
@@ -564,7 +564,9 @@ kyidentity put-back-records --check --list kycalendar.jsonl --list kypost.jsonl 
 ```
 
 It changes nothing and servers may run. It ends with an error while an app knows somebody who is
-unknown here, still has a closed or deleted person or organisation as active, or hasn't confirmed an update.
+unknown here, has a person as active who is closed, deleted or without access to it here, has an
+organisation as active that isn't or has the app switched off here, or hasn't confirmed an update.
+An app that is switched off here for everybody isn't counted: nobody can sign in to it.
 Close in the app yourself whom no update reaches.
 
 **Letting somebody in again.** They come back with the same ID, so with what the apps kept for them.

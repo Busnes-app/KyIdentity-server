@@ -247,6 +247,7 @@ func TestPutBackRecordsWithTheOldDatabase(t *testing.T) {
 		}
 		bare(t, "delta holder after a resync", f.updates(t)["sys-"+client+" "+f.id("delta holder")])
 	}
+	carryExec(t, f.restored, `UPDATE app_registry SET access_mode='all_active_users'`) // else the known people have no app either
 	if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check.Unknown != 0 || check.Waiting != 0 || check.StillActive != 7 || check.OrgsActive != 4 {
 		t.Errorf("check with old lists: %+v, %v", check, err)
 	}
@@ -395,6 +396,87 @@ func (f *putBackFixture) linksOnlyToSettled(t *testing.T, o *OrgStore, holder st
 
 // Nobody who is here changes, nobody erased here returns, and a taken name or address stays with
 // its owner. A person that two lists have in two organisations is refused with everything else.
+// A list agrees with the directory row by row, whatever the reason somebody isn't let in here.
+func TestCheckPutBackComparesWithTheDirectory(t *testing.T) {
+	t.Parallel()
+	f := newPutBackFixture(t, nil)
+	f.mustPutBack(t, nil, PutBackReport{People: 4, Orgs: 1, Known: 9, MayBeErased: 5})
+	f.release(t)
+	f.updates(t)
+	alpha, person := f.orgs["alpha"], f.id("alpha third")
+	carryExec(t, f.restored, `UPDATE orgs SET status='active',status_reason='',restore_hold='',all_apps=FALSE WHERE id=?`, alpha)
+	carryExec(t, f.restored, `INSERT INTO org_apps(org_id,app_id,enabled,quotas_json) SELECT ?,id,TRUE,'{}' FROM app_registry WHERE client_id=? ON CONFLICT(org_id,app_id) DO UPDATE SET enabled=TRUE`, alpha, eraseTestClient)
+	carryExec(t, f.restored, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id=?`, eraseTestClient)
+	for i := range f.lists {
+		f.lists[i].Rows = nil
+	}
+	f.list(eraseTestClient).Rows = []AppPeopleRow{{Org: alpha, Active: true}, {User: person, Org: alpha, Active: true}}
+	for _, c := range []struct {
+		name, change, back string
+		people, orgs       int
+	}{
+		{"nothing", ``, ``, 0, 0},
+		{"disabled", `UPDATE users SET status='disabled' WHERE id=?`, `UPDATE users SET status='active' WHERE id=?`, 1, 0},
+		{"invited", `UPDATE users SET status='disabled',pending=TRUE WHERE id=?`, `UPDATE users SET status='active',pending=FALSE WHERE id=?`, 1, 0},
+		{"ended", `UPDATE users SET ends_at=1 WHERE id=?`, `UPDATE users SET ends_at=NULL WHERE id=?`, 1, 0},
+		{"without the app", `UPDATE org_apps SET access_mode='assigned_only' WHERE org_id=?`, `UPDATE org_apps SET access_mode='all_active_users' WHERE org_id=?`, 1, 0},
+		{"suspended", `UPDATE orgs SET status='suspended',status_reason='payment' WHERE id=?`, `UPDATE orgs SET status='active',status_reason='' WHERE id=?`, 0, 1},
+		{"blocked", `UPDATE orgs SET status='suspended',status_reason='abuse' WHERE id=?`, `UPDATE orgs SET status='active',status_reason='' WHERE id=?`, 0, 1},
+		{"app off", `UPDATE org_apps SET enabled=FALSE WHERE org_id=?`, `UPDATE org_apps SET enabled=TRUE WHERE org_id=?`, 0, 1},
+		{"being deleted", `UPDATE orgs SET status='deletion_scheduled' WHERE id=?`, `UPDATE orgs SET status='active' WHERE id=?`, 0, 1},
+		{"to be erased", `UPDATE users SET status='disabled',erase_after=9999999999 WHERE id=?`, `UPDATE users SET status='active',erase_after=NULL WHERE id=?`, 1, 0},
+		{"put back", `UPDATE users SET status='disabled',restore_hold='put_back' WHERE id=?`, `UPDATE users SET status='active',restore_hold='' WHERE id=?`, 1, 0},
+		// They keep their access here. Mail keeps whom it pauses as active, so a list can't show that an app is off for everybody.
+		{"address unsettled", `UPDATE users SET email_verified_at=NULL,email_unsettled=TRUE WHERE id=?`, `UPDATE users SET email_unsettled=FALSE WHERE id=?`, 0, 0},
+		{"off for everybody", `UPDATE app_registry SET enabled=FALSE WHERE client_id=?`, `UPDATE app_registry SET enabled=TRUE WHERE client_id=?`, 0, 0},
+	} {
+		id := person
+		if strings.Contains(c.change, "app_registry") {
+			id = eraseTestClient
+		} else if strings.Contains(c.change, "org") {
+			id = alpha
+		}
+		if c.change != "" {
+			carryExec(t, f.restored, c.change, id)
+		}
+		if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check != (PutBackCheck{StillActive: c.people, OrgsActive: c.orgs}) {
+			t.Errorf("%s: %+v, %v", c.name, check, err)
+		}
+		// Without the organisation's own row, its people stand for it.
+		if c.orgs > 0 {
+			rows := f.list(eraseTestClient).Rows
+			f.list(eraseTestClient).Rows = rows[1:]
+			if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check != (PutBackCheck{StillActive: 1}) {
+				t.Errorf("%s, no row of the organisation: %+v, %v", c.name, check, err)
+			}
+			f.list(eraseTestClient).Rows = rows
+		}
+		if c.back != "" {
+			carryExec(t, f.restored, c.back, id)
+		}
+	}
+
+	check := func(name string, want PutBackCheck) {
+		t.Helper()
+		if got, err := f.restored.CheckPutBack(f.lists, nil); err != nil || got != want {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+	rows := f.list(eraseTestClient).Rows
+	f.list(eraseTestClient).Rows = []AppPeopleRow{{Org: f.orgs["beta"], Active: true}, {User: person, Org: f.orgs["beta"], Active: true}}
+	carryExec(t, f.restored, `UPDATE orgs SET status='active',status_reason='',restore_hold='',all_apps=TRUE WHERE id=?`, f.orgs["beta"])
+	check("in another organisation", PutBackCheck{StillActive: 1})
+	f.list(eraseTestClient).Rows = rows
+
+	// Each app is held against its own switch: what one app may, another may not.
+	carryExec(t, f.restored, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id=?`, putBackMail)
+	carryExec(t, f.restored, `INSERT INTO org_apps(org_id,app_id,enabled,quotas_json) SELECT ?,id,FALSE,'{}' FROM app_registry WHERE client_id=? ON CONFLICT(org_id,app_id) DO UPDATE SET enabled=FALSE`, alpha, putBackMail)
+	f.list(putBackMail).Rows = rows
+	check("off in one of two apps", PutBackCheck{OrgsActive: 1})
+	carryExec(t, f.restored, `UPDATE org_apps SET enabled=TRUE,access_mode='assigned_only' WHERE org_id=? AND app_id=(SELECT id FROM app_registry WHERE client_id=?)`, alpha, putBackMail)
+	check("no access to one of two apps", PutBackCheck{StillActive: 1})
+}
+
 func TestPutBackRecordsLeavesOthersAlone(t *testing.T) {
 	t.Parallel()
 	gone := uuid.NewString()
