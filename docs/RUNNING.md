@@ -346,8 +346,8 @@ start with both, with neither, or with half of one. Other multi-tenant builds ma
 SMTP file alone, as above. Codes by text message and call don't change.
 
 The DKIM file has the [fields listed below](#second-try-over-smtp) and the same rules for its
-mode and size. Its `domain` must be the domain of `from`, and the SMTP file needs `username`,
-`password` and a `from` with a display name. Both files are part of the
+mode and size. Its `domain` must be the domain of `from`, and the SMTP file needs
+`username` and `password`. Both files are part of the
 [shared configuration](#shared-configuration), so changing the way means stopping every replica
 first. There is no fallback: in this mode nothing is sent to or read from Twilio Email, and what
 it still owed an answer for at the first start counts as unknown.
