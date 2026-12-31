@@ -16,13 +16,15 @@ func TestSeenHeadsGoOnAfterARaise(t *testing.T) {
 	now := time.Now().UTC()
 	f.appendN(0, 2, now)
 	raise := SeenRaiseOptions{To: 1000, Users: []string{f.user.ID, first.user.ID}}
-	if _, err := f.s.RaiseSeenGeneration(nil, raise); !errors.Is(err, ErrSeenRaise) {
+	audit := fenceAudit()
+	audit.Action = "system.seen_heads_generation_raised"
+	if _, err := f.s.RaiseSeenGeneration(audit, raise); !errors.Is(err, ErrSeenRaise) {
 		t.Fatal("raised without a restore:", err)
 	}
 	if _, err := f.s.FenceRestoredDatabase(fenceAudit(), false, false, true); err != nil {
 		t.Fatal(err)
 	}
-	if report, err := f.s.RaiseSeenGeneration(nil, raise); err != nil || report != (SeenRaiseReport{Raised: 2}) {
+	if report, err := f.s.RaiseSeenGeneration(audit, raise); err != nil || report != (SeenRaiseReport{Raised: 2}) {
 		t.Fatal(report, err)
 	}
 	at := func(generation int64) SeenVerify {
