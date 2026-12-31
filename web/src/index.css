@@ -1032,6 +1032,12 @@ dialog.modal-backdrop::backdrop {
 .ky-auth-card > .alert-box { margin: 0; }
 .ky-auth-field > input.ky-code-input { font-family: var(--font-mono); font-size: 1.25rem; letter-spacing: 0.12em; text-align: center; }
 .ky-auth-submit .spin { width: 16px; height: 16px; }
+/* The agreement at first setup (SetupAgreement.tsx). */
+.ky-setup-agreement { display: grid; gap: var(--ky-space-2); min-width: 0; }
+.ky-setup-agreement-box { display: flex; gap: var(--ky-space-2); align-items: flex-start; }
+.ky-setup-agreement-box input { flex: none; width: 1.125rem; height: 1.125rem; margin: 0.125rem 0 0; }
+.ky-setup-agreement-box label { color: var(--ink); font-size: var(--ky-type-meta); line-height: 1.5; }
+.ky-setup-agreement-box input:disabled + label { opacity: 0.6; }
 /* Proof-of-work check (PoWCheck.tsx): shown only while the server is busy. */
 .ky-pow-check { display: grid; gap: var(--ky-space-2, 0.5rem); }
 .ky-pow-check progress { appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; background: var(--line); color: var(--accent); }

@@ -386,6 +386,7 @@ func (s *Server) routes() *http.ServeMux {
 		passkeyRoute := func(path string, fn http.HandlerFunc) {
 			mux.Handle("POST /api/auth/hosted-passkey/"+path, s.middleware.RateLimit("hosted_passkey", 15, 0.3)(preAuth(fn)))
 		}
+		mux.Handle("POST /api/auth/setup/agreement", s.middleware.RateLimit("setup_agreement", 15, 0.3)(preAuth(http.HandlerFunc(s.setupAgreement))))
 		passkeyRoute("enroll/begin", webauthnH.beginHostedPasskey)
 		// Hosted sign-up: the finish activates the account, so it costs a proof; passkey sign-in does not.
 		passkeyRoute("enroll/finish", pow("hosted_signup", "")(http.HandlerFunc(webauthnH.activateHostedPasskey)).ServeHTTP)

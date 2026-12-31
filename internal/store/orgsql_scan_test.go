@@ -367,7 +367,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.SessionSubject":                          "pre-org: the session a cookie's token hash names, with its user (as PrincipalByID) and that user's enrollment",
 	"Store.QueueDirectoryPassword":                  "platform: the AD connector (ad_connectors is platform) and its agent, over every org",
 	"Store.ReconcileDrift":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
-	"Store.RedeemAccountToken":                      "pre-org: an account token found by its hash names the user",
+	"Store.RedeemAccountTokenAgreed":                "pre-org: an account token found by its hash names the user",
 	"Store.rotateRefreshToken":                      "principal: the user the refresh family names",
 	"startWorkstationSessionTx":                     "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",
 	"Store.RejectSCIMCreate":                        "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
@@ -491,6 +491,7 @@ var orgSQLAllowlist = map[string]string{
 var preOrgCallers = map[string]string{
 	"internal/api/hosted_passkey.go:WebAuthnHandler.beginHostedPasskey":       "resolve the holder from a live signup grant",
 	"internal/api/hosted_passkey.go:WebAuthnHandler.activateHostedPasskey":    "resolve the holder from a live signup grant before the bound registration",
+	"internal/api/setup_agreement.go:Server.setupAgreement":                   "resolve the holder from a live signup grant",
 	"internal/api/hosted_passkey.go:WebAuthnHandler.beginHostedPasskeyLogin":  "passwordless login before an org is known",
 	"internal/api/hosted_passkey.go:WebAuthnHandler.finishHostedPasskeyLogin": "verify the credential and its signed challenge before getting a session",
 

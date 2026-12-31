@@ -246,6 +246,10 @@ type Config struct {
 	DKIMSuffix string
 	// MailCells is MailCellsEnv, checked; ParseMailCells reads it. Multi-tenant only.
 	MailCells string
+	// EULAVersion and PrivacyVersion are the "Last updated" dates of the documents that people in a
+	// customer organisation agree to at first setup (EULAVersionEnv, PrivacyVersionEnv). Multi-tenant
+	// only; empty asks nobody.
+	EULAVersion, PrivacyVersion string
 	// PoWEnabled (KYIDENTITY_POW, on unless "off") puts the proof-of-work check in front of
 	// password sign-in, link redemption, recovery codes and mail-sending routes. PoWBase and
 	// PoWCeiling (KYIDENTITY_POW_BASE, KYIDENTITY_POW_CEILING) bound the puzzle size: the
@@ -626,6 +630,10 @@ func Load() (*Config, error) {
 			return nil, errors.New("KYIDENTITY_DOMAIN_RESOLVER must be host:port")
 		}
 	}
+	eulaVersion, privacyVersion, err := loadDocumentVersions(tenancy)
+	if err != nil {
+		return nil, err
+	}
 	dkimSuffix, err := loadDKIMSuffix(tenancy)
 	if err != nil {
 		return nil, err
@@ -734,6 +742,8 @@ func Load() (*Config, error) {
 		Verify:                     verify,
 		DomainResolver:             domainResolver,
 		DKIMSuffix:                 dkimSuffix,
+		EULAVersion:                eulaVersion,
+		PrivacyVersion:             privacyVersion,
 		MailCells:                  mailCells,
 	}, nil
 }

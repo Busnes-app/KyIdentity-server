@@ -304,6 +304,8 @@ type NewOrg struct {
 	Apps                    map[string]OrgApp `json:"apps,omitempty"`
 	PasskeyGrantHash        string            `json:"passkey_grant_hash,omitempty"`
 	FirstPaymentCompletedAt *int64            `json:"first_payment_completed_at,omitempty"`
+	// HolderAgreement is what the holder agreed to at sign-up; without it they are asked at first setup.
+	HolderAgreement *HolderAgreement `json:"holder_agreement,omitempty"`
 }
 
 // guidedSetupTime is the furthest ahead billing may set a guided holder's deadline. Until
@@ -369,6 +371,9 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	if !validMemberEmail(email) || !validOrgText(req.HolderName, "") {
 		return 0, nil, nil, InputError("holder_email must be an address and holder_name 1-200 characters")
 	}
+	if req.HolderAgreement != nil && !req.HolderAgreement.valid(now) {
+		return 0, nil, nil, InputError("holder_agreement must have agreed_at, not in the future, and the three versions as YYYY-MM-DD")
+	}
 	if req.PasskeyGrantHash != "" && (req.HolderMailboxAddress != email || !validPasskeyGrant(req.PasskeyGrantHash)) {
 		return 0, nil, nil, ErrInvalidOrg
 	}
@@ -407,6 +412,11 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	}
 	if _, err := tx.Exec(`UPDATE orgs SET account_holder_user_id=? WHERE id=?`, inv.UserID, id); err != nil {
 		return 0, nil, nil, err
+	}
+	if req.HolderAgreement != nil {
+		if err := putAgreementTx(tx, inv.UserID, *req.HolderAgreement); err != nil {
+			return 0, nil, nil, err
+		}
 	}
 	if guided != nil {
 		if err := stageGuidedOnboarding(tx, id, inv.UserID, guided.OnboardingGrantHash, guided.OnboardingDeadline, now); err != nil {

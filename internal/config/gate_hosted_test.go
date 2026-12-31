@@ -14,6 +14,7 @@ func hostedEnv(t *testing.T) map[string]string {
 	env := multiEnv(t)
 	env["KYIDENTITY_ISSUER_URL"] = "https://id.krotri.app"
 	env["PUSH_RELAY_URL"], env["APNS_RELAY_URL"] = "", ""
+	env[EULAVersionEnv], env[PrivacyVersionEnv] = "2026-12-20", "2026-12-21"
 	for k, v := range emailFiles(t) {
 		env[k] = v
 	}
@@ -43,6 +44,19 @@ func TestMultiTenantGateEmail(t *testing.T) {
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "this is a hosted build: system mail requires") {
 			t.Fatalf("SMTP file %q: err = %v, want the hosted mail refusal", smtpFile, err)
 		}
+	}
+}
+
+// The hosted build asks everybody to agree at first setup, so it doesn't start without the versions.
+func TestMultiTenantGateDocuments(t *testing.T) {
+	withEnv(t, hostedEnv(t))
+	if cfg, err := Load(); err != nil || cfg.EULAVersion != "2026-12-20" || cfg.PrivacyVersion != "2026-12-21" {
+		t.Fatalf("cfg %v, err %v", cfg, err)
+	}
+	os.Unsetenv(EULAVersionEnv)
+	os.Unsetenv(PrivacyVersionEnv)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), EULAVersionEnv+" and "+PrivacyVersionEnv+" are required") {
+		t.Fatalf("err = %v, want the documents refusal", err)
 	}
 }
 

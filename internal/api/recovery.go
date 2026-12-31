@@ -559,7 +559,7 @@ func (s *Server) recoveryResetNotices(contacts []store.RecoveryContact) ([]store
 }
 
 // finishRecoveryReset is OPAQUE register/finish under authority recovery_ticket.
-func (s *Server) finishRecoveryReset(w http.ResponseWriter, r *http.Request, _, token string, record []byte, next int64) {
+func (s *Server) finishRecoveryReset(w http.ResponseWriter, r *http.Request, _, token string, record []byte, next int64, _ *store.Agreement) {
 	pending := s.audit.Prepare("auth.password_reset", "", "", "", "user", s.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	_, err := s.store.RedeemRecoveryTicket(token, opaque.Version, next, record, s.recoveryPhoneAllowed, s.recoveryResetNotices, pending.Row)
 	switch {

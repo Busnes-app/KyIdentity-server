@@ -31,7 +31,7 @@ type opaqueAuthority struct {
 	user func(ctx context.Context, token string) (string, error)
 	// finish spends the token and stores record for user, registered under credential
 	// version next, in one transaction, then answers.
-	finish func(w http.ResponseWriter, r *http.Request, user, token string, record []byte, next int64)
+	finish func(w http.ResponseWriter, r *http.Request, user, token string, record []byte, next int64, agreed *store.Agreement)
 }
 
 type opaqueRegisterRequest struct {
@@ -42,6 +42,8 @@ type opaqueRegisterRequest struct {
 	Request string `json:"registrationRequest"`
 	Record  string `json:"registrationRecord"`
 	Context string `json:"registrationContext"`
+	// Agreement is what the person agreed to at first setup (setup_agreement.go).
+	Agreement *store.Agreement `json:"agreement"`
 }
 
 // registrationContext seals the credential version a registration targets, so finish stores
@@ -84,8 +86,8 @@ func (s *Server) opaqueAuthorities(onboardH *OnboardingHandler) map[string]opaqu
 	link := func(kind, purpose string) opaqueAuthority {
 		return opaqueAuthority{powPurpose: purpose,
 			user: func(_ context.Context, token string) (string, error) { return s.store.AccountTokenUser(token, kind) },
-			finish: func(w http.ResponseWriter, r *http.Request, _, token string, record []byte, next int64) {
-				onboardH.redeem(w, r, kind, token, record, next)
+			finish: func(w http.ResponseWriter, r *http.Request, _, token string, record []byte, next int64, agreed *store.Agreement) {
+				onboardH.redeem(w, r, kind, token, record, next, agreed)
 			}}
 	}
 	return map[string]opaqueAuthority{"activation": link("activation", "activate"), "reset": link("reset", "reset"),
@@ -99,14 +101,18 @@ func (s *Server) opaqueAuthorities(onboardH *OnboardingHandler) map[string]opaqu
 
 // finishGuidedRegistration stores the holder's record and spends the grant in one
 // transaction, then hands the browser the setup credential for the remaining steps.
-func (s *Server) finishGuidedRegistration(w http.ResponseWriter, r *http.Request, user, token string, record []byte, next int64) {
-	setup, err := s.store.RegisterGuidedCredential(r.Context(), user, token, opaque.Version, next, record)
+func (s *Server) finishGuidedRegistration(w http.ResponseWriter, r *http.Request, user, token string, record []byte, next int64, agreed *store.Agreement) {
+	setup, err := s.store.RegisterGuidedCredential(r.Context(), user, token, opaque.Version, next, record, agreed)
 	if errors.Is(err, store.ErrNotFound) {
 		writeInvalidLink(w)
 		return
 	}
 	if errors.Is(err, store.ErrCredentialChanged) {
 		writeCredentialChanged(w)
+		return
+	}
+	if errors.Is(err, store.ErrAgreementRequired) {
+		writeAgreementRequired(w)
 		return
 	}
 	if err != nil {
@@ -196,7 +202,7 @@ func (s *Server) addOpaqueRegisterRoutes(mux *http.ServeMux, preAuth func(http.H
 				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 				return
 			}
-			a.finish(w, r, user, req.Authority.Token, record, next)
+			a.finish(w, r, user, req.Authority.Token, record, next, req.Agreement)
 		}
 	})
 }
@@ -236,19 +242,23 @@ func writeInvalidLink(w http.ResponseWriter) {
 
 // redeem spends an activation or reset link and stores the OPAQUE record. Every failure is
 // the same generic answer.
-func (h *OnboardingHandler) redeem(w http.ResponseWriter, r *http.Request, kind, token string, record []byte, next int64) {
+func (h *OnboardingHandler) redeem(w http.ResponseWriter, r *http.Request, kind, token string, record []byte, next int64, agreed *store.Agreement) {
 	action := "auth.password_reset"
 	if kind == "activation" {
 		action = "auth.account_activated"
 	}
 	pending := h.audit.Prepare(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind})
-	u, err := h.store.RedeemAccountToken(token, kind, opaque.Version, next, record, pending.Row)
+	u, err := h.store.RedeemAccountTokenAgreed(token, kind, opaque.Version, next, record, agreed, pending.Row)
 	if errors.Is(err, store.ErrNotFound) {
 		h.invalidLink(w, r, action, kind)
 		return
 	}
 	if errors.Is(err, store.ErrCredentialChanged) {
 		writeCredentialChanged(w)
+		return
+	}
+	if errors.Is(err, store.ErrAgreementRequired) {
+		writeAgreementRequired(w)
 		return
 	}
 	if err != nil {

@@ -501,6 +501,12 @@ all before the first start:
    carried](#device-records-that-were-not-carried)
 6. `list-app-keys`
 
+**The agreement at first setup.** A restored database has the agreements it had at the restore
+point. Somebody who was invited before it and agreed after it sets up their account again, and is
+asked again. For an account that `put-back-records` adds, it brings the agreement along from the
+old database. The lists say nothing about agreements, so without an old database nobody gets one.
+`carry-keyrings` doesn't touch them.
+
 **The lists.** One from every app of the suite that is connected, and one from billing. Make them
 after `fence-restored-database`, with a query on each app's own database that only reads. An older list
 can lack somebody the app has now, so it is refused. A list is UTF-8 with one JSON object per line, each

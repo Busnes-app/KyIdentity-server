@@ -25,7 +25,18 @@ func redeemLink(t *testing.T, srv *Server, kind, token, password string) *httpte
 	return redeemLinkFrom(t, srv, "192.0.2.1", kind, token, password)
 }
 
+// redeemLinkAgreed is redeemLink with what the person agreed to; nil sends nothing.
+func redeemLinkAgreed(t *testing.T, srv *Server, kind, token, password string, agreed *store.Agreement) *httptest.ResponseRecorder {
+	t.Helper()
+	return redeemLinkWith(t, srv, "192.0.2.1", kind, token, password, agreed)
+}
+
 func redeemLinkFrom(t *testing.T, srv *Server, ip, kind, token, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	return redeemLinkWith(t, srv, ip, kind, token, password, nil)
+}
+
+func redeemLinkWith(t *testing.T, srv *Server, ip, kind, token, password string, agreed *store.Agreement) *httptest.ResponseRecorder {
 	t.Helper()
 	authority := map[string]string{"kind": kind, "token": token}
 	var refused *httptest.ResponseRecorder
@@ -52,7 +63,11 @@ func redeemLinkFrom(t *testing.T, srv *Server, ip, kind, token, password string)
 	if err != nil {
 		t.Fatalf("OPAQUE registration: %v", err)
 	}
-	return anonPostFrom(t, srv, ip, "/api/auth/opaque/register/finish", map[string]any{"authority": authority, "registrationRecord": opaqueB64.EncodeToString(record), "registrationContext": context})
+	finish := map[string]any{"authority": authority, "registrationRecord": opaqueB64.EncodeToString(record), "registrationContext": context}
+	if agreed != nil {
+		finish["agreement"] = agreed
+	}
+	return anonPostFrom(t, srv, ip, "/api/auth/opaque/register/finish", finish)
 }
 
 // login signs in as the browser does: OPAQUE start and finish. A wrong password still sends

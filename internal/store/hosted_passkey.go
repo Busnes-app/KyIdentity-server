@@ -75,7 +75,8 @@ func (s *Store) HostedPasskeyHolder(grant string) (*User, error) {
 
 // ActivateHostedPasskey spends the signup grant and activates the same account as the
 // credential in one write. The caller must have verified and consumed the ceremony challenge.
-func (o *OrgStore) ActivateHostedPasskey(grant string, c *WebAuthnCredential, audit *AuditEvent) error {
+// ErrAgreementRequired leaves the grant unspent.
+func (o *OrgStore) ActivateHostedPasskey(grant string, c *WebAuthnCredential, agreed *Agreement, audit *AuditEvent) error {
 	if !validPasskeyGrant(grant) {
 		return ErrNotFound
 	}
@@ -98,6 +99,9 @@ func (o *OrgStore) ActivateHostedPasskey(grant string, c *WebAuthnCredential, au
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrNotFound
+		}
+		if err := o.s.agreeTx(tx, c.UserID, agreed, now); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO webauthn_credentials
  (id,user_id,credential_id,public_key_spki,sign_count,name,backup_eligible,backup_state,created_at,self_enrolled)

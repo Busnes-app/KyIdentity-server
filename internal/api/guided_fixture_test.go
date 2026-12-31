@@ -213,6 +213,7 @@ func TestGuidedBrowserFixture(t *testing.T) {
 	}
 	if ps.srv.hosted { // the hosted binary embeds the Krotri build (web/embed_hosted.go)
 		ps.srv.staticFS = os.DirFS("../../web/hosted/dist")
+		ps.db.SetAgreement(store.Agreement{EULA: "2026-12-20", Privacy: "2026-12-21"})
 	}
 	address, grant, org := createGuided(t, ps, "browser")
 	control, err := crypto.GenerateRandomHex(32)

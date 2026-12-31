@@ -5,6 +5,9 @@ import build from '../ky-ui/brand-build.json';
 // self-hosted (Ky) build has no links.
 const brand: Pick<typeof build, 'strings' | 'suite'> & { legal?: { eula: string; privacy: string } } = build;
 
+/** The documents of the build's operator; the self-hosted build has none. */
+export const legal = brand.legal;
+
 export function LegalFooter() {
   return (
     <footer className="ky-legal-footer">

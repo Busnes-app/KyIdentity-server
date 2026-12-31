@@ -69,6 +69,8 @@ var replicaShared = map[string]string{
 }
 
 // Proxy trust, PlatformEventsURL, SignupURL, TerminationGrantsEnabled, OrgOfficeNetworks, OfficeEdgeCIDRs, HostedSMTP, HostedDKIM, DKIMSuffix, MailCells, SMSSender, RecoveryTextsPerDay, Verify, Email and PurgeKeys (its public halves) are compared only in multi-tenant mode.
+// EULAVersion and PrivacyVersion are per host so that a new date rolls out without stopping every
+// server. Meanwhile a page that got its versions from another server is only asked again.
 // RSAKeyPath, MLDSAKeyPath and VAPIDKeyPath are paths, so per host; the keys they name are
 // compared as RSAPublicKeyField, MLDSAPublicKeyField and VAPIDPublicKeyField. RecoveryKeyID
 // stays per host so the documented rolling recovery-key replacement keeps working. RPID and
@@ -77,7 +79,7 @@ var replicaPerHost = []string{
 	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "PostgresPools", "MaxInflightRequests", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
 	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL", "SignupURL",
-	"PlatformPortalClientID", "EraseEarlierDeletions", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "HostedDKIM", "DomainResolver", "DKIMSuffix", "MailCells", "SMSSender", "RecoveryTextsPerDay", "ActivationSink", "Verify", "Email", "PurgeKeys",
+	"PlatformPortalClientID", "EraseEarlierDeletions", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "HostedDKIM", "DomainResolver", "DKIMSuffix", "EULAVersion", "PrivacyVersion", "MailCells", "SMSSender", "RecoveryTextsPerDay", "ActivationSink", "Verify", "Email", "PurgeKeys",
 }
 
 // The key files' public halves, reported under the variables that name the files.

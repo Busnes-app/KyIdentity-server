@@ -201,6 +201,9 @@ func TestPutBackRecordsWithTheOldDatabase(t *testing.T) {
 	t.Parallel()
 	f := newPutBackFixture(t, func(f *eraseFixture) {
 		carryRingIn(t, f.old, f.orgs["alpha"], f.people["alpha late"], "a", "notes")
+		for who, refund := range map[string]string{"delta holder": "2026-01-04", "delta third": "", "alpha late": ""} {
+			carryExec(t, f.old, `INSERT INTO user_agreements(user_id,agreed_at,eula_version,privacy_version,refund_version) VALUES(?,1790000000,'2026-01-02','2026-01-03',?)`, f.id(who), refund)
+		}
 		f.erase(t, "delta", "delta third")
 		f.bin(t, f.old, "delta second", time.Now().Unix(), time.Now().Add(20*24*time.Hour).Unix())
 	})
@@ -220,6 +223,14 @@ func TestPutBackRecordsWithTheOldDatabase(t *testing.T) {
 	}
 	if got := f.text(t, f.restored, `SELECT username||'|'||display_name||'|'||email||'|'||status||'|'||pending||'|'||email_unsettled||'|'||(restore_hold<>'')||'|'||(password_hash='') FROM users WHERE id=?`, f.id("alpha late")); got != "alphalate|Name of alpha late|alphalate@x.test|disabled|true|true|true|true" {
 		t.Errorf("alpha late is %s", got)
+	}
+
+	// What they agreed to comes along as it was, and the erased one has none.
+	agreed := `SELECT COALESCE((SELECT agreed_at||' '||eula_version||' '||privacy_version||' '||refund_version FROM user_agreements WHERE user_id=?),'')`
+	for who, want := range map[string]string{"delta holder": "1790000000 2026-01-02 2026-01-03 2026-01-04", "alpha late": "1790000000 2026-01-02 2026-01-03 ", "delta second": "", "delta third": ""} {
+		if got := f.text(t, f.restored, agreed, f.id(who)); got != want {
+			t.Errorf("%s agreed to %q, want %q", who, got, want)
+		}
 	}
 
 	done := f.state(t)
@@ -311,6 +322,10 @@ func TestPutBackRecordsFromTheListsAlone(t *testing.T) {
 		if got := lines[f.orgs[strings.Fields(who)[0]]+f.id(who)]; got != want {
 			t.Errorf("%s: %q, want %q", who, got, want)
 		}
+	}
+	// Nobody's agreement is made up: they are asked at their new activation link.
+	if got := f.text(t, f.restored, `SELECT COUNT(*)::text FROM user_agreements`); got != "0" {
+		t.Errorf("%s agreements from lists alone", got)
 	}
 	// A list is no grant: staff give the apps back.
 	if got := f.text(t, f.restored, `SELECT COUNT(*)::text FROM app_user_assignments d JOIN users u ON u.id=d.user_id WHERE u.restore_hold<>''`); got != "0" {

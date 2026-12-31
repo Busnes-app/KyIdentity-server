@@ -137,6 +137,9 @@ describe('an activation link', () => {
     await fill();
     await submit();
     expect(onActivated).toHaveBeenCalledExactlyOnceWith(typed);
+    // The self-hosted build has no documents to agree to and doesn't ask for any.
+    expect(html()).not.toContain('checkbox');
+    expect(apiJson.mock.calls.map(([path]) => path as string)).toEqual(['/api/auth/opaque/register/finish']);
   });
 
   it('keeps its own last page where nobody takes over', async () => {

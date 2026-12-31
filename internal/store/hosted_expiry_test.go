@@ -184,7 +184,7 @@ func setupActivatedPasskeyOrg(t *testing.T, s *Store, ref string) (string, int64
 	cred := &WebAuthnCredential{
 		ID: "cred-" + ref, UserID: holder.ID, CredentialID: "cid-" + ref, PublicKeySPKI: "spki-" + ref, Name: "Passkey",
 	}
-	if err := s.Org(holder.Org()).ActivateHostedPasskey(grant, cred, &AuditEvent{ID: "enrol-" + ref, ActorID: holder.ID, TargetID: holder.ID, TargetType: "user", Action: "mfa.passkey_enrol", Outcome: "success"}); err != nil {
+	if err := s.Org(holder.Org()).ActivateHostedPasskey(grant, cred, nil, &AuditEvent{ID: "enrol-" + ref, ActorID: holder.ID, TargetID: holder.ID, TargetType: "user", Action: "mfa.passkey_enrol", Outcome: "success"}); err != nil {
 		t.Fatal(err)
 	}
 	checked, err := s.Platform().PlatformOrg(org.ID)

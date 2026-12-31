@@ -70,6 +70,8 @@ type Store struct {
 	recoveryTexts int
 	// dkimSuffix is SetDKIMSuffix's; empty is the default.
 	dkimSuffix string
+	// agreement is SetAgreement's; the zero value asks nobody.
+	agreement Agreement
 	// mailCells is SetMailCells'; a region without one shows no MX or SPF record.
 	mailCells map[string]config.MailCell
 	// recoveryCountry is SetRecoveryCountryLimit's; 0 is the default.

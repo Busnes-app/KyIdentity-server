@@ -48,7 +48,9 @@ function startFixture(hosted) {
 }
 
 const chrome = spawn(findChrome(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(dir, 'chrome')}`,
-  '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--no-sandbox', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--no-sandbox',
+  // The documents' own site stays out of the test.
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 children.push(chrome);
 const wsURL = await new Promise((resolve, reject) => {
   let buf = '';
@@ -130,6 +132,34 @@ async function openPage(url) {
     await call(function (s) { document.querySelector(s).select(); }, selector);
     await page('Input.insertText', { text: value });
   };
+  const key = async (name, code, char) => {
+    const k = { key: char ?? name, code: name, windowsVirtualKeyCode: code };
+    await page('Input.dispatchKeyEvent', { type: 'keyDown', ...k, ...(char || name === 'Enter' ? { text: char ?? '\r' } : {}) });
+    await page('Input.dispatchKeyEvent', { type: 'keyUp', ...k });
+    await sleep(100);
+  };
+  // The agreement of the hosted build, with the keyboard only: from the last field to the two
+  // links and the box. The box has to stay greyed out until both documents were opened.
+  const agree = async () => {
+    await page('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await waitFor(`!!document.querySelector('#setup-agreement')`, 'the agreement');
+    const tabs = async () => (await send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').map((t) => t.targetId);
+    const before = await tabs();
+    const states = [];
+    const state = async () => states.push(await evaluate(`(({ disabled, checked }) => (disabled ? 'grey' : checked ? 'ticked' : 'free'))(document.querySelector('#setup-agreement')) + (document.querySelector('form button[type=submit]').disabled ? '-held' : '-open')`));
+    await evaluate(`document.querySelector('#confirm-password').focus()`);
+    await state();
+    for (let i = 0; i < 2; i++) { await key('Tab', 9); await key('Enter', 13); await state(); }
+    await key('Tab', 9);
+    await key('Space', 32, ' ');
+    await state();
+    // Back from the documents, as a person comes back: the page needs the focus for a passkey.
+    const opened = (await tabs()).filter((id) => !before.includes(id));
+    for (const id of opened) await send('Target.closeTarget', { targetId: id });
+    await page('Page.bringToFront');
+    await page('Emulation.setFocusEmulationEnabled', { enabled: false });
+    return `${states.join(' ')}, ${opened.length} tabs`;
+  };
   const click = (label) => call(function (l) { [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === l).click(); }, label);
   // Desktop, then phone width; the page stays at desktop width between captures.
   const capture = async (name) => {
@@ -145,7 +175,7 @@ async function openPage(url) {
   };
   const all = () => [...requests.values()];
   const forgetCookies = () => page('Network.clearBrowserCookies');
-  return { evaluate, waitFor, text, type, click, capture, all, forgetCookies, close: () => send('Target.closeTarget', { targetId }) };
+  return { evaluate, waitFor, text, type, agree, click, capture, all, forgetCookies, close: () => send('Target.closeTarget', { targetId }) };
 }
 
 for (const hosted of [false, true]) {
@@ -169,6 +199,16 @@ for (const hosted of [false, true]) {
     await p.waitFor(`!!document.querySelector('.ky-sidebar')`, 'the authenticated account');
   };
 
+  const agreeTo = async (page, what) => {
+    if (!hosted) {
+      await sleep(500);
+      check(`${brand}: ${what} asks for no agreement`, !await page.evaluate(`!!document.querySelector('[type=checkbox]')`) && !page.all().some((r) => r.url.endsWith('/setup/agreement')));
+      return;
+    }
+    const states = await page.agree();
+    check(`${brand}: ${what} takes the agreement by keyboard, after both documents`, states === 'grey-held grey-held free-held ticked-open, 2 tabs', states);
+  };
+
   // 1. Password, over OPAQUE.
   await p.waitFor(`!!document.querySelector('#new-password')`, 'the password form');
   // The brand answer arrives after the form; Ky copy must never turn into Krotri.
@@ -180,6 +220,8 @@ for (const hosted of [false, true]) {
   check(`${brand}: the setup link left the address bar`, await p.evaluate('location.hash') === '');
   await p.type('#new-password', password);
   await p.type('#confirm-password', password);
+  if (hosted) await p.capture(`${brand}-1-password-greyed`);
+  await agreeTo(p, 'guided setup');
   await p.capture(`${brand}-1-password`);
   await p.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'the proof of work', 120_000);
   await p.evaluate(`document.querySelector('form button[type=submit]').click()`);
@@ -432,6 +474,7 @@ for (const hosted of [false, true]) {
   await m.waitFor(`!!document.querySelector('#new-password')`, 'the activation form');
   await m.type('#new-password', chosen);
   await m.type('#confirm-password', chosen);
+  await agreeTo(m, 'an invitation');
   await m.capture(`${brand}-10-activate`);
   await m.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'the activation proof of work', 120_000);
   await m.evaluate(`document.querySelector('form button[type=submit]').click()`);
