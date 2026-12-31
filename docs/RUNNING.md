@@ -754,8 +754,10 @@ absent, not 0. Instead there are:
   tried again), `refused` (for good) and `unknown`. Accepted means that the server took it, not
   that it arrived; bounces are for that server to count.
 - `kyidentity_mail_oldest_waiting_seconds`: the age of the oldest mail that still waits to be
-  handed over, 0 when none does. It has no labels. Every replica reads it from the database, so
-  use the maximum, not the sum. Alert on it from outside KyIdentity.
+  handed over, 0 when none does. A notice held for an address counts from when it was written until
+  its first attempt, so the value can jump for a moment when an address is settled. It has no
+  labels. Every replica reads it from the database, so use the maximum, not the sum. Alert on it
+  from outside KyIdentity.
 
 With either way, `kyidentity_mail_route{route}` is 1 for the one in use (`smtp` or `twilio_email`)
 and 0 for the other.

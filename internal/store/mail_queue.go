@@ -203,7 +203,8 @@ func (s *Store) CloseMailResults() error {
 
 // OldestWaitingMail says since when the oldest message waits that was not handed to the deployment's
 // own SMTP server yet; the zero time when none waits. One nobody may send again doesn't count, nor
-// one held back for a settled address.
+// one held back for a settled address. Nothing says when an address was settled, so until its first
+// attempt a held notice counts since it was written: too old for a moment rather than too young.
 func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 	var oldest time.Time
 	older := func(at time.Time) {
@@ -216,7 +217,7 @@ func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 		args []any
 	}{
 		{`SELECT COALESCE(MIN(queued_at),0) FROM recovery_outbox WHERE channel='email' AND NOT attempted AND queued_at>0 AND expires_at>?`, []any{now.Unix()}},
-		{`SELECT COALESCE(MIN(n.next_attempt_at-n.attempts*?),0) FROM held_notices n JOIN users u ON u.id=n.user_id WHERE n.attempts>0 AND u.email<>'' AND NOT u.email_unsettled`, []any{int64(heldMailWait / time.Second)}},
+		{`SELECT COALESCE(MIN(CASE WHEN n.attempts=0 THEN n.held_at ELSE n.next_attempt_at-n.attempts*? END),0) FROM held_notices n JOIN users u ON u.id=n.user_id WHERE u.email<>'' AND NOT u.email_unsettled`, []any{int64(heldMailWait / time.Second)}},
 		{`SELECT COALESCE(MIN(n.added_at),0) FROM keyring_notices n JOIN users u ON u.id=n.user_id WHERE n.added_at>? AND (n.to_recovery OR n.email<>'' OR (u.email<>'' AND NOT u.email_unsettled))`, []any{now.Add(-KeyringNoticeLife).Unix()}},
 	} {
 		var at int64
@@ -233,25 +234,6 @@ func (s *Store) OldestWaitingMail(now time.Time) (time.Time, error) {
 		return time.Time{}, err
 	}
 	older(at)
-	// A held notice nobody tried waits since its address was settled, which changed the account.
-	held, err := s.rdb.Query(`SELECT n.held_at,u.updated_at FROM held_notices n JOIN users u ON u.id=n.user_id WHERE n.attempts=0 AND n.next_attempt_at<=? AND u.email<>'' AND NOT u.email_unsettled`, now.Unix())
-	if err != nil {
-		return time.Time{}, err
-	}
-	defer held.Close()
-	for held.Next() {
-		var since int64
-		if err := held.Scan(&since, &at); err != nil {
-			return time.Time{}, err
-		}
-		if from := time.Unix(since, 0); at.Before(from) {
-			at = from
-		}
-		older(at)
-	}
-	if err := errors.Join(held.Err(), held.Close()); err != nil {
-		return time.Time{}, err
-	}
 	// An erasure notice keeps no time of its own: its attempts and the next one's time give it.
 	rows, err := s.rdb.Query(`SELECT n.attempts,n.next_attempt_at`+eraseNoticesOwedSQL()+` AND (n.attempts>0 OR n.next_attempt_at<=?)`, now.Unix(), now.Unix(), now)
 	if err != nil {

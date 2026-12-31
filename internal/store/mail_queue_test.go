@@ -347,9 +347,7 @@ func TestOldestWaitingMail(t *testing.T) {
 	is("a notice", 10*time.Minute)
 
 	mustExec(t, q.s, `INSERT INTO held_notices(id,user_id,subject,body,held_at,next_attempt_at,attempts) VALUES('h',?,'s','b',?,?,0)`, q.u.ID, now.Add(-48*time.Hour).Unix(), now.Add(-48*time.Hour).Unix())
-	mustExec(t, q.s, `UPDATE users SET updated_at=?`, now.Add(-20*time.Minute))
-	is("a held notice nobody tried since the address was settled", 20*time.Minute)
-	mustExec(t, q.s, `UPDATE users SET updated_at=?`, now.Add(-72*time.Hour))
+	mustExec(t, q.s, `UPDATE users SET updated_at=?`, now) // an edit of the account changes nothing
 	is("a held notice nobody tried", 48*time.Hour)
 	mustExec(t, q.s, `UPDATE held_notices SET attempts=2,next_attempt_at=?`, now.Add(heldMailWait-time.Hour).Unix())
 	is("a held notice", time.Hour+heldMailWait)
