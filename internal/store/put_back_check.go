@@ -13,10 +13,13 @@ type PutBackCheck struct {
 	StillActive int // people whom an app has as active though here they are closed, deleted, elsewhere or without that app, once for each app
 	OrgsActive  int // organisations that an app has as active though here they aren't, or have that app off, once for each app
 	Waiting     int // updates about people put back that no app has confirmed
+	// NotTold are the apps that have the Staff organisation as active though it is never named to
+	// them. No update can change that, so it isn't open. Each of its people whom the app lets in is.
+	NotTold []string
 }
 
 // Done reports whether nothing is open.
-func (c PutBackCheck) Done() bool { return c == PutBackCheck{} }
+func (c PutBackCheck) Done() bool { return c.Unknown+c.StillActive+c.OrgsActive+c.Waiting == 0 }
 
 // CheckPutBack changes nothing, and servers may run meanwhile. It refuses lists that were made
 // before the last thing that can have changed them: the fence, PutBackRecords, or an update about
@@ -70,7 +73,7 @@ func (s *Store) CheckPutBack(lists []AppPeople, without []string) (PutBackCheck,
 		}
 		// Each row is held against its own cause: a person against their own account and access, their
 		// organisation against its row. So a member of a suspended organisation counts there, once,
-		// unless the list lacks that row. An app that is off for everybody
+		// unless the list lacks that row or it isn't counted (untold). An app that is off for everybody
 		// is no cause of either: it lets nobody in, and an app may keep whom it pauses as active.
 		own, err := idSet(tx.Query(`SELECT DISTINCT e.user_id FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.client_id=?`, list.Client))
 		if err != nil {
@@ -78,6 +81,13 @@ func (s *Store) CheckPutBack(lists []AppPeople, without []string) (PutBackCheck,
 		}
 		open, err := idSet(tx.Query(`SELECT o.id FROM orgs o WHERE o.status='active' AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x JOIN app_registry a ON a.id=x.app_id
  WHERE x.org_id=o.id AND x.enabled AND a.client_id=?))`, list.Client))
+		if err != nil {
+			return check, err
+		}
+		// The opposite of what /api/suite/orgs names to this app, for Staff alone. Everywhere else a missing
+		// row can mean that the app was switched on after the restore point.
+		untold, err := idSet(tx.Query(`SELECT o.id FROM orgs o WHERE o.kind='staff' AND o.status<>'deleted' AND NOT o.all_apps AND NOT EXISTS(SELECT 1 FROM org_apps x JOIN app_registry a ON a.id=x.app_id
+ WHERE x.org_id=o.id AND a.client_id=?)`, list.Client))
 		if err != nil {
 			return check, err
 		}
@@ -91,8 +101,10 @@ func (s *Store) CheckPutBack(lists []AppPeople, without []string) (PutBackCheck,
 			at, here := w.here.orgOf[r.User]
 			switch {
 			case !r.Active:
-			case r.User != "" && (marked[r.User] || deleted[r.User] || gone || here && (at != r.Org || !own[r.User]) || org.status == "deleted" || known && !listed[r.Org] && !open[r.Org]):
+			case r.User != "" && (marked[r.User] || deleted[r.User] || gone || here && (at != r.Org || !own[r.User]) || org.status == "deleted" || known && (!listed[r.Org] || untold[r.Org]) && !open[r.Org]):
 				check.StillActive++
+			case r.User == "" && untold[r.Org]:
+				check.NotTold = append(check.NotTold, list.Client)
 			case r.User == "" && known && !open[r.Org]:
 				check.OrgsActive++
 			}

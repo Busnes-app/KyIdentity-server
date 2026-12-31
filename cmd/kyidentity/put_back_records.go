@@ -183,6 +183,9 @@ func checkPutBack(s *store.Store, lists []store.AppPeople, without []string, out
 	}
 	fmt.Fprintf(out, "People and organisations of the lists that are unknown here: %d\nPeople whom an app has as active though here they are closed, deleted or without that app: %d\nOrganisations that an app has as active though here they are not, or have that app off: %d\nUpdates about closed people that no app has confirmed: %d\n",
 		open.Unknown, open.StillActive, open.OrgsActive, open.Waiting)
+	for _, app := range open.NotTold {
+		fmt.Fprintf(out, "Staff organisation, active in the app but not told to this app, so not counted: %q\n", app)
+	}
 	if !open.Done() {
 		return errors.New("something is still open. Look at it, make new lists and check again")
 	}

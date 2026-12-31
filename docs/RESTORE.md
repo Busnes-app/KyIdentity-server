@@ -506,7 +506,8 @@ at most 64 KiB long:
   `end` is the number of entries. `at` is when the query began, by the clock of the app's database.
   Never enter it by hand: it is how an old list is noticed.
 - An entry with `user` is a person, one without is an organisation. Both IDs are KyIdentity's, in
-  lower case. `active` says whether the app lets them in now.
+  lower case. `active` says whether the app lets them in now. It is `false` for somebody the app has
+  paused, even if the app keeps its own directory row active, as Mail does for `org_not_active`.
 - `name`, `email` and `mailbox` only where the app has them. `mailbox` is an address on this
   server's own mail domains; don't give one as `email`.
 - Give everybody the app has, not only who is new. Leave out organisations the app has deleted.
@@ -594,6 +595,12 @@ unknown here, has a person as active who is closed, deleted or without access to
 organisation as active that isn't or has the app switched off here, or hasn't confirmed an update.
 An app that is switched off here for everybody isn't counted: nobody can sign in to it.
 Close in the app yourself whom no update reaches.
+
+`Staff organisation, active in the app but not told to this app, so not counted: "ID"` means that the
+app with this client ID has the Staff organisation from its own setting, while it was never switched
+on or off for Staff here. No update names Staff to that app, so the line stays and isn't an error.
+People in Staff are still counted if the app lets them in without access here. If Staff should have
+the app, switch it on. If not, look in the app at what it does with that organisation.
 
 **Letting somebody in again.** They come back with the same ID, so with what the apps kept for them.
 

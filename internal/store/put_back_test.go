@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -449,14 +450,14 @@ func TestCheckPutBackComparesWithTheDirectory(t *testing.T) {
 		if c.change != "" {
 			carryExec(t, f.restored, c.change, id)
 		}
-		if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || check != (PutBackCheck{StillActive: c.people, OrgsActive: c.orgs}) {
+		if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || !reflect.DeepEqual(check, PutBackCheck{StillActive: c.people, OrgsActive: c.orgs}) {
 			t.Errorf("%s: %+v, %v", c.name, check, err)
 		}
 		// Without the organisation's own row, its people stand for it.
 		if c.orgs > 0 {
 			rows := f.list(eraseTestClient).Rows
 			f.list(eraseTestClient).Rows = rows[1:]
-			if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || check != (PutBackCheck{StillActive: 1}) {
+			if check, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || !reflect.DeepEqual(check, PutBackCheck{StillActive: 1}) {
 				t.Errorf("%s, no row of the organisation: %+v, %v", c.name, check, err)
 			}
 			f.list(eraseTestClient).Rows = rows
@@ -468,7 +469,7 @@ func TestCheckPutBackComparesWithTheDirectory(t *testing.T) {
 
 	check := func(name string, want PutBackCheck) {
 		t.Helper()
-		if got, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || got != want {
+		if got, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
@@ -485,6 +486,68 @@ func TestCheckPutBackComparesWithTheDirectory(t *testing.T) {
 	check("off in one of two apps", PutBackCheck{OrgsActive: 1})
 	carryExec(t, f.restored, `UPDATE org_apps SET enabled=TRUE,access_mode='assigned_only' WHERE org_id=? AND app_id=(SELECT id FROM app_registry WHERE client_id=?)`, alpha, putBackMail)
 	check("no access to one of two apps", PutBackCheck{StillActive: 1})
+}
+
+// An app can have the Staff organisation from its own setting. Without a row in org_apps no update
+// names it to that app, so its row isn't open. Everything else about it is, and so is a customer.
+func TestCheckPutBackLeavesOutUntoldStaff(t *testing.T) {
+	t.Parallel()
+	f := newPutBackFixture(t, nil)
+	f.mustPutBack(t, nil, PutBackReport{People: 4, Orgs: 1, Known: 9, MayBeErased: 5})
+	f.release(t)
+	f.updates(t)
+	alpha, person := f.orgs["alpha"], f.id("alpha third")
+	carryExec(t, f.restored, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id IN (?,?)`, eraseTestClient, putBackMail)
+	set := func(kind, status string, all bool) {
+		t.Helper()
+		carryExec(t, f.restored, `UPDATE orgs SET kind=?,status=?,status_reason='',restore_hold='',all_apps=? WHERE id=?`, kind, status, all, alpha)
+	}
+	row := func(client, enabled string) {
+		t.Helper()
+		carryExec(t, f.restored, `DELETE FROM org_apps WHERE org_id=? AND app_id=(SELECT id FROM app_registry WHERE client_id=?)`, alpha, client)
+		if enabled != "" {
+			carryExec(t, f.restored, `INSERT INTO org_apps(org_id,app_id,enabled,quotas_json) SELECT ?,id,`+enabled+`,'{}' FROM app_registry WHERE client_id=?`, alpha, client)
+		}
+	}
+	for i := range f.lists {
+		f.lists[i].Rows = nil
+	}
+	org := AppPeopleRow{Org: alpha, Active: true}
+	both := []AppPeopleRow{org, {User: person, Org: alpha, Active: true}}
+	check := func(name string, rows []AppPeopleRow, done bool, want PutBackCheck) {
+		t.Helper()
+		f.list(eraseTestClient).Rows = rows
+		if got, err := f.restored.CheckPutBack(f.lists, putBackWithout); err != nil || !reflect.DeepEqual(got, want) || got.Done() != done {
+			t.Errorf("%s: %+v, done %v, %v", name, got, got.Done(), err)
+		}
+	}
+	untold := []string{eraseTestClient}
+
+	row(eraseTestClient, "")
+	row(putBackMail, "TRUE")
+	set("staff", "active", false)
+	check("Staff without a row", both[:1], true, PutBackCheck{NotTold: untold})
+	check("a person in it without access", both, false, PutBackCheck{StillActive: 1, NotTold: untold})
+	check("a person, but no row of the organisation", both[1:], false, PutBackCheck{StillActive: 1})
+	check("not active in the app", []AppPeopleRow{{Org: alpha}}, true, PutBackCheck{})
+	f.list(putBackMail).Rows = both
+	check("on in one of two apps", both[:1], true, PutBackCheck{NotTold: untold})
+	row(putBackMail, "FALSE")
+	check("off in the other", both[:1], false, PutBackCheck{OrgsActive: 1, NotTold: untold}) // the organisation's row stands for its people
+	f.list(putBackMail).Rows = nil
+	set("staff", "suspended", true) // all_apps: every app is told
+	check("suspended Staff with every app", both[:1], false, PutBackCheck{OrgsActive: 1})
+	set("customer", "active", false)
+	check("a customer without a row", both[:1], false, PutBackCheck{OrgsActive: 1})
+	row(eraseTestClient, "FALSE")
+	set("staff", "active", false)
+	check("Staff with the app off", both[:1], false, PutBackCheck{OrgsActive: 1})
+	row(eraseTestClient, "TRUE")
+	check("Staff with the app on", both, true, PutBackCheck{})
+	row(eraseTestClient, "")
+	carryExec(t, f.restored, `UPDATE orgs SET status='deletion_scheduled',delete_after=1 WHERE id=?`, alpha)
+	set("staff", "deleted", false) // every app is told of a deletion
+	check("deleted Staff", both[:1], false, PutBackCheck{OrgsActive: 1})
 }
 
 func TestPutBackRecordsLeavesOthersAlone(t *testing.T) {
