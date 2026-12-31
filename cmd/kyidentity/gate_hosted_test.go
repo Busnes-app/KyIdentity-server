@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,14 @@ func TestHostedCommandsResyncSystem(t *testing.T) {
 	}
 	noFile(dir)
 
+	cfg, path := hostedEnv(t)
+	hostedResync(t, cfg, path, runResyncSystem)
+	noFile(cfg.DataDir)
+}
+
+// hostedEnv sets the environment of a hosted server on a new PostgreSQL database.
+func hostedEnv(t *testing.T) (*config.Config, string) {
+	t.Helper()
 	replicaEnv(t) // skips without PostgreSQL
 	path := filepath.Join(t.TempDir(), "hosted")
 	u, err := store.PostgresURLForTest(path)
@@ -79,6 +88,53 @@ func TestHostedCommandsResyncSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostedResync(t, cfg, path, runResyncSystem)
-	noFile(cfg.DataDir)
+	return cfg, path
+}
+
+// put-back-records in a hosted build, with the configuration it really loads: a trial run, and a
+// run that adds an organisation.
+func TestHostedCommandsPutBackRecords(t *testing.T) {
+	cfg, path := hostedEnv(t)
+	otherSessions = func(*store.Store, string) (int, error) { return 0, nil } // the tests share one role
+	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	t.Setenv(carryFromVariable, "")
+	t.Setenv(carryFromVariable+"_FILE", "")
+	s, err := openStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	raw, err := store.OpenRawForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	for key, v := range map[string]string{store.TenancySetting: "multi", store.RestoreGenerationSetting: "restore-1"} {
+		if _, err := raw.Exec(`INSERT INTO system_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := filepath.Join(t.TempDir(), "billing")
+	text := `{"format":"` + store.AppPeopleFormat + `","issuer":"https://id.krotri.app","client":"` + store.BillingList + `","at":"2026-12-31T06:40:01Z"}
+{"org":"0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c11","active":true,"billing_ref":"b1","home_region":"eu","plan":"team","max_seats":3}
+{"end":1}
+`
+	if err := os.WriteFile(list, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orgs := func() (n int) {
+		t.Helper()
+		if err := raw.QueryRow(`SELECT COUNT(*) FROM orgs WHERE id='0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c11'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	var out bytes.Buffer
+	if err := runPutBackRecords([]string{"--list", list}, &out, &out); !errors.Is(err, errCarryTrial) || !strings.Contains(out.String(), "To add: 0 people and 1 organisations") || orgs() != 0 {
+		t.Fatalf("trial run: %v, %q", err, out.String())
+	}
+	out.Reset()
+	if err := runPutBackRecords([]string{"--list", list, "--confirm", "id.krotri.app", "--reason", "restore-31-Dec"}, &out, &out); err != nil || orgs() != 1 {
+		t.Fatalf("%v, %q", err, out.String())
+	}
 }
