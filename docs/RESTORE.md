@@ -496,6 +496,7 @@ not added), the organisation ID, the user ID, and notes for staff:
 | `holder_from_billing` | no app knows the account holder, so a new account was made from billing's name and address |
 | `holder_in_no_list` | only the old database has the account holder, who was added because the organisation needs one |
 | `no_holder` | nobody knows the account holder: set one |
+| `active_in:ID` | the app with this client ID let them in. A hint for step 5 below, not a grant: app access never comes back by itself |
 | `app_without_connection` | one of their apps gets no updates from KyIdentity. Close them there yourself |
 | `in_no_list` | only the old database has this account and no app does, so it was not added |
 | `erased_here`, `organisation_deleted` | the restored database has them as deleted. Close them in the app yourself if it still lets them in |
@@ -504,7 +505,8 @@ not added), the organisation ID, the user ID, and notes for staff:
 
 **When it refuses,** nothing has changed:
 
-- *a server has started since:* as for `carry-keyrings`.
+- *a server has started since:* as for `carry-keyrings`, also without an old database. Whom the lists
+  missed can't be added any more: close them in the app yourself, or begin the restore again.
 - *the lists of … are missing:* make them, or name each with `--without-app`.
 - *entries don't fit the restored database:* two lists have somebody in two organisations. With
   `--report FILE` the new file `FILE.refused` names them. Find out in the apps which is right.
@@ -522,21 +524,31 @@ kyidentity put-back-records --check --list kycalendar.jsonl --list kypost.jsonl 
 ```
 
 It changes nothing and servers may run. It ends with an error while an app knows somebody who is
-unknown here, still has a closed person or a held organisation as active, or hasn't confirmed an update.
+unknown here, still has a closed or deleted person or organisation as active, or hasn't confirmed an update.
+Close in the app yourself whom no update reaches.
 
 **Letting somebody in again.** They come back with the same ID, so with what the apps kept for them.
 
-1. **Check first who the person is,** in a way that doesn't depend on the lists: with the
-   organisation's account holder, or with the contact that billing has. An address in an app's list
-   is no proof. Whoever controls it gets the account and its data.
-2. Settle everybody of an organisation before you open it. What a person had shared by a public link
-   in KyNotes may open again with the organisation, though the person stays closed. End such links in
-   KyNotes first.
+1. **Check first who the person is, before you open the organisation,** and do it for everybody in it
+   whom you mean to let in, the account holder first. Do it in a way that doesn't depend on the
+   lists: with the contact that billing has, then with the account holder. An address in an app's
+   list is no proof. Whoever controls it gets the account and its data.
+2. Decide about everybody else of the organisation too, before you open it. Where public links are
+   switched on in KyNotes, a link that a person had shared opens again together with the
+   organisation, though the person stays closed. It ends by itself, 30 days after it was made at the
+   latest. Only the person can end it sooner.
 3. Open the organisation, as step 4 of [the multi-tenant steps](#multi-tenant-restore-reconcile-organisations-before-reopening)
    says. Links can't be sent before.
-4. In *Edit user*, confirm the email or enter the right one. Until then nothing is sent to it.
-5. Send an activation link. The person chooses a new password and sets up the second factor again.
-   Give back roles, groups and app access by hand.
+4. In *Edit user*, confirm the email you have checked or enter the right one. Until then no link is
+   sent to it, also when billing or the person asks for one.
+5. Give back app access by hand, and groups and roles, **before** the person can sign in. Where an app
+   isn't for everybody, look at `active_in` in the report. Once the person is active, an app without
+   that access hears that it has ended, and devices erase what they hold of it.
+6. Send an activation link. The person chooses a new password and sets up the second factor again.
+
+What the apps do with these accounts was run with KyMessages, KyCalendar and KyPost. For KyNotes,
+KyDrive and KyVault it was only read in their code. Look at those three with a person of your own
+first.
 
 Without `carry-keyrings` they get new keys, and what the apps sealed for them with the old keys stays
 closed. An organisation that has more people than seats lets nobody else in until there is room; one

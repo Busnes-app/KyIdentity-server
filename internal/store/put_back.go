@@ -64,6 +64,7 @@ const (
 	PutBackNotCustomer   = "not_a_customer"         // an unknown organisation of another kind
 	PutBackInNoList      = "in_no_list"             // only the old database has the account
 	PutBackNotTold       = "app_without_connection" // one of their apps gets no updates
+	PutBackActiveIn      = "active_in:"             // and a client ID: that app let them in. Staff decide whether they get it back
 )
 
 // PutBackOptions belongs to PutBackRecords.
@@ -135,9 +136,8 @@ func (s *Store) PutBackRecords(audit *AuditEvent, opt PutBackOptions) (PutBackRe
 			}
 		}
 		if old == nil {
-			err = fencedHere(tx, mark, refusePutBack)
+			err = fencedAndUnused(tx, mark, refusePutBack)
 		} else {
-			// What follows with the old database needs that no server has started, so this does too.
 			err = usedBefore(tx, mark, old.lastUse, refusePutBack)
 		}
 		if err != nil {
@@ -717,7 +717,7 @@ func (w *putBack) addPeople(org string, people []*putBackPerson) error {
 			return err
 		}
 	}
-	return w.assignApps(org, people)
+	return nil
 }
 
 func (w *putBack) addPerson(p *putBackPerson, customer bool) error {
@@ -785,50 +785,6 @@ func (w *putBack) addPerson(p *putBackPerson, customer bool) error {
 	return nil
 }
 
-// assignApps gives people the apps they had, for when staff let them in again: what the old
-// database says, or else the apps where they are active.
-func (w *putBack) assignApps(org string, people []*putBackPerson) error {
-	had := map[[2]string]sql.NullInt64{} // user and client
-	for _, p := range people {
-		if w.old == nil {
-			for client, r := range p.rows {
-				if r.Active {
-					had[[2]string{p.id, client}] = sql.NullInt64{}
-				}
-			}
-		}
-	}
-	if w.old != nil {
-		var user, client string
-		var until sql.NullInt64
-		note := func() error { had[[2]string{user, client}] = until; return nil }
-		for _, q := range []string{
-			`SELECT e.user_id,a.client_id,NULL FROM own_app_access e JOIN app_registry a ON a.id=e.app_id JOIN users u ON u.id=e.user_id WHERE a.client_id IS NOT NULL AND u.restore_hold='' AND u.org_id=?`,
-			`SELECT d.user_id,a.client_id,d.expires_at FROM app_user_assignments d JOIN app_registry a ON a.id=d.app_id JOIN users u ON u.id=d.user_id
- WHERE a.client_id IS NOT NULL AND (d.expires_at IS NULL OR d.expires_at>unixepoch()) AND u.org_id=?`} { // the second also has the end
-			if err := eachRowOf(w.old.tx, q, []any{org}, []any{&user, &client, &until}, note); err != nil {
-				return carryReadError("old", err)
-			}
-		}
-	}
-	added := map[string]bool{}
-	for _, p := range people {
-		added[p.id] = true
-	}
-	for key, until := range had {
-		app, known := w.apps[key[1]]
-		if !added[key[0]] || !known || app.id == "" {
-			continue
-		}
-		// An app for everybody needs no assignment, and would keep it after a change of mode.
-		if _, err := w.tx.Exec(`INSERT INTO app_user_assignments(app_id,user_id,expires_at) SELECT a.id,?,CAST(? AS BIGINT) FROM app_registry a LEFT JOIN org_apps oa ON oa.app_id=a.id AND oa.org_id=?
- WHERE a.id=? AND COALESCE(oa.access_mode,a.access_mode)<>'all_active_users'`, key[0], until, org, app.id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // closeInApps tells every app about the people it has: inactive, because of the restore. It is
 // also what keeps them in the app's later updates.
 func (w *putBack) closeInApps() error {
@@ -836,8 +792,12 @@ func (w *putBack) closeInApps() error {
 		app := w.apps[client]
 		var ids []string
 		for id, p := range w.people {
-			if _, has := p.rows[client]; !has || client == BillingList {
+			r, has := p.rows[client]
+			if !has || client == BillingList {
 				continue
+			}
+			if r.Active {
+				p.note(PutBackActiveIn + client)
 			}
 			if app.system == "" {
 				p.note(PutBackNotTold)

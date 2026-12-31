@@ -203,7 +203,7 @@ func (s *Store) AccountTokenLive(raw, kind string) (bool, error) {
 // credential identifier register/start answers for.
 func (s *Store) AccountTokenUser(raw, kind string) (string, error) {
 	var user, delivery, recipient, primary string
-	err := s.rdb.QueryRow(`SELECT t.user_id,t.delivery,t.recipient,u.email FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.kind=? AND t.used_at IS NULL AND t.expires_at>?`, crypto.HashSHA256(raw), kind, time.Now().UTC()).Scan(&user, &delivery, &recipient, &primary)
+	err := s.rdb.QueryRow(`SELECT t.user_id,t.delivery,t.recipient,u.email FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.kind=? AND t.used_at IS NULL AND t.expires_at>? AND NOT (t.delivery='email' AND u.email_unsettled)`, crypto.HashSHA256(raw), kind, time.Now().UTC()).Scan(&user, &delivery, &recipient, &primary)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -235,7 +235,7 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 		// revocation would pass the expiry that revocation just set.
 		now := time.Now().UTC()
 		var id, userID, delivery, recipient, primary string
-		err := tx.QueryRow(`SELECT t.id,t.user_id,t.delivery,t.recipient,u.email FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.kind=? AND t.used_at IS NULL AND t.expires_at>?`, hash, kind, now).Scan(&id, &userID, &delivery, &recipient, &primary)
+		err := tx.QueryRow(`SELECT t.id,t.user_id,t.delivery,t.recipient,u.email FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.kind=? AND t.used_at IS NULL AND t.expires_at>? AND NOT (t.delivery='email' AND u.email_unsettled)`, hash, kind, now).Scan(&id, &userID, &delivery, &recipient, &primary)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}

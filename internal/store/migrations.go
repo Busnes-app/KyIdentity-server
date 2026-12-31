@@ -111,7 +111,7 @@ var migrations = []migration{
 	{version: 87, name: "removal_replay", up: migrateRemovalReplay, pgUp: migrateRemovalReplayPostgres},
 	{version: 88, name: "keyring_notices", up: migrateKeyringNotices, pgUp: migrateKeyringNoticesPostgres},
 	{version: 89, name: "logout_repeats", up: migrateLogoutRepeats, pgUp: migrateLogoutRepeatsPostgres},
-	{version: 91, name: "put_back_hold", up: migratePutBackHold, pgUp: migratePutBackHoldPostgres},
+	{version: 90, name: "put_back_hold", up: migratePutBackHold, pgUp: migratePutBackHoldPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live

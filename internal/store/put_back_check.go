@@ -8,8 +8,8 @@ import (
 // PutBackCheck is what is still open after PutBackRecords, counted from new lists of the apps.
 type PutBackCheck struct {
 	Unknown     int // people and organisations of the lists that aren't here
-	StillActive int // people put back whom an app still has as active, once for each app
-	OrgsActive  int // held organisations that an app still has as active, once for each app
+	StillActive int // people whom an app has as active though they are closed, deleted or elsewhere here, once for each app
+	OrgsActive  int // held or deleted organisations that an app still has as active, once for each app
 	Waiting     int // updates about people put back that no app has confirmed
 }
 
@@ -33,17 +33,23 @@ func (s *Store) CheckPutBack(lists []AppPeople, without []string) (PutBackCheck,
 	if err != nil {
 		return check, err
 	}
+	deleted, err := idSet(tx.Query(`SELECT id FROM users WHERE erase_after IS NOT NULL OR deleted_at IS NOT NULL`))
+	if err != nil {
+		return check, err
+	}
 	for _, list := range lists {
 		if list.Client == BillingList {
 			continue
 		}
 		for _, r := range list.Rows {
 			org := w.here.orgs[r.Org]
+			_, gone := w.here.traces[r.User]
+			at, here := w.here.orgOf[r.User]
 			switch {
 			case !r.Active:
-			case r.User != "" && marked[r.User]:
+			case r.User != "" && (marked[r.User] || deleted[r.User] || gone || here && at != r.Org || org.status == "deleted"):
 				check.StillActive++
-			case r.User == "" && org.hold != "" && org.status != "active":
+			case r.User == "" && (org.status == "deleted" || org.hold != "" && org.status != "active"):
 				check.OrgsActive++
 			}
 		}

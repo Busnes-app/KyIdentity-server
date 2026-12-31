@@ -354,6 +354,8 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 		return http.StatusConflict, "org_not_active", nil
 	case errors.Is(err, store.ErrNotPending):
 		return http.StatusConflict, "not_pending", nil
+	case errors.Is(err, store.ErrEmailUnsettled):
+		return http.StatusConflict, "email_unsettled", nil
 	case errors.Is(err, store.ErrUserDeleted):
 		return http.StatusConflict, "member_deleted", nil
 	case errors.Is(err, store.ErrUserNotDeleted):
