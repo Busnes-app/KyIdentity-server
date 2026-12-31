@@ -173,8 +173,10 @@ pinned `/v1/Emails/Operations/{operationId}` endpoint. It never follows a return
 resubmits while polling. `COMPLETED` does **not** mean delivered. Templates are fixed;
 message content is supplied separately as recipient variables, with HTML text escaped.
 
-The hosted build sends system mail only through this adapter, configured by three Secret
-files ([RUNNING.md](RUNNING.md#hosted-twilio-email)); it refuses to start without them. SMTP is
+The hosted build sends system mail through this adapter, configured by three Secret
+files ([RUNNING.md](RUNNING.md#hosted-twilio-email)), or through its
+[own SMTP server](#system-mail-through-an-smtp-server), never both; it refuses to start without
+either. Beside this adapter, SMTP is
 used only for the [second try](#second-try), if one is configured. Self-hosted SMTP is unchanged. The recovery queue uses each
 message's ID as the delivery ID, marks it attempted before the POST, and stores the operation
 ID on its send reservation. An operation ID cannot deduplicate a POST whose response was lost,
@@ -228,6 +230,19 @@ hash of its code or link. Both are deleted when the message arrived, was sent ag
 without a result, and within a minute after its code or link was used or replaced, or stopped working. A
 restore deletes them too. The row itself goes after 7 days with the result.
 
+### System mail through an SMTP server
+
+[Configured with its two files](RUNNING.md#signed-as-the-main-way), the deployment's own SMTP server
+takes the place of Twilio Email. The limits, the expiry of codes and links, and the rule that a
+message which may be out is never sent again stay the same. The table there says what each answer
+of the server means.
+
+There are no results to look up, so nothing here claims that a mail arrived. The guided sign-up page
+says that the mail isn't sent yet and is tried again, that the address didn't accept it, or that we
+can't tell whether it was sent, with a button for a new code; when the server took it, the page
+says nothing. An administrator who sends a link reads that it isn't sent yet and is tried for up
+to an hour. The pages for a forgotten password look and answer the same in every case.
+
 Twilio's current settings documentation describes bounce and spam-report forwarding
 **by email**, not an authenticated HTTP event webhook. Its suppression guide documents
 Console views/exports, but establishes no supported suppression API endpoint. Authenticated
@@ -271,7 +286,7 @@ an account-wide replacement key. Each service mounts its own copy of the key fil
 ## Network and qualification
 
 KyIdentity needs outbound TCP 443, DNS and validated TLS to `verify.twilio.com` and
-`comms.twilio.com`. The existing SMTP-465-only cell egress rule does not qualify REST.
+`comms.twilio.com` (the second only with Twilio Email; with an SMTP server, its host and port instead). The existing SMTP-465-only cell egress rule does not qualify REST.
 The ky-kubernetes owner must implement and verify that change separately; no arbitrary
 hosts, HTTP port 80, redirects or TLS downgrades are needed.
 

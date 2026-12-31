@@ -137,3 +137,56 @@ func TestHostedCommandsPutBackRecords(t *testing.T) {
 		t.Fatalf("%v, %q", err, out.String())
 	}
 }
+
+// The fence ends the notices of the backup where system mail goes through the SMTP server, and
+// keeps them beside Twilio Email.
+func TestHostedCommandsFenceEndsNotices(t *testing.T) {
+	_, path := hostedEnv(t)
+	otherSessions = func(*store.Store, string) (int, error) { return 0, nil } // the tests share one role
+	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	noStrangers(t)
+	s, err := startCheck(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.OpenRawForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	now := time.Now().UTC()
+	if _, err := raw.Exec(`INSERT INTO users(id,org_id,username,display_name,email,password_hash,role,status,created_at,updated_at)
+ SELECT 'u1',id,'ada','Ada','ada@example.test','x','user','active',?,? FROM orgs WHERE kind='default'`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HoldNotice("u1", "s", "b", now); err != nil {
+		t.Fatal(err)
+	}
+	held := func() (n int) {
+		t.Helper()
+		if err := raw.QueryRow(`SELECT COUNT(*) FROM held_notices`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	confirm := []string{"--confirm", "id.krotri.app", "--reason", "restore-31-Dec"}
+	if out, err := fence(t, confirm...); err != nil || held() != 1 || strings.Contains(out, "won't be sent") {
+		t.Fatalf("beside Twilio Email: %v, %d held, %q", err, held(), out)
+	}
+	for _, env := range []string{config.EmailKeySIDFileEnv, config.EmailKeySecretFileEnv, config.EmailFromFileEnv} {
+		t.Setenv(env, "")
+	}
+	for _, env := range []string{config.HostedSMTPFileEnv, config.HostedSMTPDKIMFileEnv} {
+		p := filepath.Join(t.TempDir(), env)
+		if err := os.WriteFile(p, []byte("{}"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(env, p)
+	}
+	if out, err := fence(t, "--again"); !refusedWith(err, "trial run") || held() != 1 || !strings.Contains(out, "1 notice(s)") {
+		t.Fatalf("trial run: %v, %d held, %q", err, held(), out)
+	}
+	if out, err := fence(t, append(confirm, "--again")...); err != nil || held() != 0 || !strings.Contains(out, "1 notice(s)") {
+		t.Fatalf("through the SMTP server: %v, %d held, %q", err, held(), out)
+	}
+}

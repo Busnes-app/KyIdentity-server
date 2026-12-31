@@ -189,6 +189,9 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 			return fmt.Errorf("nothing is fenced yet, only the schema is updated. %s\nThey may be this command's own that a connection pooler keeps for its idle time. "+
 				"Keep every server stopped and wait 70 seconds, or longer if the pooler's idle time is over a minute. Then look again without --confirm, close the sessions it still names, and run this same command again (docs/RESTORE.md)", sessionsInTheWay(sessions))
 		}
+		if cfg.HostedSMTP != "" && cfg.HostedDKIM != "" {
+			s.EndRestoredNotices()
+		}
 		report, err := s.FenceRestoredDatabase(event, *again, dryRun, len(sessions) == 0)
 		if errors.Is(err, store.ErrAlreadyFenced) {
 			return alreadyFenced(err)

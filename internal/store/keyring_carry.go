@@ -92,6 +92,13 @@ type keyringRows struct {
 	wrappers []keyringWrapperRow
 	apps     []keyringAppRow
 	notices  []keyringNoticeRow // the mails still owed about the wrappers
+	attempts []noticeAttemptRow // what BeginNotice noted for the person; no difference by itself
+}
+
+// noticeAttemptRow keeps a notice that may be out from going out again.
+type noticeAttemptRow struct {
+	id            string
+	expires, next int64
 }
 
 type keyringWrapperRow struct{ id, kind, sealed, deviceHash, credentialID string }
@@ -313,7 +320,7 @@ func (s *Store) holdWriters() (*sql.Tx, error) {
 		return nil, err
 	}
 	if err = carrySession(tx); err == nil {
-		_, err = tx.Exec(`LOCK TABLE orgs,org_erasures,users,system_settings,erased_subjects,deleted_accounts,earlier_deletions,keyrings,keyring_wrappers,keyring_app_keys,keyring_notices,
+		_, err = tx.Exec(`LOCK TABLE orgs,org_erasures,users,system_settings,erased_subjects,deleted_accounts,earlier_deletions,keyrings,keyring_wrappers,keyring_app_keys,keyring_notices,recovery_outbox,
  seen_head_accounts,seen_head_logs,seen_head_entries,seen_head_devices IN SHARE MODE`)
 	}
 	if err != nil {
@@ -557,6 +564,16 @@ func readKeyringSnapshot(tx *sql.Tx) (*keyringSnapshot, error) {
 		}); err != nil {
 		return nil, err
 	}
+	var a noticeAttemptRow
+	if err := each(`SELECT u.org_id,u.id,o.id,o.expires_at,o.next_at FROM recovery_outbox o JOIN users u ON u.id=o.user_id WHERE o.proof_id='`+noticeAttempt+`' ORDER BY o.id`,
+		[]any{&p.org, &p.user, &a.id, &a.expires, &a.next}, func() error {
+			if r := snap.rings[p]; r != nil {
+				r.attempts = append(r.attempts, a)
+			}
+			return nil
+		}); err != nil {
+		return nil, err
+	}
 	var k keyringAppRow
 	return snap, each(`SELECT org_id,user_id,client_id,key_version,sealed FROM keyring_app_keys ORDER BY org_id,user_id,client_id`,
 		[]any{&p.org, &p.user, &k.clientID, &k.version, &k.sealed}, func() error {
@@ -708,7 +725,7 @@ func comparePeople(a, b keyringPerson) int {
 // writeKeyrings replaces the rows of people and drops their transfers. The keyring's own row is
 // updated, never deleted: that would take the ledger of the hourly transfer limit along.
 func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) error {
-	var rings, wrappers, apps, notices [][]any
+	var rings, wrappers, apps, notices, attempts [][]any
 	for _, p := range people {
 		for _, q := range []string{
 			`DELETE FROM keyring_transfers WHERE org_id=? AND user_id=?`,
@@ -730,6 +747,9 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 		for _, n := range r.notices {
 			notices = append(notices, []any{n.id, p.user, n.kind, n.wrapper, n.recovery, n.email, n.contactID, n.contact, n.added, n.next, n.attempts})
 		}
+		for _, a := range r.attempts {
+			attempts = append(attempts, []any{a.id, "email", p.user, "", true, "", a.expires, a.next, noticeAttempt, true, 1, a.id})
+		}
 	}
 	for _, t := range []struct {
 		insert string
@@ -740,6 +760,7 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 		{`INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id) VALUES `, wrappers, ``},
 		{`INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES `, apps, ``},
 		{`INSERT INTO keyring_notices(id,user_id,kind,wrapper,to_recovery,email,contact_id,contact,added_at,next_attempt_at,attempts) VALUES `, notices, ``},
+		{`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at,proof_id,attempted,attempts,attempt_id) VALUES `, attempts, ` ON CONFLICT(id) DO NOTHING`},
 	} {
 		if strings.HasPrefix(t.insert, `INSERT INTO keyring_notices`) {
 			// The restored ones and those the trigger just made for the wrappers above.

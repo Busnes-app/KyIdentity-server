@@ -505,6 +505,8 @@ type ImportOptions struct {
 	// Restored, when set, applies the restored state (ApplyRestoredState) in the same
 	// transaction and records this system.restored row with its counts.
 	Restored *AuditEvent
+	// EndNotices is EndRestoredNotices for Restored.
+	EndNotices bool
 	// App is the application name of the import's own sessions; one is made up if it is empty.
 	App string
 }
@@ -839,6 +841,7 @@ func (s *Store) importTx(lite *sql.DB, opt ImportOptions, app string, unchanged 
 		}
 	}
 	if opt.Restored != nil {
+		s.endsRestoredNotices = opt.EndNotices
 		// A server that starts now waits for the migration lock and then checks the schema version;
 		// one that runs already may be older and is counted here.
 		others, err := importSessions(tx, app)

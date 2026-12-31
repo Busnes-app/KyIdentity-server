@@ -34,7 +34,7 @@ type MemberResult struct {
 }
 
 // HolderNotice is a mail to the account holder about a member change; no link.
-type HolderNotice struct{ Email, Name, Change, Member string }
+type HolderNotice struct{ User, Email, Name, Change, Member string }
 
 func memberStatus(u *User) string {
 	switch {
@@ -95,7 +95,7 @@ func memberWriteTx(tx *sql.Tx, now time.Time, c PlatformCaller, org, holder stri
 	if err != nil || h == nil {
 		return nil, err
 	}
-	return &HolderNotice{Email: h.Email, Name: h.DisplayName, Change: change, Member: u.Email}, nil
+	return &HolderNotice{User: h.ID, Email: h.Email, Name: h.DisplayName, Change: change, Member: u.Email}, nil
 }
 
 // ErrHolderToken refuses a member write without a live access token of the org's holder.

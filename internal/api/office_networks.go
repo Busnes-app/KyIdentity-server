@@ -603,7 +603,7 @@ func (o *officeNetworks) notifyHolder(org *store.OrgStore, subject, body string)
 	if o.mail == nil {
 		return
 	}
-	to, err := org.OfficeHolderEmail()
+	holder, to, err := org.OfficeHolderEmail()
 	if err != nil || to == "" {
 		return
 	}
@@ -611,8 +611,8 @@ func (o *officeNetworks) notifyHolder(org *store.OrgStore, subject, body string)
 	if err != nil || settings == nil {
 		return
 	}
-	if err := settings.Send(mail.Notice, to, subject, body); err != nil {
-		log.Printf("office networks: holder notice not sent: %s", mail.SafeError(err))
+	if err := settings.To(holder).Send(mail.Notice, to, subject, body); err != nil {
+		log.Printf("office networks: holder notice failed: %s", mail.SafeError(err))
 	}
 }
 

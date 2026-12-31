@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
@@ -63,6 +64,8 @@ const restoredReason = "superseded by a restore; reconcile the connector to re-d
 type RestoreReport struct {
 	// Credentials counts the rows cleared across restoredCleared.
 	Credentials int
+	// NoticesEnded counts the notices of the backup that won't be mailed (EndRestoredNotices).
+	NoticesEnded int
 	// QueuedDeliveries counts outbox rows closed out rather than delivered.
 	QueuedDeliveries int
 	// ADEntriesDiscarded counts sealed directory-queue entries discarded; none may reach AD.
@@ -110,6 +113,64 @@ func (s *Store) migrateRestoreHold() error {
 	}
 	_, err := s.db.Exec(`ALTER TABLE paired_systems ADD COLUMN provisioning_hold BOOLEAN NOT NULL DEFAULT 0`)
 	return err
+}
+
+// EndRestoredNotices makes a restore end the notices and alert mails that wait in the backup, for a
+// deployment whose mail is never repeated: the server that made the backup may have sent them since,
+// and the notes about that (BeginNotice) are not in it. Without it they go out again.
+func (s *Store) EndRestoredNotices() { s.endsRestoredNotices = true }
+
+// endRestoredNoticesTx ends what the queues of alerts, held, new-device and deletion notices hold.
+// A deletion still far enough away keeps its reminder, which nobody can have sent before its time.
+// carry-keyrings comes later and brings the new-device notices that the old database still owes.
+func endRestoredNoticesTx(tx *sql.Tx, now time.Time) (int, error) {
+	ended := 0
+	run := func(query string, args ...any) error {
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		ended += int(n)
+		return err
+	}
+	for _, err := range []error{
+		run(`UPDATE alert_deliveries SET status='skipped',last_error=?,updated_at=? WHERE status='pending'`, alertRestored, now),
+		run(`DELETE FROM held_notices`),
+		run(`DELETE FROM keyring_notices`),
+	} {
+		if err != nil {
+			return 0, err
+		}
+	}
+	rows, err := tx.Query(`SELECT id,COALESCE(delete_after,0) FROM orgs WHERE id IN (SELECT org_id FROM erase_notices)`)
+	if err != nil {
+		return 0, err
+	}
+	reminders := map[string]time.Time{}
+	for rows.Next() {
+		var org string
+		var at int64
+		if err := rows.Scan(&org, &at); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		reminders[org] = time.Unix(at, 0).UTC().Add(-exportReminder)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	for org, at := range reminders {
+		if at.After(now) {
+			err = run(`UPDATE erase_notices SET reminder=TRUE,attempts=0,next_attempt_at=? WHERE org_id=? AND NOT reminder`, at, org)
+		} else {
+			err = run(`DELETE FROM erase_notices WHERE org_id=?`, org)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return ended, nil
 }
 
 // ApplyRestoredState invalidates the ephemeral credentials and queued outbound work a
@@ -203,6 +264,11 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 			// What became of mail sent before the backup isn't asked again.
 			`UPDATE mail_results SET result='` + MailUnknown + `' WHERE result=''`} {
 			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
+		}
+		if s.endsRestoredNotices {
+			if report.NoticesEnded, err = endRestoredNoticesTx(tx, now); err != nil {
 				return err
 			}
 		}
@@ -342,6 +408,9 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 			}
 			if report.HeldOrgs > 0 {
 				details["customerOrgsHeld"] = report.HeldOrgs
+			}
+			if report.NoticesEnded > 0 {
+				details["noticesEnded"] = report.NoticesEnded
 			}
 			details["credentialsInvalidated"] = report.Credentials
 			details["queuedDeliveriesClosed"] = report.QueuedDeliveries

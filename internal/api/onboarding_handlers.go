@@ -124,6 +124,10 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 		return out, nil
 	}
 	if err := settings.SendCode(linkMailKind(kind), crypto.HashSHA256(raw), recipient, h.subject(kind), h.body(u, kind, raw, notice)); err != nil {
+		if errors.Is(err, mail.ErrQueued) {
+			out["queued"] = true // not sent yet: it goes out, or a newer link takes its place
+			return out, nil
+		}
 		h.audit.Observe("admin.account_link_delivery", actor.ID, "", u.ID, "user", h.middleware.ClientIP(r), "", "failure", map[string]any{"kind": kind, "reason": mail.SafeError(err)})
 		return nil, errMailFailed
 	}

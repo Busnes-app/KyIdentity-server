@@ -31,23 +31,10 @@ func (t *TwilioEmail) SetFallback(smtp, dkim string, roots *x509.CertPool) error
 	if smtp == "" || dkim == "" {
 		return errors.New(config.EmailFallbackSMTPFileEnv + " and " + config.EmailFallbackDKIMFileEnv + " must be set together")
 	}
-	s, err := ParseHostedSMTP(smtp)
+	s, err := signedSMTP(envPair{config.EmailFallbackSMTPFileEnv, config.EmailFallbackDKIMFileEnv}, smtp, dkim, roots)
 	if err != nil {
-		return errors.New(config.EmailFallbackSMTPFileEnv + ": " + err.Error())
+		return err
 	}
-	if s.Username == "" || s.Password == "" || strings.ContainsAny(s.From, "\r\n") {
-		return errors.New(config.EmailFallbackSMTPFileEnv + ": username, password and a one-line from are required")
-	}
-	if s.dkim, err = parseDKIM(dkim); err != nil {
-		return errors.New(config.EmailFallbackDKIMFileEnv + ": " + err.Error())
-	}
-	from, _ := netmail.ParseAddress(s.From) // Validate parsed it
-	s.domain = from.Address[strings.LastIndex(from.Address, "@")+1:]
-	if s.dkim.domain != s.domain {
-		return errors.New(config.EmailFallbackDKIMFileEnv + ": domain must be the one of the sender in " + config.EmailFallbackSMTPFileEnv)
-	}
-	s.tlsConfig = &tls.Config{ServerName: s.Host, RootCAs: roots, MinVersion: tls.VersionTLS12}
-	s.From = from.String()
 	t.fallback = s
 	return nil
 }
@@ -94,4 +81,30 @@ func (s *Second) Send(operation, sealed string) error {
 	}
 	return s.smtp.Send("", d.To, d.Subject, "The first mail with this message did not arrive, so this is a second try. "+
 		"The code or link is the same and gets no extra time: any time limit below began when it was made.\r\n\r\n"+d.Body)
+}
+
+// envPair names the variables of an SMTP server's settings and of the key that signs for it.
+type envPair struct{ smtp, dkim string }
+
+// signedSMTP reads an SMTP server that this server logs in to and signs for. Errors name the
+// variable and never a value.
+func signedSMTP(env envPair, smtp, dkim string, roots *x509.CertPool) (*Settings, error) {
+	s, err := ParseHostedSMTP(smtp)
+	if err != nil {
+		return nil, errors.New(env.smtp + ": " + err.Error())
+	}
+	if s == nil || s.Username == "" || s.Password == "" || strings.ContainsAny(s.From, "\r\n") {
+		return nil, errors.New(env.smtp + ": username, password and a one-line from are required")
+	}
+	if s.dkim, err = parseDKIM(dkim); err != nil {
+		return nil, errors.New(env.dkim + ": " + err.Error())
+	}
+	from, _ := netmail.ParseAddress(s.From) // Validate parsed it
+	s.domain = from.Address[strings.LastIndex(from.Address, "@")+1:]
+	if s.dkim.domain != s.domain {
+		return nil, errors.New(env.dkim + ": domain must be the one of the sender in " + env.smtp)
+	}
+	s.tlsConfig = &tls.Config{ServerName: s.Host, RootCAs: roots, MinVersion: tls.VersionTLS12}
+	s.From = from.String()
+	return s, nil
 }

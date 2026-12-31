@@ -337,6 +337,57 @@ to that relay at the cell network boundary. Stop all old multi-tenant replicas b
 them: an old replica still uses the database relay. Restart to load the Secret. Use the
 [shared configuration procedure](#shared-configuration) when changing the file contents.
 
+#### Signed, as the main way
+
+With `KYIDENTITY_HOSTED_SMTP_DKIM_FILE` beside it, KyIdentity signs each message itself, says
+exactly how handing it over ended, and keeps what the server didn't take yet. The hosted build
+sends system mail either this way or through [Twilio Email](#hosted-twilio-email). It refuses to
+start with both, with neither, or with half of one. Other multi-tenant builds may still use the
+SMTP file alone, as above. Codes by text message and call don't change.
+
+The DKIM file has the [fields listed below](#second-try-over-smtp) and the same rules for its
+mode and size. Its `domain` must be the domain of `from`, and the SMTP file needs
+`username` and `password`. Both files are part of the
+[shared configuration](#shared-configuration), so changing the way means stopping every replica
+first. There is no fallback: in this mode nothing is sent to or read from Twilio Email, and what
+it still owed an answer for at the first start counts as unknown.
+
+Each message uses one connection and has one recipient. Its Message-ID is `<c-ID@domain>` if its
+code or link works for an hour at most, and `<m-ID@domain>` otherwise. The log names the same ID
+and never the address; it stays the same when the message is tried again. The server's answer
+decides what happens next:
+
+| Answer | Meaning | What KyIdentity does |
+|---|---|---|
+| `250` to the message | accepted: the server took it, which doesn't say that it arrived | done |
+| no connection, TLS or login, or `421` | not sent; nothing else would get through either | keeps it, and leaves the other waiting mail for the next pass |
+| another `4xx`, or a refused sender | not sent | keeps it and goes on with the next one |
+| `5xx` to the recipient or the message | refused for good | ends it, counts it and goes on |
+| the connection breaks after the text began | unknown: it may be out | never sends it again, whatever kind it is |
+
+What is kept waits in the database, encrypted, and one replica at a time tries it:
+
+- a sign-up code or recovery link as before: every minute, until it expires;
+- the notice of a reset password: for up to 24 hours (with Twilio Email a week);
+- a password reset, invitation, activation or deletion code: every minute for up to an hour, while
+  its code or link works for at least 3 more minutes. It is deleted once it is sent, used or
+  replaced, so only the newest goes out;
+- other notices to an account: for up to 24 hours, at first every minute, later every 15. One ends
+  unsent when the account's address changes in the meantime;
+- deletion and new-device notices, notices held for an address that isn't settled, and alert mails
+  in the queues they already have. An attempt is noted before it starts, so if a replica stops in
+  the middle of one, that message counts as unknown and isn't sent again.
+
+A code or link is checked once more right before the server is told that the message is complete, so
+one that was used or replaced in the meantime isn't sent. The encrypted text of a message that may be out is deleted
+within minutes.
+
+A restore ends what waited in the backup, as it may have been sent since: codes and links, alert
+mails, held notices, and new-device and deletion notices. A reminder of a deletion that is still to
+come stays. More in [RESTORE.md](RESTORE.md#mail-that-waited-in-the-backup). Watch
+[`kyidentity_mail_oldest_waiting_seconds`](#postgresql-connection-budget) from outside: KyIdentity's
+own alert mails take the same way, so they can't report that it is closed.
+
 ### Direct FCM push
 
 `KYIDENTITY_FCM_SERVICE_ACCOUNT_FILE` names a Google service-account key file (the JSON
@@ -370,17 +421,18 @@ The hosted build (Krotri) refuses every push relay: it starts only with `PUSH_RE
 
 ### Hosted Twilio Email
 
-The hosted build sends all system mail (verification and account links, recovery codes and
-notices, security and erasure notices) through Twilio Email. SMTP is used only for the optional
-[second try](#second-try-over-smtp). Mount three
+With these files the hosted build sends all system mail (verification and account links, recovery
+codes and notices, security and erasure notices) through Twilio Email. SMTP is then used only for
+the optional [second try](#second-try-over-smtp). The other way is the deployment's
+[own SMTP server](#signed-as-the-main-way). Mount three
 Secret files and name them in `KYIDENTITY_EMAIL_KEY_SID_FILE` (the `SK…` API key SID),
 `KYIDENTITY_EMAIL_KEY_SECRET_FILE` (its secret) and `KYIDENTITY_EMAIL_FROM_FILE` (a sender
 with a display name, such as `Krotri <no-reply@krotri.app>`). Each file is `0400` or `0440`,
 at most 512 bytes. Set all three or none; they are multi-tenant only. Use the restricted
 Email API key shared with billing, which can send and read email operations and nothing else (owner, 5 and 30 Dec): a key SID or secret equal to the
-Verify key's is refused. A hosted build refuses to start without the three files, and
-refuses `KYIDENTITY_HOSTED_SMTP_FILE` beside them. Other
-multi-tenant builds take either, never both. Use the same files on
+Verify key's is refused. A hosted build refuses to start without the three files unless it has
+`KYIDENTITY_HOSTED_SMTP_FILE` and `KYIDENTITY_HOSTED_SMTP_DKIM_FILE`. No
+multi-tenant build takes both ways. Use the same files on
 every replica; they are part of the [shared configuration](#shared-configuration).
 
 Each message goes out as plain text and as HTML with the same text. The HTML part loads nothing
@@ -693,6 +745,20 @@ except the last one:
   `sent`, `failed`, `skipped`), only with a [second way](#second-try-over-smtp).
 - `kyidentity_mail_result_checks_failing`: 1 while this replica can't look results up,
   because Twilio refuses the key or hasn't answered for 15 minutes.
+
+With a [signed SMTP server](#signed-as-the-main-way) nobody reports what arrived, so these four are
+absent, not 0. Instead there are:
+
+- `kyidentity_mail_handovers{kind,result}`: attempts to hand a message to the server, counted by
+  each replica since it started, by the kinds above and result: `accepted`, `not_sent` (it is
+  tried again), `refused` (for good) and `unknown`. Accepted means that the server took it, not
+  that it arrived; bounces are for that server to count.
+- `kyidentity_mail_oldest_waiting_seconds`: the age of the oldest mail that still waits to be
+  handed over, 0 when none does. It has no labels. Every replica reads it from the database, so
+  use the maximum, not the sum. Alert on it from outside KyIdentity.
+
+With either way, `kyidentity_mail_route{route}` is 1 for the one in use (`smtp` or `twilio_email`)
+and 0 for the other.
 
 ### Backups on Postgres
 

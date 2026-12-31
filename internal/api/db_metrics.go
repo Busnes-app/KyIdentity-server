@@ -67,6 +67,7 @@ func (s *Server) DBMetrics() http.Handler {
 		if s.mailChecks != nil {
 			s.mailChecks.writeMetrics(w)
 		}
+		s.writeMailRoute(w)
 		// Time since this replica's handle sweep last caught up: refused sign-in starts' audit
 		// rows wait at most opaqueLoginTTL plus this. Alert well above the 5 s pass.
 		fmt.Fprintf(w, "kyidentity_login_audit_sweep_lag_seconds %g\n", s.sweepLag(time.Now()).Seconds())

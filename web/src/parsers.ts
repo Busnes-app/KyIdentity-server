@@ -942,7 +942,7 @@ export function parseOffboarding(value: unknown): Offboarding {
 
 export function parseAccountLink(value: unknown): AccountLink {
   const o = obj(value, 'an account link');
-  return { kind: oneOf(o, 'kind', ['activation', 'reset'] as const), delivery: oneOf(o, 'delivery', ['manual', 'email'] as const), link: optStr(o, 'link'), expiresAt: str(o, 'expiresAt') };
+  return { kind: oneOf(o, 'kind', ['activation', 'reset'] as const), delivery: oneOf(o, 'delivery', ['manual', 'email'] as const), link: optStr(o, 'link'), expiresAt: str(o, 'expiresAt'), queued: o.queued === true };
 }
 
 export function parseMailSettings(value: unknown): MailSettings {

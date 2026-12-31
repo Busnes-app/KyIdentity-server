@@ -247,26 +247,34 @@ func (s *Store) HoldNotice(userID, subject, body string, now time.Time) error {
 }
 
 // DeliverHeldNotices sends the notices whose account has a settled email by now. One that can't
-// be sent is tried again after heldMailWait, as often as an alert is.
-func (s *Store) DeliverHeldNotices(ctx context.Context, now time.Time, send func(to, subject, body string) error) error {
+// be sent is tried again after heldMailWait, as often as an alert is. each hears before a send which
+// message it is.
+func (s *Store) DeliverHeldNotices(ctx context.Context, now time.Time, send func(to, subject, body string) error, each ...func(NoticeSource)) error {
 	const due = `SELECT n.id FROM held_notices n JOIN users u ON u.id=n.user_id WHERE n.next_attempt_at<=? AND u.email<>'' AND NOT u.email_unsettled`
 	if ready, err := s.hasWork(`SELECT EXISTS(`+due+`)`, now.Unix()); err != nil || !ready {
 		return err
 	}
 	for ctx.Err() == nil {
 		// One at a time and claimed first, so that no other replica sends it too.
-		var id, to, subject, body string
+		var id, user, to, subject, body string
 		var held int64
 		var attempts int
 		err := s.db.QueryRow(`UPDATE held_notices SET attempts=attempts+1, next_attempt_at=? WHERE id=(`+due+` ORDER BY n.held_at, n.id LIMIT 1) AND next_attempt_at<=?
- RETURNING id, (SELECT email FROM users WHERE id=held_notices.user_id), subject, body, held_at, attempts`, now.Add(heldMailWait).Unix(), now.Unix(), now.Unix()).Scan(&id, &to, &subject, &body, &held, &attempts)
+ RETURNING id, user_id, (SELECT email FROM users WHERE id=held_notices.user_id), subject, body, held_at, attempts`, now.Add(heldMailWait).Unix(), now.Unix(), now.Unix()).Scan(&id, &user, &to, &subject, &body, &held, &attempts)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		} else if err != nil {
 			return err
 		}
 		body = strings.TrimRight(body, "\r\n") + "\r\n\r\nThis message is from " + time.Unix(held, 0).UTC().Format("2 January 2006") + ". It was held back until your email address was confirmed.\r\n"
-		if err := send(to, subject, body); err != nil && attempts < alertDeliveryAttempts {
+		for _, tell := range each {
+			tell(NoticeSource{User: user, ID: "held:" + id})
+		}
+		err = send(to, subject, body)
+		if errors.Is(err, ErrMailRouteDown) && time.Duration(attempts)*heldMailWait < queuedNoticeLife {
+			return nil
+		}
+		if err != nil && !errors.Is(err, ErrMailRefused) && !errors.Is(err, ErrMailUnknown) && (attempts < alertDeliveryAttempts || errors.Is(err, ErrMailLater) && time.Duration(attempts)*heldMailWait < queuedNoticeLife) {
 			continue
 		}
 		if _, err := s.db.Exec(`DELETE FROM held_notices WHERE id=?`, id); err != nil {

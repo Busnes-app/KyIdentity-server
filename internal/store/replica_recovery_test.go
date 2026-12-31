@@ -98,6 +98,36 @@ func TestPostgresRestoreKeepsUnexpiredReplayHistory(t *testing.T) {
 	}
 }
 
+// `kyidentity restore` into PostgreSQL ends the notices of the backup only when told to, and an
+// ordinary import never does.
+func TestImportEndsNoticesOfTheBackup(t *testing.T) {
+	requirePostgres(t)
+	dir := t.TempDir()
+	src := liteFixture(t, filepath.Join(dir, "capsule.db"))
+	rawSQLite(t, src, `INSERT INTO held_notices(id,user_id,subject,body,held_at,next_attempt_at) SELECT 'waits',MIN(id),'s','b',1700000000,1700000000 FROM users`)
+	url := testURL(t, filepath.Join(dir, "pg"))
+	event := &AuditEvent{ID: "restored", Action: "system.restored", Outcome: "success", CreatedAt: time.Now().UTC()}
+	var pg *Store
+	for _, tc := range []struct {
+		opts  ImportOptions
+		stays bool
+	}{
+		{ImportOptions{}, true},
+		{ImportOptions{Replace: true, Restored: event}, true},
+		{ImportOptions{Replace: true, Restored: event, EndNotices: true}, false},
+	} {
+		if _, err := ImportSQLite(url, src, tc.opts); err != nil {
+			t.Fatal(err)
+		}
+		if pg == nil {
+			pg = testPostgres(t, filepath.Join(dir, "pg"))
+		}
+		if n := countRows(t, pg, `SELECT COUNT(*) FROM held_notices WHERE id='waits'`); (n == 1) != tc.stays {
+			t.Errorf("%+v: %d held notices", tc.opts, n)
+		}
+	}
+}
+
 // Every identity column, read from the catalog, continues past the largest value imported,
 // after an import and after a restore that replaces the rows. A table with an identity and
 // no fixture row proves nothing, so it fails the test: copyFixture must give it a row.
