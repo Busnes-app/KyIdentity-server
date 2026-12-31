@@ -593,7 +593,7 @@ func refreshSyncEventProfileTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	if profile == nil {
 		return errors.New("sync user profile must be a JSON object")
 	}
-	if profile["userName"] == nil && profile["roles"] == nil {
+	if saysOnlyClosed(profile) {
 		return nil // putBackPayload: it says nothing that could be out of date
 	}
 	changed := false

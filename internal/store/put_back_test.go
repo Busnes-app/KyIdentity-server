@@ -690,3 +690,31 @@ func TestPutBackRefusesOldLists(t *testing.T) {
 		t.Errorf("no fence: %v", err)
 	}
 }
+
+// Only an update that closes and says nothing else goes out as it was queued. Every other profile
+// is refreshed, also one in the old form, whose global role an app must not get.
+func TestSaysOnlyClosed(t *testing.T) {
+	bare, err := putBackPayload("u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for body, want := range map[string]bool{
+		string(bare): true,
+		`{"schemas":[],"id":"u","externalId":"u","active":false,"ky_reason":"r","ky_event_at":1}`: true,
+		`{"id":"u","username":"n","status":"active","role":"admin"}`:                              false,
+		`{"id":"u","active":false,"role":"admin"}`:                                                false,
+		`{"id":"u","active":false,"username":"n"}`:                                                false,
+		`{"id":"u","active":false,"roles":[]}`:                                                    false,
+		`{"id":"u","active":true}`:                                                                false,
+		`{"id":"u"}`:                                                                              false,
+		string(scimInactivePayload("u")):                                                          false,
+	} {
+		var profile map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &profile); err != nil {
+			t.Fatal(err)
+		}
+		if got := saysOnlyClosed(profile); got != want {
+			t.Errorf("%s: %v", body, got)
+		}
+	}
+}
