@@ -19,18 +19,20 @@ import (
 
 const carryFromVariable = "KYIDENTITY_CARRY_FROM_DATABASE_URL"
 
-const carryUsage = "Usage: kyidentity carry-keyrings [--at-risk FILE] [--without-client ID]... [--confirm HOST --reason TEXT]\n\n" +
+const carryUsage = "Usage: kyidentity carry-keyrings [--at-risk FILE] [--erase-again FILE] [--without-client ID]... [--confirm HOST --reason TEXT]\n\n" +
 	"Run it once after fence-restored-database, before any server starts, with the servers' full\n" +
 	"environment. It replaces people's keyrings in the restored PostgreSQL database with those of\n" +
-	"the database from before the restore, so what their apps sealed since still opens. That\n" +
-	"database is only read; " + carryFromVariable + "[_FILE] names it, and no\n" +
+	"the database from before the restore, so what their apps sealed since still opens, and deletes\n" +
+	"again who was waiting for their erasure there, with the same dates. That database is only read; " + carryFromVariable + "[_FILE] names it, and no\n" +
 	"server may use it any more. Without --confirm it only counts, changes nothing in the database\n" +
 	"and exits with an error. See docs/RESTORE.md.\n\n" +
 	"  --confirm HOST       the host name of this server's KYIDENTITY_ISSUER_URL\n" +
 	"  --reason TEXT        why, for the audit log: no names, 3 to 100 letters, digits and . _ : / # -\n" +
 	"  --at-risk FILE       write the app keys the restored database lacks to a new file: organisation,\n" +
 	"                       user and client IDs, and what becomes of each; and the accounts that\n" +
-	"                       are here again and have to be deleted again\n" +
+	"                       are here again and have to be erased or deleted again\n" +
+	"  --erase-again FILE   write what was erased since the restore point to a new file, for\n" +
+	"                       erase-restored-accounts. What a refusal is about goes to FILE.refused\n" +
 	"  --without-client ID  leave out the app keys of a client the restored database doesn't have\n"
 
 func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
@@ -40,6 +42,7 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	confirm := fs.String("confirm", "", "")
 	reason := fs.String("reason", "", "")
 	atRisk := fs.String("at-risk", "", "")
+	eraseAgain := fs.String("erase-again", "", "")
 	var without []string
 	fs.Func("without-client", "", func(id string) error {
 		without = append(without, id)
@@ -107,22 +110,33 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 		return err
 	}
 	opt := store.KeyringCarryOptions{DryRun: dryRun, WithoutClients: without, Alone: alone}
+	// The function's own result: a list goes with a refusal, but stays if the keyrings may have
+	// been carried.
+	kept := func() bool {
+		return err == nil || errors.Is(err, errCarryTrial) || errors.Is(err, store.ErrCarryUncertain) || errors.Is(err, store.ErrCarryStale)
+	}
 	if *atRisk != "" {
-		f, openErr := os.OpenFile(*atRisk, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, openErr := newOwnerFile(*atRisk)
 		if openErr != nil {
 			return fmt.Errorf("--at-risk: %w", openErr)
 		}
-		defer func() {
-			_ = f.Close()
-			// The function's own result: the list goes with a refusal, but stays if the keyrings
-			// may have been carried.
-			if err != nil && !errors.Is(err, errCarryTrial) && !errors.Is(err, store.ErrCarryUncertain) && !errors.Is(err, store.ErrCarryStale) {
-				_ = os.Remove(*atRisk)
-			}
-		}()
+		defer func() { closeList(f, kept()) }()
 		opt.AtRisk = func(keys []store.KeyringAtRisk) error {
 			if err := writeAtRisk(f, keys); err != nil {
 				return fmt.Errorf("--at-risk: %w", err)
+			}
+			return nil
+		}
+	}
+	if *eraseAgain != "" {
+		f, openErr := newOwnerFile(*eraseAgain)
+		if openErr != nil {
+			return fmt.Errorf("--erase-again: %w", openErr)
+		}
+		defer func() { closeList(f, kept()) }()
+		opt.EraseAgain = func(list store.EraseAgainList) error {
+			if err := writeEraseAgain(f, cfg.IssuerURL, list, time.Now()); err != nil {
+				return fmt.Errorf("--erase-again: %w", err)
 			}
 			return nil
 		}
@@ -131,9 +145,11 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 		Outcome: "success", CreatedAt: time.Now().UTC(), DetailsJSON: jsonText(map[string]any{"reason": *reason, "via": "cli"})}
 	report, err := carryKeyrings(s, old, event, opt)
 	if errors.Is(err, store.ErrCarryUncertain) {
-		return fmt.Errorf("%w. Start no server yet and run the same command again, with another --at-risk file: it changes nothing if they were", err)
+		return fmt.Errorf("%w. Start no server yet and run the same command again, with other files: it changes nothing if they were", err)
 	} else if errors.Is(err, store.ErrCarryStale) {
-		return fmt.Errorf("%w. Start no server yet. Look for a server that still uses the old database, then run the same command again, with another --at-risk file", err)
+		return fmt.Errorf("%w. Start no server yet. Look for a server that still uses the old database, then run the same command again, with other files", err)
+	} else if refused := (*store.RefusedRows)(nil); errors.As(err, &refused) {
+		return nameRefused(refused, *eraseAgain, "--erase-again FILE")
 	} else if err != nil {
 		return err
 	}
@@ -142,16 +158,32 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 		verb = "To carry over"
 	}
 	fmt.Fprintf(out, "People with a keyring in the old database: %d\n%s: %d\nAlready the same: %d\n"+
-		"Left out, deleted since or waiting to be: %d\nLeft out, no account in the restored database: %d\nLeft out, another account with the same ID: %d\n"+
-		"App keys left out with their client: %d\nApp keys the restored database lacked: %d\nAccounts deleted since that are here again: %d\n",
-		report.InOld, verb, report.Carried, report.Unchanged, report.Deleted, report.NoAccount, report.OtherAccount, report.AppKeysLeft, report.AtRisk, report.DeleteAgain)
+		"Left out, erased since: %d\nLeft out, no account in the restored database: %d\nLeft out, another account with the same ID: %d\n"+
+		"App keys left out with their client: %d\nApp keys the restored database lacked: %d\n"+
+		"Deleted again, with the date they had: %d\nErased since and here again: %d accounts and %d organisations\nNotes of other erasures to copy: %d\n"+
+		"Here again without a trace in the old database: %d\nOrganisations with another date for their erasure: %d\nWaiting for an erasure that was cancelled since: %d\n",
+		report.InOld, verb, report.Carried, report.Unchanged, report.Deleted, report.NoAccount, report.OtherAccount, report.AppKeysLeft, report.AtRisk,
+		report.Deletions, report.EraseAgain, report.EndAgain, report.ErasedOnly, report.DeleteAgain, report.OrgsWaiting, report.CancelledSince)
 	if dryRun {
 		return fmt.Errorf("%w. To do it, add --confirm %s --reason TEXT", errCarryTrial, host.Hostname())
 	}
-	if report.DeleteAgain > 0 {
-		fmt.Fprintln(out, "Let nobody but administrators in until the accounts that are here again are deleted again. --at-risk lists them, also in another run before the first start.")
+	if report.OrgsMissing > 0 {
+		fmt.Fprintf(out, "Organisations with erased people that the restored database doesn't have: %d. --erase-again names them.\n", report.OrgsMissing)
 	}
-	fmt.Fprintln(out, "Done. Start the servers and continue in docs/RESTORE.md.")
+	again := "with this command and --erase-again FILE once more, and then "
+	if *eraseAgain != "" {
+		again = ""
+	}
+	if report.EraseAgain+report.EndAgain+report.ErasedOnly > 0 {
+		fmt.Fprintf(out, "Start no server yet. Go on %swith `kyidentity erase-restored-accounts`.\n", again)
+	}
+	if report.OrgsWaiting+report.CancelledSince > 0 {
+		fmt.Fprintln(out, "Somebody has to decide about the other dates and the cancelled erasures. --erase-again lists them, also in another run before the first start.")
+	}
+	if report.DeleteAgain > 0 {
+		fmt.Fprintln(out, "Let nobody but administrators in until somebody has looked at the accounts without a trace. --at-risk lists them, also in another run before the first start.")
+	}
+	fmt.Fprintln(out, "Done. Continue in docs/RESTORE.md.")
 	return nil
 }
 

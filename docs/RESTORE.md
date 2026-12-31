@@ -432,30 +432,49 @@ until it is done, so no server can change them. Use the role that owns the table
    ```
 
 2. Look at what it would do. It prints counts only, changes nothing in the database and ends with an
-   error. `--at-risk` also writes a new file, readable by you alone, with the organisation, user and
-   client ID of every app key the restored database lacks or has another version of, and what becomes
-   of it: `carried`, `client_left_out` or `no_account`. A line with `delete_again` and no client is
-   an account, with or without a keyring, that was deleted since and is here again: delete it again
-   before you let people in. Delete the file when you are done with it:
+   error:
 
    ```bash
-   kyidentity carry-keyrings --at-risk at-risk.tsv
+   kyidentity carry-keyrings --at-risk at-risk.tsv --erase-again erase-again-trial.tsv
    ```
+
+   Each option writes a new file that only you can read. Put them in a directory only you can write
+   to, and delete them when you are done.
+
+   - `--at-risk`: the organisation, user and client ID of every app key the restored database lacks
+     or has another version of, and what becomes of it: `carried`, `client_left_out` or `no_account`.
+     A line without a client is an account that is here again, with or without a keyring.
+     `erase_again`: it was erased since; the next section erases it again. `delete_again`: the old
+     database has no trace of it, or not of its deletion. Look at it before you let people in, and
+     delete it if it shouldn't be there.
+   - `--erase-again`: what was erased since, for
+     [the next section](#erase-again-what-was-erased-since-the-restore-point).
 
 3. Do it:
 
    ```bash
-   kyidentity carry-keyrings --confirm id.example.com --reason "restore ticket 1234"
+   kyidentity carry-keyrings --erase-again erase-again.tsv --confirm id.example.com --reason restore-1234
    ```
+
+4. If it says so, go on with the next section before you start a server.
 
 **Who is carried:** everybody with a keyring in the old database who has the same account in both:
 same organisation, same ID, same time of creation. They get the whole keyring as it was last: the
 key versions, the trusted browsers, the passkeys for the keyring and the Emergency Kit. What they
 had revoked stays revoked. Mails about a new browser or passkey that were still to be sent come
-along too. Somebody deleted or erased since the restore point is left out, and
-nothing of theirs changes in the restored database: the account and the keyring from the restore
-point stay there until you delete the account again. The command counts such accounts. Transfers to a new browser that were under way are not
-carried; start them again. It is one transaction, all or nothing, and a second run changes nothing.
+along too. Somebody erased since the restore point is left out. Transfers to a new browser that were
+under way are not carried; start them again. It is one transaction, all or nothing, and a second run
+changes nothing.
+
+**Deletions that still wait for their date are carried too:** whoever was deleted since the restore
+point is deleted in the restored database as well, with the keyring and with the dates of the
+deletion. A date that has passed meanwhile stays as it is, and the servers erase the account after
+they start. This also holds for people an earlier release deleted, whose data the apps keep until a
+date: that date is carried, and if you restore such an account it comes back disabled. In
+multi-tenant mode an organisation opens only after its reconciliation, and then
+leaves at least 7 days before it erases anybody. If the deleted person was the account holder at the
+restore point, the later account holder takes over first. A deletion that was cancelled since is not
+cancelled here: `--erase-again` names the person (`cancelled`), and you restore the account.
 
 **When it refuses,** nothing has changed:
 
@@ -470,12 +489,17 @@ carried; start them again. It is one transaction, all or nothing, and a second r
 - *the schema of an older release:* the old database was last used by an older release than this
   one. Restore once more and run both commands with that release; update afterwards.
 - *may not lock the tables:* use the role that owns them.
+- *entries don't fit the restored database:* somebody belongs to another organisation here
+  (`other_organisation`), or the later account holder has no active account here
+  (`no_new_holder`). With `--erase-again FILE` the new file `FILE.refused` names them. Restore to
+  another moment.
+- *every administrator was deleted later:* nobody could sign in as one. Restore to another moment.
 - *may not read every row:* the database role is subject to row-level security. Use the role that
   owns the tables.
 
 **When it says that it is not known whether the keyrings were carried,** the connection broke at the
 very end and the restored database couldn't be asked. Start no server. Run the same command again,
-with another `--at-risk` file: if they were carried, it finds them "already the same" and changes
+with other files: if they were carried, it finds them "already the same" and changes
 nothing. The first file stays.
 
 **When it says that the last change may be missing,** the carry is done, but the lock on the
@@ -493,11 +517,68 @@ Everybody has to sign in again, with the password and second factor they had at 
 A trusted browser still opens the keyring, and so does the newest Emergency Kit. A kit that was
 replaced doesn't.
 
+### Erase again what was erased since the restore point
+
+Somebody whose account was erased after the restore point has it again in the restored database, and
+so has an organisation. `kyidentity erase-restored-accounts` erases them again, by the list that
+`carry-keyrings --erase-again` wrote. **Without an old database nobody can know who was erased.**
+Then this command is of no use: restore to a later moment, if there is one.
+
+PostgreSQL only. Run it after `carry-keyrings` and before any server starts, with the servers' full
+environment. Nothing undoes it.
+
+1. Look at what it would do. It prints counts only, changes nothing and ends with an error:
+
+   ```bash
+   kyidentity erase-restored-accounts --from erase-again.tsv
+   ```
+
+2. Do it:
+
+   ```bash
+   kyidentity erase-restored-accounts --from erase-again.tsv --confirm id.example.com --reason restore-1234
+   ```
+
+3. If an app checks its keys, [list them](#list-an-apps-keys) now. Then start KyIdentity.
+
+It is the usual erasure: the note that the account was erased is written, and apps are told once the
+servers run, also those that had read further than the restore point. It is one transaction, all or
+nothing, and a second run changes nothing.
+
+The list has the issuer, the restore it belongs to, the highest numbers the apps can have heard, one
+line per entry and an `end` line with their number. Don't change it. The entries, with the
+organisation ID and then the user ID or time:
+
+| Entry | What happens |
+|---|---|
+| `end_org` | the organisation is erased with everybody in it |
+| `holder` | this person is made the account holder, because the one from the restore point is erased |
+| `erase` | the account is erased |
+| `erased_only` | the account never was here; the note of its erasure is copied, with its time |
+| `org_waits` | nothing: the organisation was waiting for its erasure on this date. **Set the date again** |
+| `org_missing` | nothing: the restored database doesn't have the organisation, so the notes of its erased people can't be copied. Tell the apps' operators |
+| `cancelled` | nothing: the person's deletion was cancelled since. Restore the account if that still holds |
+
+**When it refuses,** nothing has changed:
+
+- *not a whole list,* *another server,* *another restore:* run `carry-keyrings --erase-again` again
+  with a new file, on this restored database.
+- *a server has started since:* restore once more, fence, carry, and erase before the first start.
+- *entries don't fit the restored database:* the new file `FILE.refused` names them, with the reason:
+  `no_account`, `other_organisation`, `no_organisation`, `has_account`, `no_new_holder` (the later
+  account holder has no active account here), `not_held` (somebody opened the organisation already) or
+  `not_due` (its account holder set a later date). For `no_new_holder` restore to another moment.
+- *apps have heard of higher numbers:* the clock of the database server is behind. Set it right,
+  then restore and fence once more.
+- *no administrator would be left:* restore to another moment.
+
+Delete the lists afterwards; they name erased people.
+
 ### List an app's keys
 
 An app that seals data with keys from people's keyrings can check, before it starts after a
 restore, that no key it needs is missing. `kyidentity list-app-keys` writes the list for that. Run it
-after `fence-restored-database` and `carry-keyrings`, with every KyIdentity server stopped and the
+after `fence-restored-database`, `carry-keyrings` and `erase-restored-accounts`, with every KyIdentity server stopped and the
 servers' full environment. It works on SQLite and PostgreSQL, only reads the database and doesn't
 care whether the database was fenced. SQLite may make its `-shm` file next to the database while it
 reads; the data stays as it was:
@@ -506,7 +587,8 @@ reads; the data stays as it was:
 kyidentity list-app-keys --client CLIENT_ID --out app-keys.tsv
 ```
 
-The file must be new and only you can read it. It holds IDs and no key. It is UTF-8, with tabs
+The file must be new and only you can read it. Write the list into a directory only you can write to.
+It holds IDs and no key. It is UTF-8, with tabs
 between the fields:
 
 - First line: `ky-app-keys/1`, the issuer, the client ID and the time in UTC.
@@ -529,12 +611,14 @@ between the fields:
 
 The list is complete only if the command ends without an error and the file has its last line. After
 an error it removes the file. It refuses a client ID it doesn't know, a file that exists, and on
-PostgreSQL other sessions of the same role. Delete the file when you are done with it.
+PostgreSQL other sessions of the same role. Put the file in a directory only you can write to, and
+delete it when you are done with it.
 
 **If the app misses a key, keep the app and KyIdentity stopped.** Don't start KyIdentity to repair it:
 whoever signs in without their key gets a new one. The next list then shows that person as `live`,
 though the new key doesn't open the old data. One cause is an account that `carry-keyrings` listed as
-`delete_again`.
+`erase_again`: [erase it again](#erase-again-what-was-erased-since-the-restore-point) and make a new
+list. Another is one listed as `delete_again`.
 
 ## Multi-tenant restore: reconcile organisations before reopening
 
