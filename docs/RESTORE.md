@@ -360,9 +360,15 @@ With SQLite the command can't see other sessions at all.
    kyidentity fence-restored-database --confirm id.example.com --reason "restore ticket 1234"
    ```
 
+   It prints when people last did something in the restored activity log, and how many passkeys also
+   open their holder's data ([Data passkeys](KEYRING.md#data-passkeys)). What was removed after that
+   time is here again.
+
 4. If the database from before the restore still exists, carry people's keyrings over now, before any
    server starts: [Carry the keyrings over](#carry-the-keyrings-over).
-5. Start the servers with the address still closed to everybody but administrators. Accounts that
+5. Go through [Passkeys that open data](#passkeys-that-open-data) before any server starts. After a
+   break-in do that whatever step 3 counted: step 4 can bring more of them.
+6. Start the servers with the address still closed to everybody but administrators. Accounts that
    were deleted or erased after the restore point are here again and can sign in, with the keyring
    they had. Delete them again, and do the rest of [What you reapply by hand](#what-you-reapply-by-hand),
    before you let people in. Then go on with the sections below, as after a capsule.
@@ -430,7 +436,9 @@ until it is done, so no server can change them. Use the role that owns the table
 2. Look at what it would do. It prints counts only, changes nothing in the database and ends with an
    error. `--at-risk` also writes a new file, readable by you alone, with the organisation, user and
    client ID of every app key the restored database lacks or has another version of, and what becomes
-   of it: `carried`, `client_left_out` or `no_account`. A line with `delete_again` and no client is
+   of it: `carried`, `client_left_out` or `no_account`. A line with `passkey_left_out` and no client
+   is an account with a passkey that opens data in the old database, and that the restored one
+   doesn't have. A line with `delete_again` and no client is
    an account, with or without a keyring, that was deleted since and is here again: delete it again
    before you let people in. Delete the file when you are done with it:
 
@@ -447,7 +455,10 @@ until it is done, so no server can change them. Use the role that owns the table
 **Who is carried:** everybody with a keyring in the old database who has the same account in both:
 same organisation, same ID, same time of creation. They get the whole keyring as it was last: the
 key versions, the trusted browsers, the passkeys for the keyring and the Emergency Kit. What they
-had revoked stays revoked. Somebody deleted or erased since the restore point is left out, and
+had revoked stays revoked. A passkey that also signs its holder in is carried only if the restored
+database has that same passkey for that person. Otherwise it is counted and left out: it was added
+after the restore point and doesn't sign in here either. That person opens their data with a trusted
+browser or the Emergency Kit, and adds the passkey again. Somebody deleted or erased since the restore point is left out, and
 nothing of theirs changes in the restored database: the account and the keyring from the restore
 point stay there until you delete the account again. The command counts such accounts. Transfers to a new browser that were under way are not
 carried; start them again. It is one transaction, all or nothing, and a second run changes nothing.
@@ -487,6 +498,49 @@ database, and run the command again: it carries what is still different.
 Everybody has to sign in again, with the password and second factor they had at the restore point.
 A trusted browser still opens the keyring, and so does the newest Emergency Kit. A kit that was
 replaced doesn't.
+
+### Passkeys that open data
+
+This matters only where `KYIDENTITY_DATA_PASSKEYS_ENABLED` is or was on. There one passkey can sign
+its holder in and open what the apps hold for them. If somebody removed such a passkey after the
+restore point, for example that of a lost phone, the restore brings it back, and whoever has it can
+sign in and read that person's data. Every way to restore prints how many such passkeys the database
+holds, and `carry-keyrings` prints how many it holds afterwards. Go by the last number. If it is 0,
+there is nothing to stop.
+
+**Stop every passkey from opening data,** with the servers stopped and after `carry-keyrings` if you
+use that, in each of these cases:
+
+- there may have been a break-in;
+- the old activity log is lost;
+- you couldn't run `carry-keyrings`, and the old log has a `keyring.wrapper_revoked`. It may have
+  been a passkey's access to data, which is here again, and only its holder could end it.
+
+Look first, then do it:
+
+```bash
+kyidentity fence-restored-database --drop-passkey-links
+kyidentity fence-restored-database --drop-passkey-links --confirm id.example.com --reason "restore ticket 1234"
+```
+
+This is a step of its own. It doesn't replace the fence, and it ends no session. It works on
+PostgreSQL and SQLite and after `kyidentity restore` too, but the database must have this release's
+schema, and on PostgreSQL no other session may be open. The passkeys still sign in, so removed ones
+have to be removed again all the same. Data opens with a trusted browser or the Emergency Kit, and
+each person confirms their passkey for it again. Somebody without a trusted browser and without the
+kit can't open their data any more.
+
+If you run `carry-keyrings` after it, run it again: the carry brings back what the old database had.
+
+**Remove one passkey again** that its holder had removed, also with the servers stopped. The ID is
+`credentialRecordId` in the details of the old log's `mfa.passkey_removed`:
+
+```bash
+kyidentity fence-restored-database --remove-passkey 6f1c0a52-... --confirm id.example.com --reason "restore ticket 1234"
+```
+
+It takes what the passkey opened with it, leaves the person's other passkeys alone, and works while
+the account is disabled. It refuses the last passkey of an account without a password.
 
 ## Multi-tenant restore: reconcile organisations before reopening
 
@@ -591,10 +645,12 @@ against the restored server.
 2. Walk the old audit log in `old-data/kyidentity.db` from `created_at` to the moment the old
    server was lost (the restored server's log stops at `created_at`), and re-apply
    what happened after the capsule, in the order of
-   [What you reapply by hand](#what-you-reapply-by-hand).
+   [What you reapply by hand](#what-you-reapply-by-hand). Passkeys come first, before
+   the server is open to people: [Passkeys that open data](#passkeys-that-open-data).
 3. If the reason for the restore was a suspected compromise rather than hardware loss, treat
    the restored keys as exposed and rotate the two that can be rotated. A restore from before
    a compromise brings the attacker's access back with the service unless you do this.
+   Also stop passkeys from opening data: [Passkeys that open data](#passkeys-that-open-data).
 
    **Never rotate `encryption.key`.** Every TOTP secret, every paired-system token and the
    KyRecovery pairing token are encrypted under it. Remove it and every user's second factor
@@ -630,11 +686,26 @@ Nothing in the capsule knows what happened after it was taken. Sources are the o
 and, on a multi-tenant install, billing's and the erasure records. The order matters: what
 closes access comes first, and the apps hear of it before anybody is let in again.
 
-1. **Leaked or revoked credentials:** revoke inbound SCIM tokens again, and rotate again the
+1. **Passkeys and keys to people's data that were removed.** Do this with the servers stopped, before
+   anybody can reach them. Look in the old log for these actions:
+   - `mfa.passkey_removed`: remove that passkey again with `--remove-passkey`
+     ([Passkeys that open data](#passkeys-that-open-data)). If it refuses because the account has no
+     password and no other passkey here, disable the account as soon as a server runs, before the
+     address is open to people, and never enable it while that passkey is in it: whoever holds the
+     passkey would get in. There is no reset for such an account.
+   - `admin.user_mfa_reset`: reset that person's MFA again once a server runs, before the address is
+     open to people. For an account without a password that is refused (`409 only_passkey`); treat it
+     as above.
+   - `keyring.wrapper_revoked`: after `carry-keyrings` this is done already. Without it, use the
+     switch in [Passkeys that open data](#passkeys-that-open-data), and tell the person: it may also
+     have been a trusted browser, and only they can revoke that again.
+   - `keyring.recovery_rotated`: the same after `carry-keyrings`. Without it, the old Emergency Kit
+     works again and the new one doesn't. Tell the person to make a new one.
+2. **Leaked or revoked credentials:** revoke inbound SCIM tokens again, and rotate again the
    connector credentials and OAuth client secrets that were rotated. Delete the OAuth clients
    and paired systems that had been deleted.
-2. **Erasures:** delete each account and organisation again that was erased or deleted after
-   the capsule. The apps have deleted their data already; without this, step 9 can create the
+3. **Erasures:** delete each account and organisation again that was erased or deleted after
+   the capsule. The apps have deleted their data already; without this, step 10 can create the
    accounts there again.
    - **Single-tenant install:** *Delete*, then *Erase now*.
    - **Member of a customer organisation:** a staff administrator selects the organisation and
@@ -643,30 +714,30 @@ closes access comes first, and the apps hear of it before anybody is let in agai
      7 days after it is open again. *Erase now* is refused to staff there.
    - **Its account holder:** *Delete* is refused (`409 account_holder`). That account goes with
      the organisation.
-   - **Customer organisation:** never open it. Step 8 says how it gets its deletion date again.
-3. **Cancellations, suspensions and deletion dates** of organisations, and lower seat and
+   - **Customer organisation:** never open it. Step 9 says how it gets its deletion date again.
+4. **Cancellations, suspensions and deletion dates** of organisations, and lower seat and
    storage limits.
-4. **People:** disable the accounts that were disabled, take away the app access, groups, roles
+5. **People:** disable the accounts that were disabled, take away the app access, groups, roles
    and administrator rights that were taken away, and repeat MFA resets and forced password
    changes. Use the admin pages: the platform's member calls are refused while the
    organisation is held.
-5. **Mail domains** (hosted): end each domain again that an organisation had removed. A staff
+6. **Mail domains** (hosted): end each domain again that an organisation had removed. A staff
    administrator can do that while the organisation is held, on **System > Email domains** or
    through the API: find the domain's `id` and `state` in the staff list, `GET /api/admin/custom-domains?domain=<domain>`, then call
    `POST /api/admin/custom-domains/{id}/end` with that `state` and a `case_reference`. The
    reference is a ticket number of at most 40 characters with at least one digit
    ([Custom email domains](SUITE-DIRECTORY.md#custom-email-domains-hosted-only)).
    Domains added after the capsule are gone here; the organisation adds and proves them again.
-6. **People and organisations created after the capsule** are unknown. Creating them again gives
+7. **People and organisations created after the capsule** are unknown. Creating them again gives
    them a new ID, and their data in the apps stays under the old one, so settle first what
    happens to it.
-7. **Connectors:** bring each one out of its hold, as
+8. **Connectors:** bring each one out of its hold, as
    [Reconciling after a restore](RUNBOOKS.md#reconciling-after-a-restore) says.
-8. **Organisations** (multi-tenant): settle each one, as step 4 above says. One that was
+9. **Organisations** (multi-tenant): settle each one, as step 4 above says. One that was
    deleted after the capsule is settled as `suspended` with the reason `operator`, then gets a
    deletion date with `schedule-deletion` and is deleted when that has passed.
-9. **Last, run Resync on every connector.** It sends each account's state again with a version
-   above any the app has seen, so nothing from after the capsule stays in the apps unnoticed.
+10. **Last, run Resync on every connector.** It sends each account's state again with a version
+    above any the app has seen, so nothing from after the capsule stays in the apps unnoticed.
 
 ## Afterwards
 

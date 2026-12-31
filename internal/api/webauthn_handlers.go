@@ -33,6 +33,9 @@ type WebAuthnHandler struct {
 	origin     string
 	// passkeyOnly is whether the sign-in page offers a sign-in by passkey alone.
 	passkeyOnly passkeyOnlyCache
+	// dataPasskeys is KYIDENTITY_DATA_PASSKEYS_ENABLED: a passkey may also open the keyring.
+	dataPasskeys bool
+	multiTenant  bool
 }
 
 // NewWebAuthnHandler takes the relying party identity already derived and validated by
@@ -144,6 +147,11 @@ type finishRegistrationRequest struct {
 	AttestationObject string `json:"attestationObject"`
 	ClientDataJSON    string `json:"clientDataJSON"`
 	Name              string `json:"name"`
+	// Keyring, when set, is the wrapper this passkey opens: both are stored, or neither.
+	Keyring *struct {
+		Version string              `json:"keyring_version"`
+		Wrapper keyringWrapperInput `json:"wrapper"`
+	} `json:"keyring"`
 }
 
 // hasNoPassword is true when the account has neither a legacy hash nor an OPAQUE record.
@@ -171,7 +179,18 @@ func (h *WebAuthnHandler) FinishRegistration(w http.ResponseWriter, r *http.Requ
 
 	// A ceremony the caller conducted with their own authenticator proves nothing about
 	// the account holder, so entitlement comes from the step-up grant, as it does for TOTP.
-	if err := consumeStepUp(h.store, r); err != nil {
+	// With a wrapper, CreateDataPasskey spends the grant together with both inserts, and
+	// refuses whoever may not write to the keyring.
+	if req.Keyring != nil {
+		if !h.dataPasskeys || !keyringID(req.Keyring.Version) || !req.Keyring.Wrapper.validForPasskey() || req.Keyring.Wrapper.CredentialID != req.CredentialID {
+			keyringInvalid(w)
+			return
+		}
+		if r.Header.Get(StepUpHeader) == "" {
+			writeStepUpError(w, errStepUpRequired)
+			return
+		}
+	} else if err := consumeStepUp(h.store, r); err != nil {
 		writeStepUpError(w, err)
 		return
 	}
@@ -228,7 +247,7 @@ func (h *WebAuthnHandler) FinishRegistration(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	if err != nil || (noPassword && !reg.UserVerified()) {
+	if err != nil || ((noPassword || req.Keyring != nil) && !reg.UserVerified()) {
 		h.audit.Observe("mfa.passkey_enrol", user.ID, user.Username, user.ID, "user",
 			h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"reason": "verification_failed"})
 		http.Error(w, `{"error":"invalid_credential","error_description":"Passkey registration could not be verified"}`, http.StatusBadRequest)
@@ -243,10 +262,13 @@ func (h *WebAuthnHandler) FinishRegistration(w http.ResponseWriter, r *http.Requ
 		name = name[:64]
 	}
 
+	details := map[string]any{"backupEligible": reg.BackupEligible(), "userVerified": reg.UserVerified()}
+	if req.Keyring != nil {
+		details["opensData"] = true
+	}
 	enrolled := h.audit.Prepare("mfa.passkey_enrol", user.ID, user.Username, user.ID, "user",
-		h.middleware.ClientIP(r), r.UserAgent(), "success",
-		map[string]any{"backupEligible": reg.BackupEligible(), "userVerified": reg.UserVerified()})
-	if err := h.store.CreateWebAuthnCredential(&store.WebAuthnCredential{
+		h.middleware.ClientIP(r), r.UserAgent(), "success", details)
+	cred := &store.WebAuthnCredential{
 		ID:             uuid.New().String(),
 		UserID:         user.ID,
 		CredentialID:   base64.RawURLEncoding.EncodeToString(credentialID),
@@ -255,7 +277,21 @@ func (h *WebAuthnHandler) FinishRegistration(w http.ResponseWriter, r *http.Requ
 		Name:           name,
 		BackupEligible: reg.BackupEligible(),
 		BackupState:    reg.BackupState(),
-	}, enrolled.Row); err != nil {
+	}
+	if req.Keyring != nil {
+		browser, err := passkeyBrowserFrom(r)
+		if err != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
+		}
+		grant := store.KeyringGrant{Hash: crypto.HashSHA256(r.Header.Get(StepUpHeader)), Operation: r.Method + " " + r.URL.Path}
+		session := store.KeyringSession{UserID: user.ID, SessionID: GetSessionFromContext(r.Context()).ID}
+		if err := orgStore(r).CreateDataPasskey(session, cred, req.Keyring.Version, req.Keyring.Wrapper.value(), browser.hash(user.ID), grant, enrolled.Row); err != nil {
+			keyringError(w, err)
+			return
+		}
+		browser.remember(w)
+	} else if err := h.store.CreateWebAuthnCredential(cred, enrolled.Row); err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -429,7 +465,11 @@ func (h *WebAuthnHandler) FinishLogin(w http.ResponseWriter, r *http.Request, au
 
 	h.audit.Observe("auth.mfa_passkey", user.ID, user.Username, user.ID, "user",
 		h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"userVerified": ad.UserVerified()})
-	auth.sessionAfterFactor(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: token.PrimaryAuthenticatedAt, FactorAuthenticatedAt: &factorAt, FactorMethod: "webauthn"}, token)
+	evidence := store.AuthenticationEvidence{PrimaryAuthenticatedAt: token.PrimaryAuthenticatedAt, FactorAuthenticatedAt: &factorAt, FactorMethod: "webauthn"}
+	if h.dataPasskeys {
+		evidence.PasskeyID, evidence.PasskeyUserVerified = cred.ID, ad.UserVerified()
+	}
+	auth.sessionAfterFactor(w, r, user, evidence, token)
 }
 
 // ListPasskeys returns the caller's enrolled passkeys. The public key and signature

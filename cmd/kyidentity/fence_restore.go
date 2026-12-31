@@ -16,7 +16,9 @@ import (
 	"github.com/google/uuid"
 )
 
-const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] [--again] [--confirm HOST --reason TEXT]\n\n" +
+const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] [--again] [--confirm HOST --reason TEXT]\n" +
+	"       kyidentity fence-restored-database --drop-passkey-links [--confirm HOST --reason TEXT]\n" +
+	"       kyidentity fence-restored-database --remove-passkey ID [--confirm HOST --reason TEXT]\n\n" +
 	"Run it once, with every server stopped and the servers' full environment, after the database\n" +
 	"was restored by its own tools (docs/RESTORE.md). It ends every session and pending link, holds\n" +
 	"the connectors and customer organisations, and lets the servers start. It updates the schema\n" +
@@ -25,7 +27,15 @@ const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] 
 	"  --confirm HOST    the host name of this server's KYIDENTITY_ISSUER_URL\n" +
 	"  --reason TEXT     why, for the audit log: no names, 3 to 100 letters, digits and . _ : / # -\n" +
 	"  --not-a-restore   nothing was restored: only accept the database's new timeline\n" +
-	"  --again           the database was restored once more after the last fence\n"
+	"  --again           the database was restored once more after the last fence\n" +
+	"  --drop-passkey-links\n" +
+	"                    a step of its own, after the fence and after carry-keyrings: no passkey\n" +
+	"                    opens its holder's data any more, all of them still sign in. For when\n" +
+	"                    nobody knows which passkeys were removed since the backup, and after a\n" +
+	"                    break-in. Each person confirms theirs again in Settings\n" +
+	"  --remove-passkey ID\n" +
+	"                    also a step of its own: removes one passkey that its holder had removed\n" +
+	"                    before the restore. ID is credentialRecordId in the old activity log\n"
 
 // otherSessions is a variable because tests share one database.
 var otherSessions = (*store.Store).OtherSessions
@@ -80,13 +90,16 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	reason := fs.String("reason", "", "")
 	notRestored := fs.Bool("not-a-restore", false, "")
 	again := fs.Bool("again", false, "")
+	dropLinks := fs.Bool("drop-passkey-links", false, "")
+	removePasskey := fs.String("remove-passkey", "", "")
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
 	} else if err != nil {
 		return err
 	}
 	dryRun := *confirm == ""
-	if fs.NArg() != 0 || *again && *notRestored || !dryRun && !fenceReason.MatchString(*reason) {
+	ofItsOwn := *dropLinks || *removePasskey != "" // no fence
+	if fs.NArg() != 0 || *again && *notRestored || ofItsOwn && (*again || *notRestored) || *dropLinks && *removePasskey != "" || !dryRun && !fenceReason.MatchString(*reason) {
 		fs.Usage()
 		return errors.New("fence-restored-database: check the options; --confirm needs --reason")
 	}
@@ -125,6 +138,16 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	} else if n > 0 {
 		return fmt.Errorf("refusing: %d other sessions use this database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time", n)
 	}
+	if older && ofItsOwn {
+		return errors.New("refusing: the database has the schema of an older release. Run fence-restored-database without --drop-passkey-links or --remove-passkey first")
+	}
+	if ofItsOwn { // a server with another login could let somebody confirm a passkey for data right after
+		if n, err := anySessions(s, app); err != nil {
+			return err
+		} else if n > 0 {
+			return fmt.Errorf("refusing: %d other sessions use this database. Stop every KyIdentity server and close the others: monitoring, psql, a connection pooler's. A pooler may keep this command's own for its idle time, so wait that long, at least 70 seconds, and try again", n)
+		}
+	}
 	if older && dryRun {
 		if err := sayOtherSessions(s, app, *notRestored, out); err != nil {
 			return err
@@ -140,6 +163,39 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 	}
 	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
 	details := map[string]any{"reason": *reason, "via": "cli"}
+	if *removePasskey != "" {
+		details["credentialRecordId"] = *removePasskey
+		event.Action, event.TargetType, event.DetailsJSON = "system.passkey_removed", "user", jsonText(details)
+		switch err := s.RemoveRestoredPasskey(*removePasskey, event, dryRun); {
+		case errors.Is(err, store.ErrNotFound):
+			return errors.New("nothing was changed: this database has no passkey with that ID. One added after the backup isn't here")
+		case errors.Is(err, store.ErrOnlyPasskey):
+			return errors.New("nothing was changed: this account has no password, and without this passkey no way to sign in. Disable it and leave it disabled (docs/RESTORE.md, What you reapply by hand)")
+		case err != nil:
+			return err
+		}
+		if dryRun {
+			fmt.Fprintln(out, "The passkey is here and can be removed.")
+			return trialRun(host.Hostname())
+		}
+		fmt.Fprintln(out, "The passkey is removed, with what it opened. This is not the fence.")
+		return nil
+	}
+	if *dropLinks {
+		event.Action, event.TargetID, event.TargetType = "system.passkey_links_dropped", "keyrings", "system"
+		event.DetailsJSON = jsonText(details)
+		n, err := s.DropPasskeyLinks(event, dryRun)
+		if err != nil {
+			return err
+		}
+		if dryRun {
+			fmt.Fprintf(out, "Passkeys that would stop opening data: %d.\n", n)
+			return trialRun(host.Hostname())
+		}
+		fmt.Fprintf(out, "Passkeys that no longer open data: %d. They still sign in; data opens with a trusted browser or the Emergency Kit.\n"+
+			"Done. This is not the fence: a restored database needs the command without --drop-passkey-links as well. If you run carry-keyrings after this, run this again.\n", n)
+		return nil
+	}
 	if *notRestored {
 		event.Action, event.TargetID, event.TargetType = "system.database_timeline_accepted", store.DatabaseMarkSetting, "system_setting"
 		event.DetailsJSON = jsonText(details)
@@ -171,6 +227,7 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 			return unfinished(err, older)
 		}
 		fmt.Fprintf(out, "%s. Customer organisations held: %d.\n", describeRestore(report), report.HeldOrgs)
+		fmt.Fprintln(out, describeUndone(report))
 		if dryRun {
 			err = sayOtherSessions(s, app, false, out)
 		} else if sessions > 0 {
@@ -181,10 +238,28 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		}
 	}
 	if dryRun {
-		return fmt.Errorf("nothing was changed in the database: this was a trial run. To do it, add --confirm %s --reason TEXT", host.Hostname())
+		return trialRun(host.Hostname())
 	}
 	fmt.Fprintln(out, "Done. If you still have the database from before the restore, run `kyidentity carry-keyrings` now, before any server starts. Then start the servers and continue in docs/RESTORE.md.")
 	return nil
+}
+
+func trialRun(host string) error {
+	return fmt.Errorf("nothing was changed in the database: this was a trial run. To do it, add --confirm %s --reason TEXT", host)
+}
+
+// describeUndone says how far back the restore goes, and which removed passkeys that matters for.
+func describeUndone(r store.RestoreReport) string {
+	from := "The restored activity log holds nothing that people did"
+	if !r.LastActivity.IsZero() {
+		from = "The newest thing people did in the restored activity log is from " + r.LastActivity.UTC().Format(time.RFC3339)
+	}
+	text := fmt.Sprintf("%s. Whatever was removed after the backup is here again. Passkeys that also open data: %d.", from, r.PasskeyLinks)
+	if r.PasskeyLinks > 0 {
+		text += " Whoever holds one that was removed since can sign in and read that person's data. Let nobody but administrators in until those are removed again (docs/RESTORE.md, What you reapply by hand)." +
+			" If the old activity log is lost, or after a break-in, stop the servers and run `kyidentity fence-restored-database --drop-passkey-links`, after carry-keyrings if you use that."
+	}
+	return text
 }
 
 // sayOtherSessions is the trial run's warning, while the sessions can still be closed.

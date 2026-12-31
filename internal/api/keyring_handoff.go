@@ -236,7 +236,7 @@ func (h *OAuthHandler) KeyringHandoffComplete(w http.ResponseWriter, r *http.Req
 		writeHandoffError(w, http.StatusInternalServerError, "Could not check keyring delivery")
 		return
 	}
-	code, err := h.oauthEngine.CreateKeyringAuthorizationCode(
+	code, claim, err := h.oauthEngine.CreateKeyringAuthorizationCode(
 		ctx.client.ID, ctx.session.ID, ctx.redirectURI, grantedScope, codeChallenge, codeChallengeMethod, nonce, requirements, ctx.interaction.Hash, claim)
 	if err != nil {
 		if errors.Is(err, store.ErrAuthorizationInteraction) {
@@ -261,6 +261,10 @@ func (h *OAuthHandler) KeyringHandoffComplete(w http.ResponseWriter, r *http.Req
 		"keyringHandoff": true,
 		"delivered":      claim.Delivered,
 	})
+	if claim.Proof == store.KeyringPasskeyProof {
+		// For its holder to read: neither address nor browser.
+		h.audit.Observe("keyring.opened_with_passkey", ctx.user.ID, "", ctx.client.ID, "client", "", "", "success", nil)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{
@@ -335,10 +339,15 @@ func (h *OAuthHandler) keyringHandoffDue(org *store.OrgStore, login store.Keyrin
 	return err == nil && app.Sealed != "", err
 }
 
-// handoffEvidence reads the delivery evidence the request carries: the device capability
-// header and a step-up grant bound to this exact route. The client never states the result.
-func (h *OAuthHandler) handoffEvidence(r *http.Request, ctx *keyringHandoffContext) (bool, error) {
-	return orgStore(r).KeyringDeliveryEvidence(store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}, keyringDeviceHash(r), handoffGrant(r))
+// handoffEvidence reads the capabilities the request carries, of a trusted browser and of a
+// data passkey. Beside them only a step-up grant bound to this exact route counts
+// (handoffGrant). The client never states the result.
+func (h *OAuthHandler) handoffEvidence(r *http.Request) store.KeyringEvidence {
+	ev := store.KeyringEvidence{Device: keyringDeviceHash(r)}
+	if h.dataPasskeys {
+		ev.Passkey = keyringCapabilityHash(r, "X-Ky-Keyring-Passkey")
+	}
+	return ev
 }
 
 func handoffGrant(r *http.Request) *store.KeyringGrant {
@@ -350,16 +359,19 @@ func handoffGrant(r *http.Request) *store.KeyringGrant {
 }
 
 // keyringClaim is the claim the code will carry. An export-only session can prove
-// delivery with a trusted-device capability, but it cannot spend a step-up grant.
+// delivery with a capability, but it cannot spend a step-up grant.
 func (h *OAuthHandler) keyringClaim(r *http.Request, ctx *keyringHandoffContext) (store.KeyringClaim, error) {
-	delivered, err := h.handoffEvidence(r, ctx)
+	session := store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}
+	evidence := h.handoffEvidence(r)
+	proof, err := orgStore(r).KeyringDeliveryEvidence(session, evidence, handoffGrant(r))
 	if err != nil && !errors.Is(err, store.ErrKeyringDenied) {
 		return store.KeyringClaim{}, err
 	}
-	claim, err := orgStore(r).KeyringHandoffClaim(store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}, ctx.client.ID, delivered)
+	claim, err := orgStore(r).KeyringHandoffClaim(session, ctx.client.ID, proof != store.KeyringNoProof)
 	if errors.Is(err, store.ErrKeyringDenied) {
 		return store.KeyringClaim{Handoff: true}, nil
 	}
+	claim.Evidence, claim.Proof = evidence, proof
 	return claim, err
 }
 
@@ -398,21 +410,19 @@ func (h *OAuthHandler) KeyringHandoffProvisionApp(w http.ResponseWriter, r *http
 		writeHandoffError(w, http.StatusForbidden, "Access to this application is not permitted")
 		return
 	}
-	// The capability, else a step-up grant spent in the insert's own transaction.
 	session := store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}
-	grant := handoffGrant(r)
-	if device, err := orgStore(r).KeyringDeliveryEvidence(session, keyringDeviceHash(r), nil); err != nil {
-		keyringError(w, err)
-		return
-	} else if device {
-		grant = nil
-	} else if grant == nil {
-		keyringError(w, store.ErrKeyringStepUp)
-		return
-	}
 	pending := h.audit.Prepare("keyring.app_key_provisioned", ctx.user.ID, "", ctx.client.ID, "keyring", h.middleware.ClientIP(r), r.UserAgent(), "success",
 		map[string]any{"source": "handoff_auto", "key_version": 1})
-	if err := orgStore(r).ProvisionKeyringAppKey(session, body.Ring, ctx.client.ID, body.Sealed, grant, pending.Row); err != nil {
+	// A capability, else a step-up grant; either is checked in the insert's own transaction.
+	evidence, grant := h.handoffEvidence(r), handoffGrant(r)
+	err = store.ErrKeyringStepUp
+	if evidence != (store.KeyringEvidence{}) {
+		err = orgStore(r).ProvisionKeyringAppKey(session, body.Ring, ctx.client.ID, body.Sealed, evidence, nil, pending.Row)
+	}
+	if errors.Is(err, store.ErrKeyringStepUp) && grant != nil {
+		err = orgStore(r).ProvisionKeyringAppKey(session, body.Ring, ctx.client.ID, body.Sealed, store.KeyringEvidence{}, grant, pending.Row)
+	}
+	if err != nil {
 		keyringError(w, err)
 		return
 	}

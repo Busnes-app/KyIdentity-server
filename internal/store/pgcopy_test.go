@@ -250,6 +250,14 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 	if err := o.InitializeKeyring(sender, version, device, recovery, grant(sender, "initialize"), nil); err != nil {
 		t.Fatal(err)
 	}
+	passkey := testPasskey(t, s, userID)
+	confirm := grant(sender, "confirm passkey")
+	if _, err := s.db.Exec(`UPDATE step_up_tokens SET factor_method='webauthn', proved_by=? WHERE token_hash=?`, passkey.ID, confirm.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.ConfirmDataPasskey(sender, version, opensWith(passkey), nil, strings.Repeat("b", 64), confirm, nil); err != nil {
+		t.Fatal(err)
+	}
 	var appID string
 	if err := s.db.QueryRow(`SELECT id FROM app_registry WHERE client_id='client-1'`).Scan(&appID); err != nil {
 		t.Fatal(err)

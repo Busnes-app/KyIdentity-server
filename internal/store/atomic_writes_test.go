@@ -106,6 +106,7 @@ func TestHotWritesDoNotWaitForTheWriterLock(t *testing.T) {
 		"SweepDeviceCodes":       func() error { return s.DeleteExpiredDeviceCodes() },
 		"SweepAuditEvents":       func() error { return s.DeleteAuditEventsOlderThan(time.Now().UTC().Add(-time.Hour)) },
 		"SweepKeyringTransfers":  func() error { return s.DeleteExpiredKeyringTransfers() },
+		"SweepPasskeyBrowsers":   func() error { return s.DeleteOldPasskeyBrowsers() },
 		"SweepAlerts":            func() error { return s.DeleteAlertsOlderThan(time.Now().UTC().Add(-time.Hour)) },
 		"SweepHeldNotices":       func() error { return s.DeleteHeldNoticesOlderThan(time.Now().Add(-time.Hour)) },
 		"SweepAccountTokensIdle": func() error { return s.DeleteExpiredAccountTokens() },

@@ -574,18 +574,36 @@ func (g guidedHandler) keyring(w http.ResponseWriter, r *http.Request, setup str
 		User     string              `json:"user_id"`
 		Device   keyringWrapperInput `json:"device"`
 		Recovery keyringWrapperInput `json:"recovery"`
+		// Passkey opens with the passkey this setup proved. All three are stored, or none.
+		Passkey *keyringWrapperInput `json:"passkey"`
 	}
 	if !guidedJSON(w, r, &body) {
 		return
 	}
-	if body.User != st.UserID || !keyringID(body.Version) || body.Device.Kind != "device" || !body.Device.valid() || body.Recovery.Kind != "recovery" || !body.Recovery.valid() {
+	if body.User != st.UserID || !keyringID(body.Version) || body.Device.Kind != "device" || !body.Device.valid() || body.Recovery.Kind != "recovery" || !body.Recovery.valid() ||
+		(body.Passkey != nil && (!g.wh.dataPasskeys || !body.Passkey.validForPasskey())) {
 		keyringInvalid(w)
 		return
+	}
+	var passkey *store.KeyringWrapper
+	var browser passkeyBrowser
+	if body.Passkey != nil {
+		var err error
+		if browser, err = passkeyBrowserFrom(r); err != nil {
+			stepUpInternalError(w)
+			return
+		}
+		v := body.Passkey.value()
+		passkey = &v
 	}
 	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
 		if body.Org != org.String() {
 			return store.ErrNotFound
 		}
-		return store.GuidedKeyringTx(tx, now, org, st.UserID, body.Version, body.Device.value(), body.Recovery.value())
+		err := store.GuidedKeyringTx(tx, now, org, st.UserID, body.Version, body.Device.value(), body.Recovery.value(), passkey, browser.hash(st.UserID))
+		if err == nil && passkey != nil {
+			browser.remember(w)
+		}
+		return err
 	}, nil)
 }

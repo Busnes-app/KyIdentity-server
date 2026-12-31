@@ -476,7 +476,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 			return
 		}
 		defer att.settle()
-		if provedBy, err = wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion, !user.HasPassword); err != nil {
+		if provedBy, err = wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion, !user.HasPassword, op); err != nil {
 			if err := h.store.FailStepUpChallenge(c.TokenHash); err != nil {
 				stepUpInternalError(w)
 				return
@@ -509,8 +509,10 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 	writeStepUpJSON(w, map[string]any{"kind": "grant", "stepUpToken": req.ChallengeToken, "expiresAt": c.ExpiresAt})
 }
 
-// verifyStepUpAssertion returns the record ID of the passkey that proved itself.
-func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req finishLoginRequest, requireUV bool) (string, error) {
+// verifyStepUpAssertion returns the record ID of the passkey that proved itself. For the
+// operation that lets this very passkey open the keyring it must have verified its holder:
+// ConfirmDataPasskey then asks for no second assertion.
+func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req finishLoginRequest, requireUV bool, operation string) (string, error) {
 	cred, err := h.store.GetWebAuthnCredential(userID, req.CredentialID)
 	if err != nil {
 		return "", err
@@ -530,7 +532,7 @@ func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req fi
 	if err != nil {
 		return "", err
 	}
-	if requireUV && !ad.UserVerified() {
+	if (requireUV || operation == "POST "+dataPasskeyPath+cred.ID) && !ad.UserVerified() {
 		return "", errors.New("passkey must verify the user")
 	}
 	return cred.ID, h.store.RecordWebAuthnUse(cred.ID, ad.SignCount, ad.BackupState(), false, time.Now().UTC())

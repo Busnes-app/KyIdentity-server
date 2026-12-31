@@ -95,12 +95,17 @@ type KeyringWrapperInfo struct {
 	ID           string `json:"id"`
 	Kind         string `json:"kind"`
 	CredentialID string `json:"credential_id,omitempty"`
+	// SignInCredential is the webauthn_credentials.id of the sign-in passkey that opens it,
+	// "" for a separate keyring passkey. The wrapper goes when that passkey goes.
+	SignInCredential string `json:"sign_in_credential,omitempty"`
 }
 
 type KeyringWrapper struct {
 	KeyringWrapperInfo
 	Sealed     string `json:"sealed"`
 	DeviceHash string `json:"-"`
+	// CapabilityHash is a linked wrapper's own delivery capability (KeyringEvidence.Passkey).
+	CapabilityHash string `json:"-"`
 }
 
 type KeyringStatus struct {
@@ -257,14 +262,14 @@ func (o *OrgStore) KeyringStatus(p KeyringSession) (KeyringStatus, error) {
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(`SELECT id,kind,credential_id FROM keyring_wrappers WHERE org_id=? AND user_id=? ORDER BY kind,id`, o.org, p.UserID)
+		rows, err := tx.Query(`SELECT id,kind,credential_id,COALESCE(sign_in_credential,'') FROM keyring_wrappers WHERE org_id=? AND user_id=? ORDER BY kind,id`, o.org, p.UserID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var w KeyringWrapperInfo
-			if err := rows.Scan(&w.ID, &w.Kind, &w.CredentialID); err != nil {
+			if err := rows.Scan(&w.ID, &w.Kind, &w.CredentialID, &w.SignInCredential); err != nil {
 				return err
 			}
 			out.Wrappers = append(out.Wrappers, w)
@@ -307,26 +312,34 @@ func (o *OrgStore) InitializeKeyring(p KeyringSession, version string, device, r
 func (o *OrgStore) KeyringWrapper(p KeyringSession, id, deviceHash string) (KeyringWrapper, error) {
 	var w KeyringWrapper
 	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
-		return tx.QueryRow(`SELECT id,kind,credential_id,sealed FROM keyring_wrappers WHERE org_id=? AND user_id=? AND id=?
- AND (kind<>'device' OR device_hash=?)`, o.org, p.UserID, id, deviceHash).Scan(&w.ID, &w.Kind, &w.CredentialID, &w.Sealed)
+		return tx.QueryRow(`SELECT id,kind,credential_id,COALESCE(sign_in_credential,''),sealed FROM keyring_wrappers WHERE org_id=? AND user_id=? AND id=?
+ AND (kind<>'device' OR device_hash=?)`, o.org, p.UserID, id, deviceHash).Scan(&w.ID, &w.Kind, &w.CredentialID, &w.SignInCredential, &w.Sealed)
 	})
 	return w, err
 }
 
 func (o *OrgStore) AddKeyringWrapper(p KeyringSession, version string, w KeyringWrapper, grant KeyringGrant, audit *AuditEvent) error {
 	return o.keyringTx(p, &grant, audit, func(tx *sql.Tx, _ time.Time) error {
-		if err := o.keyringVersionTx(tx, p.UserID, version); err != nil {
+		if err := o.wrapperRoomTx(tx, p.UserID, version); err != nil {
 			return err
-		}
-		var count int
-		if err := tx.QueryRow(`SELECT count(*) FROM keyring_wrappers WHERE org_id=? AND user_id=? AND kind<>'recovery'`, o.org, p.UserID).Scan(&count); err != nil {
-			return err
-		}
-		if count >= maxKeyringWrappers {
-			return ErrKeyringConflict
 		}
 		return o.insertKeyringWrapper(tx, p.UserID, w)
 	})
+}
+
+// wrapperRoomTx refuses another keyring version and one wrapper too many.
+func (o *OrgStore) wrapperRoomTx(tx *sql.Tx, user, version string) error {
+	if err := o.keyringVersionTx(tx, user, version); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRow(`SELECT count(*) FROM keyring_wrappers WHERE org_id=? AND user_id=? AND kind<>'recovery'`, o.org, user).Scan(&count); err != nil {
+		return err
+	}
+	if count >= maxKeyringWrappers {
+		return ErrKeyringConflict
+	}
+	return nil
 }
 
 // RevokeKeyringWrapper deletes a wrapper. With signOutOthers (hosted) and a device wrapper it also ends every

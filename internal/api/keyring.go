@@ -28,10 +28,13 @@ type keyringAccount struct {
 	grant store.KeyringGrant
 }
 
-type keyringHandler struct{ s *Server }
+type keyringHandler struct {
+	s  *Server
+	wh *WebAuthnHandler
+}
 
-func (s *Server) registerKeyring(mux *http.ServeMux) {
-	h := keyringHandler{s: s}
+func (s *Server) registerKeyring(mux *http.ServeMux, wh *WebAuthnHandler) {
+	h := keyringHandler{s: s, wh: wh}
 	read := s.middleware.RateLimit("keyring_read", 60, 2)
 	write := s.middleware.RateLimit("keyring_write", 30, 0.5)
 	for _, route := range []struct {
@@ -43,6 +46,8 @@ func (s *Server) registerKeyring(mux *http.ServeMux) {
 		{"POST " + keyringPath + "/wrappers", h.addWrapper},
 		{"GET " + keyringPath + "/wrappers/{id}", h.getWrapper},
 		{"DELETE " + keyringPath + "/wrappers/{id}", h.revokeWrapper},
+		{"POST " + dataPasskeyPath + "{id}/challenge", h.passkeyChallenge},
+		{"POST " + dataPasskeyPath + "{id}", h.confirmPasskey},
 		{"PUT " + keyringPath + "/recovery", h.rotateRecovery},
 		{"GET " + keyringPath + "/apps/{client}", h.getApp},
 		{"PUT " + keyringPath + "/apps/{client}", h.putApp},
@@ -59,21 +64,9 @@ func (s *Server) registerKeyring(mux *http.ServeMux) {
 	} {
 		handler := s.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
-			if user.Role != "user" {
-				client := r.PathValue("client")
-				if s.cfg.Tenancy != "multi" || (client != "" && client != "kycalendar") {
-					keyringError(w, store.ErrKeyringDenied)
-					return
-				}
-				eligible, err := s.store.KeyringEligible(sess.ID)
-				if err != nil {
-					keyringError(w, err)
-					return
-				}
-				if !eligible {
-					keyringError(w, store.ErrKeyringDenied)
-					return
-				}
+			if err := keyringRole(s.store, s.cfg.Tenancy == "multi", user, sess, r.PathValue("client")); err != nil {
+				keyringError(w, err)
+				return
 			}
 			if id := r.PathValue("id"); id != "" && !keyringID(id) {
 				keyringInvalid(w)
@@ -102,8 +95,26 @@ func (s *Server) registerKeyring(mux *http.ServeMux) {
 	mux.Handle("GET /api/keyring/app", read(http.HandlerFunc(h.appForToken)))
 }
 
+// keyringRole refuses an administrator the keyring, but for Calendar's dedicated ones on a
+// hosted server. client is the app whose key the route names, if any.
+func keyringRole(s *store.Store, multiTenant bool, user *store.User, sess *store.Session, client string) error {
+	if user.Role == "user" {
+		return nil
+	}
+	if !multiTenant || (client != "" && client != "kycalendar") {
+		return store.ErrKeyringDenied
+	}
+	eligible, err := s.KeyringEligible(sess.ID)
+	if err == nil && !eligible {
+		err = store.ErrKeyringDenied
+	}
+	return err
+}
+
 func keyringError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrPasskeyProof):
+		writeAPIError(w, http.StatusForbidden, "passkey_not_verified", "The passkey could not be verified. Try again.")
 	case errors.Is(err, sql.ErrNoRows):
 		writeAPIError(w, http.StatusNotFound, "not_found", "This keyring item is unavailable.")
 	case errors.Is(err, store.ErrKeyringDenied):
@@ -126,9 +137,13 @@ func keyringInvalid(w http.ResponseWriter) {
 }
 
 func keyringJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
+	return keyringJSONUpTo(w, r, 4096, dest)
+}
+
+func keyringJSONUpTo(w http.ResponseWriter, r *http.Request, limit int64, dest any) bool {
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && contentType == "application/json" {
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 		dec.DisallowUnknownFields()
 		if err = dec.Decode(dest); err == nil && errors.Is(dec.Decode(new(any)), io.EOF) {
 			return true
@@ -188,7 +203,11 @@ func keyringXwingPacket(v string) bool {
 }
 
 func keyringDeviceHash(r *http.Request) string {
-	raw := r.Header.Get("X-Ky-Keyring-Device")
+	return keyringCapabilityHash(r, "X-Ky-Keyring-Device")
+}
+
+func keyringCapabilityHash(r *http.Request, header string) string {
+	raw := r.Header.Get(header)
 	if keyringBase64(raw, 32, 32) == nil {
 		return ""
 	}
@@ -197,18 +216,34 @@ func keyringDeviceHash(r *http.Request) string {
 
 type keyringWrapperInput struct {
 	store.KeyringWrapperInfo
-	Sealed     string `json:"sealed"`
-	DeviceHash string `json:"device_hash"`
+	Sealed         string `json:"sealed"`
+	DeviceHash     string `json:"device_hash"`
+	CapabilityHash string `json:"capability_hash"`
 }
 
+// valid is for a wrapper that no sign-in passkey opens; validForPasskey for one that does.
 func (v keyringWrapperInput) valid() bool {
+	return v.CapabilityHash == "" && v.SignInCredential == "" && v.wellFormed()
+}
+
+// validForPasskey accepts a wrapper to link with a sign-in passkey. Which one, the server
+// decides: the input never names it.
+func (v keyringWrapperInput) validForPasskey() bool {
+	return v.Kind == "prf" && keyringHash(v.CapabilityHash) && v.SignInCredential == "" && v.wellFormed()
+}
+
+func keyringHash(v string) bool {
+	b, err := hex.DecodeString(v)
+	return err == nil && len(b) == 32 && hex.EncodeToString(b) == v
+}
+
+func (v keyringWrapperInput) wellFormed() bool {
 	if !keyringID(v.ID) || keyringBase64(v.Sealed, 60, 60) == nil {
 		return false
 	}
 	switch v.Kind {
 	case "device":
-		b, err := hex.DecodeString(v.DeviceHash)
-		return err == nil && len(b) == 32 && hex.EncodeToString(b) == v.DeviceHash && v.CredentialID == ""
+		return keyringHash(v.DeviceHash) && v.CredentialID == ""
 	case "recovery":
 		return v.DeviceHash == "" && v.CredentialID == ""
 	case "prf":
@@ -219,7 +254,7 @@ func (v keyringWrapperInput) valid() bool {
 }
 
 func (v keyringWrapperInput) value() store.KeyringWrapper {
-	return store.KeyringWrapper{KeyringWrapperInfo: v.KeyringWrapperInfo, Sealed: v.Sealed, DeviceHash: v.DeviceHash}
+	return store.KeyringWrapper{KeyringWrapperInfo: v.KeyringWrapperInfo, Sealed: v.Sealed, DeviceHash: v.DeviceHash, CapabilityHash: v.CapabilityHash}
 }
 
 func (h keyringHandler) audit(r *http.Request, action, target string) *audit.Pending {

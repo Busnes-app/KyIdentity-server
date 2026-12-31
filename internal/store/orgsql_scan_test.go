@@ -160,6 +160,9 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
 	"lastAudit":                               "platform: the newest audit row of the whole install, any org, dates one database against another",
+	"dataPasskeyIndex":                        "migration: one wrapper per sign-in passkey, over every org",
+	"passkeyLinksTx":                          "platform: a restore counts the passkeys that open data in the whole install",
+	"Store.DropPasskeyLinks":                  "platform: the operator command after a restore takes the links of the whole install",
 	"lastForeignHold":                         "platform: the restore fence's own rows, one per run of the operator command, whichever org holds them",
 	"Store.settleCarry":                       "platform: the operator command asks for the one audit row it wrote itself, by its new ID",
 	"Store.ReleaseIfBusy":                     "platform: the dispatcher hands back the event it claimed, by ID and claim token",
@@ -220,7 +223,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.HostedPasskeyInUse":  "pre-org sign-in page: whether any account on the server signs in with a passkey alone, names none",
 
 	"pairedAgainSQL":                                "pre-org registration: the spent code names its own user; the text also requires that user's organisation to be active",
-	"Store.CreateWebAuthnCredential":                "pre-org: the caller's own passkey, flagged from the caller's own users row by id",
+	"insertWebAuthnCredentialTx":                    "pre-org: the caller's own passkey, flagged from the caller's own users row by id",
 	"migrateMFAResetRequests":                       "migration: adds the table and columns, admin_since for every org's administrators",
 	"migrateMFAResetRequestsPostgres":               "migration: adds the table and columns, admin_since for every org's administrators",
 	"Store.copyAuditFacts":                          "platform: every start and housekeeping take erased people out of the audit rows of every live org, by the rows' unique ids",
@@ -295,6 +298,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.DeleteAlertsOlderThan":                   "platform: the alert worker over every org; each alert carries its org_id",
 	"Store.DeleteAuditEventsOlderThan":              "platform: audit retention over every org",
 	"Store.DeleteOldAuditFacts":                     "platform: housekeeping over every org",
+	"Store.DeleteOldPasskeyBrowsers":                "platform: housekeeping over every org",
 	"Store.DeleteDeliveredSyncEvents":               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.DeletePairedSystem":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.DeleteSCIMLink":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

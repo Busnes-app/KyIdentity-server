@@ -17,7 +17,7 @@ import (
 
 // KeyringAtRisk is one app key of the old database that the restored one doesn't hold, or holds
 // with other contents: what the app sealed with it opens only with the old key. With
-// AtRiskDeleteAgain it is an account instead, and ClientID is empty.
+// AtRiskDeleteAgain and AtRiskPasskeyLeft it is an account instead, and ClientID is empty.
 type KeyringAtRisk struct{ OrgID, UserID, ClientID, After string }
 
 // What becomes of an app key at risk once the keyrings are carried.
@@ -28,6 +28,8 @@ const (
 	// AtRiskDeleteAgain: the old database has the account as deleted or erased, the restored one
 	// has it live.
 	AtRiskDeleteAgain = "delete_again"
+	// AtRiskPasskeyLeft: a passkey that opened this person's data isn't in the restored database.
+	AtRiskPasskeyLeft = "passkey_left_out"
 )
 
 // KeyringCarryReport counts people, never names them.
@@ -39,6 +41,8 @@ type KeyringCarryReport struct {
 	NoAccount    int // made after the restore point: not in the restored database
 	OtherAccount int // the same ID, but not the same account
 	AppKeysLeft  int // app keys left out with their OAuth client
+	PasskeysLeft int // passkeys that opened the keyring and that the restored database doesn't have
+	PasskeyLinks int // passkeys that open data in the restored database after the carry
 	AtRisk       int // app keys at risk without the carry
 	DeleteAgain  int // accounts, with or without a keyring, that are live here and deleted in the old database
 }
@@ -71,7 +75,17 @@ type keyringRows struct {
 	apps     []keyringAppRow
 }
 
-type keyringWrapperRow struct{ id, kind, sealed, deviceHash, credentialID string }
+// signIn and capability are "" unless a sign-in passkey opens the wrapper.
+type keyringWrapperRow struct{ id, kind, sealed, deviceHash, credentialID, signIn, capability string }
+
+// signInPasskeys are the sign-in passkeys of a database by ID.
+type signInPasskeys map[string]struct{ user, credentialID string }
+
+// opens says that w needs no sign-in passkey, or that p's own is here.
+func (k signInPasskeys) opens(p keyringPerson, w keyringWrapperRow) bool {
+	c, here := k[w.signIn]
+	return w.signIn == "" || here && c.user == p.user && c.credentialID == w.credentialID
+}
 
 type keyringAppRow struct {
 	clientID string
@@ -159,13 +173,17 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 		if err != nil {
 			return carryReadError("restored", err)
 		}
+		passkeys, err := readSignInPasskeys(tx)
+		if err != nil {
+			return carryReadError("restored", err)
+		}
 		missing, err := missingClients(tx, from, to, opt.WithoutClients)
 		if err != nil {
 			return err
 		}
 		var atRisk []KeyringAtRisk
 		var changed []keyringPerson
-		if report, atRisk, changed, err = compareKeyrings(from, to, missing); err != nil {
+		if report, atRisk, changed, err = compareKeyrings(from, to, missing, passkeys); err != nil {
 			return err
 		}
 		if opt.AtRisk != nil {
@@ -303,7 +321,8 @@ func (s *Store) readCarrySource() (*keyringSnapshot, time.Time, error) {
 // lastAudit is the time of the newest audit row that isn't an operator's, a start's or the fence's own.
 func lastAudit(tx *sql.Tx) (time.Time, error) {
 	var at sql.NullTime
-	if err := tx.QueryRow(`SELECT MAX(created_at) FROM audit_events WHERE action NOT LIKE 'system.%' AND action NOT IN ('admin.replica_config_accepted',?)`, restoreOrgAction).Scan(&at); err != nil {
+	err := tx.QueryRow(`SELECT created_at FROM audit_events WHERE action NOT LIKE 'system.%' AND action NOT IN ('admin.replica_config_accepted',?) ORDER BY created_at DESC LIMIT 1`, restoreOrgAction).Scan(&at)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, err
 	}
 	held, err := lastForeignHold(tx)
@@ -394,6 +413,24 @@ func carryTarget(tx *sql.Tx, now databaseMark, lastUse time.Time) error {
 	return nil
 }
 
+func readSignInPasskeys(tx *sql.Tx) (signInPasskeys, error) {
+	rows, err := tx.Query(`SELECT id,user_id,credential_id FROM webauthn_credentials`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := signInPasskeys{}
+	for rows.Next() {
+		var id string
+		var c struct{ user, credentialID string }
+		if err := rows.Scan(&id, &c.user, &c.credentialID); err != nil {
+			return nil, err
+		}
+		all[id] = c
+	}
+	return all, rows.Err()
+}
+
 func readKeyringSnapshot(tx *sql.Tx) (*keyringSnapshot, error) {
 	snap := &keyringSnapshot{accounts: map[keyringPerson]keyringAccount{}, rings: map[keyringPerson]*keyringRows{}}
 	each := func(query string, dest []any, fn func() error) error {
@@ -437,8 +474,8 @@ func readKeyringSnapshot(tx *sql.Tx) (*keyringSnapshot, error) {
 		return nil, errors.New("a keyring row has no keyring")
 	}
 	var w keyringWrapperRow
-	if err := each(`SELECT org_id,user_id,id,kind,sealed,device_hash,credential_id FROM keyring_wrappers ORDER BY org_id,user_id,id`,
-		[]any{&p.org, &p.user, &w.id, &w.kind, &w.sealed, &w.deviceHash, &w.credentialID}, func() error {
+	if err := each(`SELECT org_id,user_id,id,kind,sealed,device_hash,credential_id,COALESCE(sign_in_credential,''),COALESCE(capability_hash,'') FROM keyring_wrappers ORDER BY org_id,user_id,id`,
+		[]any{&p.org, &p.user, &w.id, &w.kind, &w.sealed, &w.deviceHash, &w.credentialID, &w.signIn, &w.capability}, func() error {
 			r, err := ring()
 			if err == nil {
 				r.wrappers = append(r.wrappers, w)
@@ -530,10 +567,22 @@ func missingClients(tx *sql.Tx, from, to *keyringSnapshot, leave []string) (map[
 	return missing, nil
 }
 
+// linked counts the wrappers that a sign-in passkey opens.
+func (r *keyringRows) linked() (n int) {
+	for _, w := range r.wrappers {
+		if w.signIn != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // compareKeyrings decides person by person; changed are those whose rows from replace the ones
-// in to. It takes the app keys of missing clients out of from.
-func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report KeyringCarryReport, atRisk []KeyringAtRisk, changed []keyringPerson, err error) {
+// in to. It takes the app keys of missing clients out of from, and the wrappers of sign-in
+// passkeys that aren't among passkeys, the restored database's.
+func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool, passkeys signInPasskeys) (report KeyringCarryReport, atRisk []KeyringAtRisk, changed []keyringPerson, err error) {
 	report.InOld = len(from.rings)
+	var noPasskey []KeyringAtRisk
 	for p, theirs := range from.rings {
 		state := carryStateOf(from, to, p)
 		switch state {
@@ -569,6 +618,12 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report
 			continue
 		}
 		theirs.apps = kept
+		all := len(theirs.wrappers)
+		theirs.wrappers = slices.DeleteFunc(theirs.wrappers, func(w keyringWrapperRow) bool { return !passkeys.opens(p, w) })
+		if left := all - len(theirs.wrappers); left > 0 {
+			report.PasskeysLeft += left
+			noPasskey = append(noPasskey, KeyringAtRisk{OrgID: p.org, UserID: p.user, After: AtRiskPasskeyLeft})
+		}
 		if theirs.equal(mine) {
 			report.Unchanged++
 			continue
@@ -582,7 +637,16 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report
 			return report, nil, nil, refuseCarry("somebody has a keyring in the restored database and none in the old one. Is the old database really the later one?")
 		}
 	}
+	for p, rows := range to.rings {
+		if !slices.Contains(changed, p) {
+			report.PasskeyLinks += rows.linked()
+		}
+	}
+	for _, p := range changed {
+		report.PasskeyLinks += from.rings[p].linked()
+	}
 	report.AtRisk = len(atRisk)
+	atRisk = append(atRisk, noPasskey...)
 	for p, here := range to.accounts {
 		was, ok := from.accounts[p]
 		if !here.gone && !here.orgGone && (!ok || was.gone || was.orgGone) {
@@ -616,7 +680,7 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 		r := from.rings[p]
 		rings = append(rings, []any{p.org, p.user, r.version})
 		for _, w := range r.wrappers {
-			wrappers = append(wrappers, []any{p.org, p.user, w.id, w.kind, w.sealed, w.deviceHash, w.credentialID})
+			wrappers = append(wrappers, []any{p.org, p.user, w.id, w.kind, w.sealed, w.deviceHash, w.credentialID, nullIfEmpty(w.signIn), nullIfEmpty(w.capability)})
 		}
 		for _, k := range r.apps {
 			apps = append(apps, []any{p.org, p.user, k.clientID, k.version, k.sealed})
@@ -628,7 +692,7 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 		end    string
 	}{
 		{`INSERT INTO keyrings(org_id,user_id,version) VALUES `, rings, ` ON CONFLICT (org_id,user_id) DO UPDATE SET version=excluded.version`},
-		{`INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id) VALUES `, wrappers, ``},
+		{`INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id,sign_in_credential,capability_hash) VALUES `, wrappers, ``},
 		{`INSERT INTO keyring_app_keys(org_id,user_id,client_id,key_version,sealed) VALUES `, apps, ``},
 	} {
 		for chunk := range slices.Chunk(t.rows, 500) {
@@ -649,7 +713,7 @@ func carryAudit(audit *AuditEvent, r KeyringCarryReport) error {
 		}
 	}
 	for name, n := range map[string]int{"carried": r.Carried, "unchanged": r.Unchanged, "deleted": r.Deleted, "noAccount": r.NoAccount,
-		"otherAccount": r.OtherAccount, "appKeysLeftOut": r.AppKeysLeft, "appKeysAtRisk": r.AtRisk, "deleteAgain": r.DeleteAgain} {
+		"otherAccount": r.OtherAccount, "appKeysLeftOut": r.AppKeysLeft, "passkeysLeftOut": r.PasskeysLeft, "passkeysForData": r.PasskeyLinks, "appKeysAtRisk": r.AtRisk, "deleteAgain": r.DeleteAgain} {
 		details[name] = n
 	}
 	body, err := json.Marshal(details)

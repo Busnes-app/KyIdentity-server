@@ -267,7 +267,8 @@ Shared: `KYIDENTITY_ISSUER_URL`, the secret and encryption keys, the RSA signing
 `KYIDENTITY_BACKUP_DEPOSIT_INTERVAL`, `KYIDENTITY_BACKUP_ALLOW_PRIVATE_RECOVERY`,
 `KYIDENTITY_ATTESTATION_STATUS_URL`, the content of `KYIDENTITY_ATTESTATION_EXTRA_ROOTS`,
 `KYIDENTITY_KYAUTH_CERT_SHA256`, `KYIDENTITY_APPATTEST_APP_IDS` and `_ALLOW_DEVELOPMENT`,
-`KYIDENTITY_TENANCY`, `KYIDENTITY_POW`, `KYIDENTITY_POW_BASE`, `KYIDENTITY_POW_CEILING`, `KYIDENTITY_POW_BUSY`, `KYIDENTITY_POW_SPRAY`, `KYIDENTITY_LEGACY_PASSWORDS` and `KYIDENTITY_LEGACY_PASSWORD_UNTIL`. With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
+`KYIDENTITY_TENANCY`, `KYIDENTITY_POW`, `KYIDENTITY_POW_BASE`, `KYIDENTITY_POW_CEILING`, `KYIDENTITY_POW_BUSY`, `KYIDENTITY_POW_SPRAY`, `KYIDENTITY_LEGACY_PASSWORDS`, `KYIDENTITY_LEGACY_PASSWORD_UNTIL` and `KYIDENTITY_DATA_PASSKEYS_ENABLED`
+([Data passkeys](KEYRING.md#data-passkeys)). With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
 order), `KYIDENTITY_FORWARDED_HEADER`, `KYIDENTITY_PLATFORM_EVENTS_URL`, `KYIDENTITY_SIGNUP_URL`,
 `KYIDENTITY_DKIM_SUFFIX`, `KYIDENTITY_MAIL_CELLS`, `KYIDENTITY_ORG_OFFICE_NETWORKS`, `KYIDENTITY_OFFICE_EDGE_CIDRS` and the public halves of the
 keys in `KYIDENTITY_PURGE_KEYS_FILE`. The format of `KYIDENTITY_MAIL_CELLS` is in
@@ -979,7 +980,9 @@ is [docs/RESTORE.md](RESTORE.md).
 After a database was restored with other tools, `kyidentity fence-restored-database` makes it safe to
 start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)), and
 `kyidentity carry-keyrings` then copies people's keyrings from the database before the restore
-([RESTORE.md](RESTORE.md#carry-the-keyrings-over)).
+([RESTORE.md](RESTORE.md#carry-the-keyrings-over)). `kyidentity fence-restored-database
+--drop-passkey-links` stops every passkey from opening data, if removed ones may be back
+([RESTORE.md](RESTORE.md#passkeys-that-open-data)).
 
 On PostgreSQL replicas, `kyidentity accept-replica-config` records a deliberate change to a
 shared setting once every replica has it; see

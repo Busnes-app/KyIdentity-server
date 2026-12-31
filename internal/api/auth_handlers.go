@@ -596,6 +596,14 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		ProvenHostedPasskey:    hostedPasskeyID,
 		Org:                    user.Org(),
 	}
+	var browser passkeyBrowser
+	if evidence.PasskeyID != "" {
+		if browser, err = passkeyBrowserFrom(r); err != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
+		}
+		sess.PasskeyBrowser = browser.hash(user.ID)
+	}
 	// A full proof clears the address's failed sign-ins (ClearFailedLogins), and the
 	// sign-in's audit row commits with the session.
 	success := h.audit.Prepare("auth.login_success", user.ID, user.Username, user.ID, "user", ip, ua, "success", nil)
@@ -652,6 +660,10 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		HttpOnly: true,
 		Secure:   h.requireSecureCookie(r),
 	})
+
+	if sess.PasskeyBrowserRecorded {
+		browser.remember(w)
+	}
 
 	// Rebind the CSRF token to the new session; one issued before login belongs to nobody.
 	http.SetCookie(w, &http.Cookie{

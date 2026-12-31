@@ -76,7 +76,14 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 	if _, err := fence(t, confirm...); !refusedWith(err, "1 other sessions") {
 		t.Fatal(err)
 	}
+	otherSessions = func(*store.Store, string) (int, error) { return 0, nil } // a server with another login
+	for _, args := range [][]string{{"--drop-passkey-links"}, {"--remove-passkey", "a"}} {
+		if _, err := fence(t, append(confirm, args...)...); !refusedWith(err, "1 other sessions use this database. Stop") {
+			t.Fatal(args, err)
+		}
+	}
 	sessions = 0
+	otherSessions = anySessions
 	for name, c := range map[string]struct {
 		args []string
 		want string
@@ -86,6 +93,14 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 		"an address in the reason": {[]string{"--confirm", "localhost", "--reason", "asked by a@example.test"}, "needs --reason"},
 		"an argument":              {[]string{"now"}, "check the options"},
 		"again and not a restore":  {[]string{"--again", "--not-a-restore"}, "check the options"},
+		"links and again":          {[]string{"--drop-passkey-links", "--again"}, "check the options"},
+		"links and not a restore":  {[]string{"--drop-passkey-links", "--not-a-restore"}, "check the options"},
+		"links and one passkey":    {[]string{"--drop-passkey-links", "--remove-passkey", "a"}, "check the options"},
+		"one passkey and again":    {[]string{"--remove-passkey", "a", "--again"}, "check the options"},
+		"an unknown passkey":       {[]string{"--remove-passkey", "a", "--confirm", "localhost", "--reason", "restore"}, "no passkey with that ID"},
+		"links without a reason":   {[]string{"--drop-passkey-links", "--confirm", "localhost"}, "needs --reason"},
+		"a trial run of links":     {[]string{"--drop-passkey-links"}, "nothing was changed"},
+		"links are not the fence":  {[]string{"--drop-passkey-links", "--confirm", "id.example.test", "--reason", "restore"}, "this is localhost"},
 		"a trial run":              {nil, "nothing was changed"},
 		"a trial run of accepting": {[]string{"--not-a-restore"}, "nothing was changed"},
 	} {
@@ -185,6 +200,9 @@ func testFenceOlderSchema(t *testing.T, raw *sql.DB) {
 
 	if _, err := fence(t); !refusedWith(err, "schema of an older release") || !refusedWith(err, "nothing was changed in the database") {
 		t.Fatal("trial run:", err)
+	}
+	if _, err := fence(t, "--drop-passkey-links", "--confirm", "localhost", "--reason", "copied file"); !refusedWith(err, "without --drop-passkey-links or --remove-passkey first") {
+		t.Fatal("links in an older schema:", err)
 	}
 	if versions() != before || sessions() != 1 || count(`SELECT COUNT(*) FROM system_settings WHERE key='`+store.DatabaseMarkSetting+`'`) != 0 {
 		t.Fatal("the trial run changed the database")
@@ -410,5 +428,63 @@ func TestFenceRestoredDatabaseOnSQLite(t *testing.T) {
 	}
 	if err := checkDatabaseMark(s, t.Logf); err != nil {
 		t.Fatal(err)
+	}
+
+	// A copy with a passkey that opens data: the fence says so, and the switch ends that alone.
+	const userID = "3f0f9f6e-1f7a-4d0e-9d55-0d5c1f1b7a11"
+	if err := s.DefaultOrg().CreateUser(&store.User{ID: userID, Username: "holder", Email: "holder@x.test", Role: "user", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateWebAuthnCredential(&store.WebAuthnCredential{ID: "passkey", UserID: userID, CredentialID: "credential", PublicKeySPKI: "spki", Name: "Key"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path+"?_timezone=UTC&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for _, q := range []string{
+		`INSERT INTO keyrings(org_id,user_id,version) SELECT org_id,id,'version-one' FROM users WHERE id='` + userID + `'`,
+		`INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id,sign_in_credential,capability_hash)
+ SELECT org_id,id,'w','prf','` + strings.Repeat("s", 80) + `','','credential','passkey','` + strings.Repeat("c", 64) + `' FROM users WHERE id='` + userID + `'`,
+		`INSERT INTO audit_events(id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES('a1','','','auth.login','','','','','success','{}','2026-12-24 10:00:00+00:00')`,
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	count := func(q string) (n int) {
+		t.Helper()
+		if err := raw.QueryRow(q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	links := func() int { return count(`SELECT COUNT(*) FROM keyring_wrappers`) }
+	drop := []string{"--drop-passkey-links"}
+	if out, err := fence(t, drop...); !refusedWith(err, "nothing was changed") || !strings.Contains(out, "would stop opening data: 1.") || links() != 1 {
+		t.Fatal("trial run:", out, err)
+	}
+	if out, err := fence(t, append(confirm, "--again")...); err != nil || links() != 1 || !strings.Contains(out, "is from 2026-12-24T10:00:00Z") ||
+		!strings.Contains(out, "Passkeys that also open data: 1.") || !strings.Contains(out, "--drop-passkey-links") {
+		t.Fatal("fence:", out, err)
+	}
+	fences := count(`SELECT COUNT(*) FROM audit_events WHERE action='system.restored'`)
+	if out, err := fence(t, append(confirm, drop...)...); err != nil || links() != 0 || !strings.Contains(out, "no longer open data: 1.") || !strings.Contains(out, "not the fence") {
+		t.Fatal("switch:", out, err)
+	}
+	if count(`SELECT COUNT(*) FROM webauthn_credentials`) != 1 || count(`SELECT COUNT(*) FROM audit_events WHERE action='system.restored'`) != fences ||
+		count(`SELECT COUNT(*) FROM audit_events WHERE action='system.passkey_links_dropped' AND details_json LIKE '%"passkeysForData":1%' AND details_json LIKE '%copied file%'`) != 1 {
+		t.Fatal("the switch did more or less than drop the link and say so")
+	}
+	if out, err := fence(t, "--remove-passkey", "passkey"); !refusedWith(err, "nothing was changed") || !strings.Contains(out, "can be removed") {
+		t.Fatal("trial removal:", out, err)
+	}
+	if out, err := fence(t, append(confirm, "--remove-passkey", "passkey")...); err != nil || count(`SELECT COUNT(*) FROM webauthn_credentials`) != 0 ||
+		count(`SELECT COUNT(*) FROM audit_events WHERE action='system.passkey_removed' AND target_id='`+userID+`' AND details_json LIKE '%"credentialRecordId":"passkey"%'`) != 1 {
+		t.Fatal("removal:", out, err)
+	}
+	if out, err := fence(t, append(confirm, "--again")...); err != nil || !strings.Contains(out, "Passkeys that also open data: 0.") || strings.Contains(out, "--drop-passkey-links") {
+		t.Fatal("fence without links:", out, err)
 	}
 }

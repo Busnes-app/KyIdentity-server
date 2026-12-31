@@ -30,7 +30,8 @@ const carryUsage = "Usage: kyidentity carry-keyrings [--at-risk FILE] [--without
 	"  --reason TEXT        why, for the audit log: no names, 3 to 100 letters, digits and . _ : / # -\n" +
 	"  --at-risk FILE       write the app keys the restored database lacks to a new file: organisation,\n" +
 	"                       user and client IDs, and what becomes of each; and the accounts that\n" +
-	"                       are here again and have to be deleted again\n" +
+	"                       are here again and have to be deleted again, or whose passkey for\n" +
+	"                       their data the restored database lacks\n" +
 	"  --without-client ID  leave out the app keys of a client the restored database doesn't have\n"
 
 func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
@@ -143,13 +144,16 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 	}
 	fmt.Fprintf(out, "People with a keyring in the old database: %d\n%s: %d\nAlready the same: %d\n"+
 		"Left out, deleted since or waiting to be: %d\nLeft out, no account in the restored database: %d\nLeft out, another account with the same ID: %d\n"+
-		"App keys left out with their client: %d\nApp keys the restored database lacked: %d\nAccounts deleted since that are here again: %d\n",
-		report.InOld, verb, report.Carried, report.Unchanged, report.Deleted, report.NoAccount, report.OtherAccount, report.AppKeysLeft, report.AtRisk, report.DeleteAgain)
+		"App keys left out with their client: %d\nPasskeys for data left out, not in the restored database: %d\nApp keys the restored database lacked: %d\nAccounts deleted since that are here again: %d\nPasskeys that open data after this: %d\n",
+		report.InOld, verb, report.Carried, report.Unchanged, report.Deleted, report.NoAccount, report.OtherAccount, report.AppKeysLeft, report.PasskeysLeft, report.AtRisk, report.DeleteAgain, report.PasskeyLinks)
 	if dryRun {
 		return fmt.Errorf("%w. To do it, add --confirm %s --reason TEXT", errCarryTrial, host.Hostname())
 	}
 	if report.DeleteAgain > 0 {
 		fmt.Fprintln(out, "Let nobody but administrators in until the accounts that are here again are deleted again. --at-risk lists them, also in another run before the first start.")
+	}
+	if report.PasskeyLinks > 0 {
+		fmt.Fprintln(out, "After a break-in, or without the old activity log, run `kyidentity fence-restored-database --drop-passkey-links` before you start a server, also if you ran it before this (docs/RESTORE.md, Passkeys that open data).")
 	}
 	fmt.Fprintln(out, "Done. Start the servers and continue in docs/RESTORE.md.")
 	return nil

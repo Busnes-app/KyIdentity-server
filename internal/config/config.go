@@ -211,6 +211,10 @@ type Config struct {
 	// EraseEarlierDeletions is KYIDENTITY_ERASE_EARLIER_DELETIONS (default false): also erase the
 	// data of people deleted before schema version 71. Only a hosted server has any.
 	EraseEarlierDeletions bool
+	// DataPasskeysEnabled is KYIDENTITY_DATA_PASSKEYS_ENABLED (default false): a sign-in passkey may
+	// also open the keyring (docs/KEYRING.md). On only while no server older than schema
+	// version 88 runs, and off before going back to one: that server records no browser.
+	DataPasskeysEnabled bool
 	// OrgOfficeNetworks is KYIDENTITY_ORG_OFFICE_NETWORKS (on/off, default off): customer
 	// office networks (docs/OFFICE-NETWORKS.md), multi-tenant only. Off is the kill switch:
 	// declared ranges are kept but nothing matches them and no route accepts a new one.
@@ -635,6 +639,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	dataPasskeysEnabled, err := loadBool("KYIDENTITY_DATA_PASSKEYS_ENABLED")
+	if err != nil {
+		return nil, err
+	}
 	orgOfficeNetworks, officeEdge, err := loadOfficeNetworks(tenancy)
 	if err != nil {
 		return nil, err
@@ -711,6 +719,7 @@ func Load() (*Config, error) {
 		PlatformPortalClientID:     platformPortalClient,
 		TerminationGrantsEnabled:   terminationGrantsEnabled,
 		EraseEarlierDeletions:      eraseEarlierDeletions,
+		DataPasskeysEnabled:        dataPasskeysEnabled,
 		OrgOfficeNetworks:          orgOfficeNetworks,
 		OfficeEdgeCIDRs:            officeEdge,
 		HostedSMTP:                 hostedSMTP,

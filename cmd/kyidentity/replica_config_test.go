@@ -163,6 +163,7 @@ func TestReplicaConfigRefusesADifferentSharedSetting(t *testing.T) {
 		"KYIDENTITY_POW_BUSY":                      "90000",
 		"KYIDENTITY_POW_SPRAY":                     "40",
 		"KYIDENTITY_LEGACY_PASSWORDS":              "reset",
+		"KYIDENTITY_DATA_PASSKEYS_ENABLED":         "true",
 		"KYIDENTITY_LEGACY_PASSWORD_UNTIL":         "2027-01-15",
 	}
 	// The table covers every field the record holds, the encryption key aside, and

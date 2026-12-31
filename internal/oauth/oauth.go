@@ -276,7 +276,8 @@ func (e *Engine) CreateAuthorizationCodeWithNonce(clientID, sessionID, redirectU
 }
 
 func (e *Engine) CreateAuthorizationCodeForInteraction(clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string) (string, error) {
-	return e.CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI, scope, challenge, method, nonce, requirements, interactionHash, store.KeyringClaim{})
+	code, _, err := e.CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI, scope, challenge, method, nonce, requirements, interactionHash, store.KeyringClaim{})
+	return code, err
 }
 
 // CodePreload carries already-loaded authorization context into CreateKeyringAuthorizationCodeFor
@@ -291,31 +292,32 @@ type CodePreload struct {
 
 // CreateKeyringAuthorizationCode is CreateAuthorizationCodeForInteraction for a keyring
 // handoff: the code remembers the server-derived claim its ID token will carry.
-func (e *Engine) CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string, keyring store.KeyringClaim) (string, error) {
+// It returns that claim as stored: evidence that no longer held there delivers nothing.
+func (e *Engine) CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string, keyring store.KeyringClaim) (string, store.KeyringClaim, error) {
 	return e.CreateKeyringAuthorizationCodeFor(CodePreload{}, clientID, sessionID, redirectURI, scope, challenge, method, nonce, requirements, interactionHash, keyring)
 }
 
 // CreateKeyringAuthorizationCodeFor is CreateKeyringAuthorizationCode using any preloaded
 // client, session, policy or export-only flag supplied by the caller.
-func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string, keyring store.KeyringClaim) (string, error) {
+func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string, keyring store.KeyringClaim) (string, store.KeyringClaim, error) {
 	client := pre.Client
 	if client == nil || client.ID != clientID {
 		var err error
 		client, err = e.store.GetOAuthClientByID(clientID)
 		if err != nil {
-			return "", err
+			return "", store.KeyringClaim{}, err
 		}
 	}
 	if client == nil || !client.Enabled {
-		return "", store.ErrOAuthClientDisabled
+		return "", store.KeyringClaim{}, store.ErrOAuthClientDisabled
 	}
 	if !e.ValidateRedirectURI(client, redirectURI) {
-		return "", store.ErrInvalidRedirectURI
+		return "", store.KeyringClaim{}, store.ErrInvalidRedirectURI
 	}
 
 	// S256 PKCE for every client: a client secret does not stop an injected code (RFC 9700 2.1.1).
 	if challenge == "" || method != "S256" {
-		return "", fmt.Errorf("PKCE with S256 is required, got method %q", method)
+		return "", store.KeyringClaim{}, fmt.Errorf("PKCE with S256 is required, got method %q", method)
 	}
 
 	session := pre.Session
@@ -323,11 +325,11 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 		var err error
 		session, err = e.store.GetSessionByID(sessionID)
 		if err != nil {
-			return "", err
+			return "", store.KeyringClaim{}, err
 		}
 	}
 	if session == nil {
-		return "", errors.New("active session required")
+		return "", store.KeyringClaim{}, errors.New("active session required")
 	}
 	var policy store.AppAuthenticationPolicy
 	if pre.Policy != nil {
@@ -336,7 +338,7 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 		var err error
 		policy, err = e.store.ClientAuthenticationPolicy(clientID)
 		if err != nil {
-			return "", err
+			return "", store.KeyringClaim{}, err
 		}
 	}
 	requirements = requirements.WithAppPolicy(policy)
@@ -344,7 +346,7 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 		requirements.Fresh = false
 	}
 	if !requirements.Satisfied(session.AuthenticationEvidence, time.Now().UTC()) {
-		return "", store.ErrAppAuthentication
+		return "", store.KeyringClaim{}, store.ErrAppAuthentication
 	}
 	var exportOnly bool
 	if e.multiTenant && session.ID != "" {
@@ -354,7 +356,7 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 			var err error
 			exportOnly, err = e.exportOnly(session.ID)
 			if err != nil {
-				return "", err
+				return "", store.KeyringClaim{}, err
 			}
 		}
 	}
@@ -363,7 +365,7 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 	}
 	rawCode, err := crypto.GenerateRandomHex(32)
 	if err != nil {
-		return "", err
+		return "", store.KeyringClaim{}, err
 	}
 
 	item := &store.AuthorizationCode{
@@ -388,9 +390,9 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 		item.AuthenticationExpiresAt = &until
 	}
 	if err := e.store.CreateAuthorizationCode(item); err != nil {
-		return "", err
+		return "", store.KeyringClaim{}, err
 	}
-	return rawCode, nil
+	return rawCode, item.Keyring, nil
 }
 
 type TokenResponse struct {

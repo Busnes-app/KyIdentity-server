@@ -38,7 +38,7 @@ auth.password_reset_requested auth.recovery_requested auth.step_up auth.step_up_
 custom_domain.* device.* device_grant.approved device_grant.code_rejected device_grant.denied device_grant.issued
 device_grant.redeemed directory.* forward.*
 group. group.deleted group.membership_expiry_failed group.updated hr. hr.mailbox.reserve installer.*
-keyring. keyring.app_key_provisioned keyring.initialized keyring.transfer_*
+keyring. keyring.app_key_provisioned keyring.initialized keyring.opened_with_passkey keyring.transfer_*
 mfa.* oauth.* onboarding.* org.*
 platform. platform.activation_link_captured platform.email_checked platform.events_secret_set platform.holder_apps_assigned
 platform.holder_apps_backfilled platform.invite_delivery platform.member_invite_resent platform.members_listed platform.notice_delivery

@@ -74,7 +74,7 @@ func carryRows(t *testing.T, s *Store, u *User) string {
 	t.Helper()
 	var out string
 	if err := s.db.QueryRow(`SELECT COALESCE((SELECT version FROM keyrings WHERE user_id=?),'none')
- || COALESCE((SELECT string_agg(id||kind||sealed||device_hash||credential_id, ',' ORDER BY id) FROM keyring_wrappers WHERE user_id=?),'')
+ || COALESCE((SELECT string_agg(id||kind||sealed||device_hash||credential_id||COALESCE(sign_in_credential,'')||COALESCE(capability_hash,''), ',' ORDER BY id) FROM keyring_wrappers WHERE user_id=?),'')
  || COALESCE((SELECT string_agg(client_id||key_version||sealed, ',' ORDER BY client_id) FROM keyring_app_keys WHERE user_id=?),'')`, u.ID, u.ID, u.ID).Scan(&out); err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +233,106 @@ func TestCarryKeyringsAfterARestore(t *testing.T) {
 	again.Carried, again.Unchanged, again.AtRisk = 0, 3, 1
 	done := f.state(t)
 	if got, err := f.carry(KeyringCarryOptions{}); err != nil || got != again || f.state(t) != done || f.audits(t) != 1 {
+		t.Fatalf("second run: %+v, %v", got, err)
+	}
+}
+
+// A passkey that opens data is carried with its link only if the restored database has that very
+// passkey for that person. One removed after the backup is there again and opens nothing.
+func TestCarryKeyringsWithDataPasskeys(t *testing.T) {
+	t.Parallel()
+	_, create := carryDatabases(t)
+	open := func(dbURL string) *Store {
+		t.Helper()
+		s, err := NewPostgres(dbURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	link := func(s *Store, c *WebAuthnCredential) {
+		t.Helper()
+		w := opensWith(c)
+		carryExec(t, s, `INSERT INTO keyring_wrappers(org_id,user_id,id,kind,sealed,device_hash,credential_id,sign_in_credential,capability_hash) VALUES (?,?,?,'prf',?,'',?,?,?)`,
+			DefaultOrgID, c.UserID, w.ID, w.Sealed, w.CredentialID, c.ID, w.CapabilityHash)
+	}
+	name, oldURL := create("template0")
+	before := open(oldURL)
+	people, passkeys := map[string]*User{}, map[string]*WebAuthnCredential{}
+	for _, who := range []string{"kept", "linked", "removed", "added", "another", "swapped"} {
+		people[who] = createTestUserNamed(t, before, who)
+		carryRing(t, before, people[who], "a")
+		passkeys[who] = testPasskey(t, before, people[who].ID)
+	}
+	for _, who := range []string{"kept", "removed"} {
+		link(before, passkeys[who])
+	}
+	if err := before.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, restoredURL := create(name) // the restore point
+	old, restored := open(oldURL), open(restoredURL)
+
+	link(old, passkeys["linked"])
+	carryExec(t, old, `DELETE FROM webauthn_credentials WHERE id=?`, passkeys["removed"].ID)
+	for range 2 {
+		link(old, testPasskey(t, old, people["added"].ID))
+	}
+	// The same ID, but another passkey, or another person's.
+	link(old, passkeys["another"])
+	carryExec(t, restored, `UPDATE webauthn_credentials SET credential_id='another' WHERE id=?`, passkeys["another"].ID)
+	link(old, passkeys["swapped"])
+	carryExec(t, restored, `UPDATE webauthn_credentials SET user_id=? WHERE id=?`, people["kept"].ID, passkeys["swapped"].ID)
+
+	links := func(s *Store, who string) int {
+		t.Helper()
+		return countRows(t, s, `SELECT COUNT(*) FROM keyring_wrappers WHERE user_id='`+people[who].ID+`' AND sign_in_credential IS NOT NULL`)
+	}
+	report, err := restored.FenceRestoredDatabase(fenceAudit(), false, false, true)
+	if err != nil || report.PasskeyLinks != 2 || links(restored, "removed") != 1 {
+		t.Fatalf("fence: %+v, %v", report, err)
+	}
+	want := KeyringCarryReport{InOld: 6, Carried: 2, Unchanged: 4, PasskeysLeft: 4, PasskeyLinks: 2}
+	var list []KeyringAtRisk
+	if got, err := restored.CarryKeyrings(old, carryAuditRow(), KeyringCarryOptions{DryRun: true}); err != nil || got != want {
+		t.Fatalf("trial run: %+v, %v", got, err)
+	}
+	audit := carryAuditRow()
+	if got, err := restored.CarryKeyrings(old, audit, KeyringCarryOptions{AtRisk: func(l []KeyringAtRisk) error { list = l; return nil }}); err != nil || got != want {
+		t.Fatalf("carry: %+v, %v", got, err)
+	}
+	left := map[string]bool{}
+	for _, k := range list {
+		if k.After != AtRiskPasskeyLeft || k.ClientID != "" {
+			t.Fatalf("at risk: %+v", k)
+		}
+		left[k.UserID] = true
+	}
+	if len(list) != 3 || !left[people["added"].ID] || !left[people["another"].ID] || !left[people["swapped"].ID] {
+		t.Fatalf("at risk: %+v", list)
+	}
+	if !strings.Contains(audit.DetailsJSON, `"passkeysLeftOut":4`) {
+		t.Fatal(audit.DetailsJSON)
+	}
+	for _, who := range []string{"kept", "linked", "removed"} {
+		if got := carryRows(t, restored, people[who]); got != carryRows(t, old, people[who]) {
+			t.Errorf("%s: not the old database's keyring", who)
+		}
+	}
+	for who, n := range map[string]int{"kept": 1, "linked": 1, "removed": 0, "added": 0, "another": 0, "swapped": 0} {
+		if got := links(restored, who); got != n {
+			t.Errorf("%s: %d linked, not %d", who, got, n)
+		}
+		if got := countRows(t, restored, `SELECT COUNT(*) FROM keyring_wrappers WHERE user_id='`+people[who].ID+`' AND sign_in_credential IS NULL`); got != 3 {
+			t.Errorf("%s: %d other wrappers", who, got)
+		}
+	}
+	if countRows(t, restored, `SELECT COUNT(*) FROM webauthn_credentials WHERE id='`+passkeys["removed"].ID+`'`) != 1 {
+		t.Error("the removed passkey should still sign in after a restore")
+	}
+	want.Carried, want.Unchanged = 0, 6
+	if got, err := restored.CarryKeyrings(old, carryAuditRow(), KeyringCarryOptions{}); err != nil || got != want {
 		t.Fatalf("second run: %+v, %v", got, err)
 	}
 }

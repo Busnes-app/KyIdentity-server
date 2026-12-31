@@ -161,7 +161,7 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	refused("a client that is there", "--without-client notes", append(confirm, "--without-client", "notes")...)
 
 	out, err := carry(t, "--at-risk", list)
-	if !refusedWith(err, "trial run") || !strings.Contains(out, "To carry over: 1\n") || !strings.Contains(out, "lacked: 1\n") || carried() != 0 {
+	if !refusedWith(err, "trial run") || !strings.Contains(out, "To carry over: 1\n") || !strings.Contains(out, "lacked: 1\n") || !strings.Contains(out, "not in the restored database: 0\n") || !strings.Contains(out, "open data after this: 0\n") || carried() != 0 {
 		t.Fatalf("trial run: %q, %v", out, err)
 	}
 	info, err := os.Stat(list)
@@ -197,7 +197,7 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	carryKeyrings = (*store.Store).CarryKeyrings
 
 	out, err = carry(t, confirm...)
-	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "here again: 1\nLet nobody") || !strings.Contains(out, "Done.") || carried() != 1 {
+	if err != nil || !strings.Contains(out, "Carried over: 1\n") || !strings.Contains(out, "here again: 1\nPasskeys that open data after this: 0\nLet nobody") || !strings.Contains(out, "Done.") || carried() != 1 {
 		t.Fatalf("carry: %q, %v", out, err)
 	}
 	for _, secret := range []string{userID, "carried@", version, sealed, store.DefaultOrgID} {

@@ -66,6 +66,7 @@ var replicaShared = map[string]string{
 	"PoWSpray":                   "KYIDENTITY_POW_SPRAY",
 	"LegacyMode":                 "KYIDENTITY_LEGACY_PASSWORDS",
 	"LegacyUntil":                "KYIDENTITY_LEGACY_PASSWORD_UNTIL",
+	"DataPasskeysEnabled":        "KYIDENTITY_DATA_PASSKEYS_ENABLED",
 }
 
 // Proxy trust, PlatformEventsURL, SignupURL, TerminationGrantsEnabled, OrgOfficeNetworks, OfficeEdgeCIDRs, HostedSMTP, DKIMSuffix, MailCells, SMSSender, RecoveryTextsPerDay, Verify, Email and PurgeKeys (its public halves) are compared only in multi-tenant mode.
@@ -143,6 +144,7 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 		{f["PoWSpray"], strconv.Itoa(c.PoWSpray)},
 		{f["LegacyMode"], c.LegacyMode},
 		{f["LegacyUntil"], c.LegacyUntil},
+		{f["DataPasskeysEnabled"], b(c.DataPasskeysEnabled)},
 	}
 	if c.Tenancy == "multi" {
 		// Replicas that disagree on proxy trust key one client's lockouts differently, and
