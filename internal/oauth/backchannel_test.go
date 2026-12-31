@@ -286,6 +286,10 @@ func TestBackchannelDeliverySaysRestored(t *testing.T) {
 			t.Fatalf("posted token: %v", c)
 		}
 	}
+	// The restore's logout of the whole person keeps its reason, and either could go first.
+	if _, err := raw.Exec(`DELETE FROM logout_deliveries WHERE sid=''`); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.DefaultOrg().RevokeUserAccess(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -31,7 +31,8 @@ const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] 
 	"                    then not told that a restore ended the sign-ins, so browsers delete their\n" +
 	"                    keys, and KyMessages messages that aren't in the key backup yet can be\n" +
 	"                    lost. Not a normal step: close the sessions instead. Every KyIdentity\n" +
-	"                    server has to be stopped all the same: it would go on writing\n"
+	"                    server has to be stopped all the same: it would go on\n" +
+	"                    writing to this database\n"
 
 // otherSessions is a variable because tests share one database.
 var otherSessions = (*store.Store).OtherSessions
