@@ -1025,6 +1025,35 @@ authentication, rate limit and `no-store`; multi-tenant only.
   display-only. Either way it is a display figure, never a write check. Use the report's
   grant for that.
 
+### One person now: `GET /api/suite/standing?org=&sub=`
+
+What holds at this moment for one person of one organisation, for a server that must decide now
+and can't wait for a webhook or its next poll. Same authentication and `no-store`; multi-tenant
+only. It has its own limit per client (500 burst, 50 a second), inside the client's shared one.
+
+```json
+{"org_active": true, "org_held": false, "person_active": true, "may_open": true, "org_admin": false}
+```
+
+- `org_active`: the organisation is open. `org_held`: a KyIdentity restore holds it until staff
+  release it. `person_active`: the account is active and hasn't ended. `may_open`: the person may
+  open the calling app, and the organisation is open. It is `false` while the person must choose a
+  new password, hasn't set up a two-step sign-in that is required and whose deadline has passed,
+  or lacks the second factor or passkey the calling app itself requires (one their organisation
+  permits); a sign-in that is only good for an export doesn't count. `org_admin`: the person is an
+  active administrator of this organisation. In a customer organisation that is the account
+  holder, in the staff organisation a KyIdentity administrator.
+- `200` always has exactly these five booleans, read together from the database, never from a cache.
+- `person_active`, `may_open` and `org_admin` are `false`, all three and with no further word, for
+  a person who is unknown, erased or in another organisation. A closed organisation the app serves
+  is `200` with `org_active` and `may_open` `false`.
+- `404 {"error":"unknown_org"}` for an organisation that doesn't exist or that `/api/suite/orgs`
+  doesn't list for the app. `400 {"error":"invalid_request"}` unless there is exactly one `org` and
+  one `sub`. `503` when it can't be read: never `false` values.
+- **Callers must fail closed.** Only a complete `200` is an answer. Without one, allow nothing: not
+  after another status, a redirect, a timeout, or a field missing or added. Don't keep a "yes" for
+  longer than a few seconds.
+
 ### Home regions
 
 Each organisation lives in one region of every multi-region app (tenancy design, "Home

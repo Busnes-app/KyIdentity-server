@@ -38,7 +38,9 @@ credentials: `GET /api/suite/apps` lists the apps a user may open (for an app sw
 , `GET /api/suite/people` searches or resolves the organisation's people the calling app may
 offer (for a people picker), and `GET /api/suite/peer` gives a paired app (KyCalendar and
 KyPost, KyCalendar and KyMessages, KyDrive and KyPost, KyMessages and KyPost) its peer's URL and a derived shared
-secret. Contract: [SUITE-DIRECTORY.md](SUITE-DIRECTORY.md).
+secret. On a multi-tenant install `GET /api/suite/standing?org=&sub=` says what holds now for one
+person of an organisation the app serves; callers must fail closed: anything but a complete `200`
+allows nothing. Contract: [SUITE-DIRECTORY.md](SUITE-DIRECTORY.md).
 
 **Access tokens live 15 minutes** and carry a `jti` recorded server-side.
 `POST /oauth/revoke` (RFC 7009, client authentication required) invalidates one;

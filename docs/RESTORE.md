@@ -341,7 +341,9 @@ sessions once, before it writes. Afterwards only this release or a newer one may
 With SQLite the command can't see other sessions at all.
 
 1. Stop every KyIdentity server, restore the database, and leave the servers stopped. Pause monitoring
-   and close the pooler's sessions.
+   and close the pooler's sessions. If you can, give this command and the ones below PostgreSQL's own
+   address, not a connection pooler's: a pooler keeps the command's own sessions open for its idle
+   time, and they count as others.
 2. Look at what the command would do. It changes nothing in the database and ends with an error. If it
    names other sessions, close them and look again before you go on.
    Like every command it may create a missing key file when it loads the configuration:
@@ -372,8 +374,24 @@ second time, it says that this restore was done already; after one more restore,
 
 **A copy from an older release:** the command updates the schema itself before it does the rest.
 Never start a server for that: it would serve the old sessions. The trial run then only says that
-the schema is older. If the command fails after it began, no server of this release starts on the
-database; run the command again.
+the schema is older. If other sessions are open once the schema is updated, the command stops there
+with an error, and nothing is fenced yet. Through a connection pooler that is normal, because it keeps
+the command's own sessions. Then:
+
+1. Keep every server stopped and wait 70 seconds. If the pooler's idle time (PgBouncer:
+   `server_idle_timeout`) is more than a minute, wait longer than that.
+2. Look again, as in step 2 above. Find and close every session it still names; the query above lists
+   them.
+3. Run the same command again, without `--again` if you didn't use it before. It goes on from there
+   and sets `ky_restored`. Don't skip the look: this run no longer stops at a session of another
+   login, but leaves `ky_restored` out.
+
+If the command fails after it began, no server of this release starts on the database; run the
+command again.
+
+Commands such as `disable-user` and `apply-setup` don't update the schema, so run them on a copy from
+an older release only afterwards: after this command, or, where none is needed, after the first start
+of this release.
 
 **A server notices most restores by itself.** PostgreSQL starts a new timeline at every restore, and
 the servers note the timeline each minute. A server that starts on a new timeline, on a database

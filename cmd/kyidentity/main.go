@@ -52,9 +52,10 @@ const attestationSweepInterval = 24 * time.Hour
 // there refuses every mode but multi; the others would open a single-tenant install.
 // healthcheck (the image HEALTHCHECK) opens nothing: it only asks /readyz on loopback.
 // purge-key opens nothing either: it makes or reads one key file.
+// resync-system is there with --removed-only alone (openHostedResync).
 // The backup commands are missing: a hosted server is backed up outside this program.
 var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "purge-key", "bootstrap-admin",
-	"accept-replica-config", "fence-restored-database", "carry-keyrings", "healthcheck"}
+	"accept-replica-config", "fence-restored-database", "carry-keyrings", "resync-system", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
 	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {

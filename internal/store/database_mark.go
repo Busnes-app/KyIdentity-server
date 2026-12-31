@@ -24,6 +24,8 @@ const (
 	DatabaseMarkSetting = "database_mark"
 	// RestoreFenceSetting holds the databaseMark of the last FenceRestoredDatabase.
 	RestoreFenceSetting = "restore_fence"
+	// FenceSource is the "source" in the details of the fence's system.restored audit row.
+	FenceSource = "database"
 
 	databaseRewoundRule = "database_rewound"
 )
