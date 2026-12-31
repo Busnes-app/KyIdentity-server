@@ -173,7 +173,11 @@ func readDirectory(tx *sql.Tx) (map[keyringPerson]keyringAccount, directorySnaps
 		return nil, d, err
 	}
 	d.restore = fmt.Sprintf("%d:%d", fence.Timeline, fence.At)
-	return accounts, d, tx.QueryRow(`SELECT (SELECT COALESCE(MAX(revision),0) FROM orgs),(SELECT COALESCE(MAX(revision),0) FROM erased_subjects)+`+erasedFeedBaseSQL).Scan(&d.orgRevision, &d.erasedRevision)
+	// Not in the return below: Go may read d before Scan has filled it.
+	if err := tx.QueryRow(`SELECT (SELECT COALESCE(MAX(revision),0) FROM orgs),(SELECT COALESCE(MAX(revision),0) FROM erased_subjects)+`+erasedFeedBaseSQL).Scan(&d.orgRevision, &d.erasedRevision); err != nil {
+		return nil, d, err
+	}
+	return accounts, d, nil
 }
 
 // restorePlan is what the old database says about deletions and the restored one doesn't.

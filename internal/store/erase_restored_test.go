@@ -325,6 +325,43 @@ func TestEraseRestoredRefusals(t *testing.T) {
 	}
 }
 
+// The list has the highest numbers the old database gave out. A restored database that would
+// give out lower ones is refused, for each feed by itself.
+func TestEraseRestoredRefusesLowerFeedNumbers(t *testing.T) {
+	t.Parallel()
+	f := newEraseFixture(t, func(f *eraseFixture) { f.erase(t, "alpha", "alpha third") })
+	numbers := func(s *Store) (orgs, erased int64) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT (SELECT MAX(revision) FROM orgs),(SELECT COALESCE(MAX(revision),0) FROM erased_subjects)+`+erasedFeedBaseSQL).Scan(&orgs, &erased); err != nil {
+			t.Fatal(err)
+		}
+		return orgs, erased
+	}
+	_, list := f.carry(t)
+	if orgs, erased := numbers(f.old); orgs == 0 || erased == 0 || list.OrgRevision != orgs || list.ErasedRevision != erased {
+		t.Fatalf("the list says %d and %d, the old database %d and %d", list.OrgRevision, list.ErasedRevision, orgs, erased)
+	}
+
+	hereOrgs, hereErased := numbers(f.restored)
+	before := f.state(t)
+	refused := func(what string) {
+		t.Helper()
+		_, ahead := f.carry(t)
+		if ahead.OrgRevision <= hereOrgs && ahead.ErasedRevision <= hereErased {
+			t.Fatalf("%s: the list says %d and %d, not above %d and %d", what, ahead.OrgRevision, ahead.ErasedRevision, hereOrgs, hereErased)
+		}
+		if _, err := f.run(ahead, false); !errors.Is(err, ErrEraseRestored) || !strings.Contains(err.Error(), "higher numbers") || f.state(t) != before {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	was := list.OrgRevision
+	carryExec(t, f.old, `UPDATE orgs SET revision=? WHERE id=?`, hereOrgs+1, f.orgs["gamma"])
+	refused("organisations")
+	carryExec(t, f.old, `UPDATE orgs SET revision=? WHERE id=?`, was, f.orgs["gamma"])
+	carryExec(t, f.old, `INSERT INTO erased_subjects(subject,org_id,erased_at,revision) VALUES (?,?,CURRENT_TIMESTAMP,?)`, uuid.NewString(), f.orgs["alpha"], hereErased+1)
+	refused("erasures")
+}
+
 // A deletion that still waits is carried with its keyring and its own dates, also when they have
 // passed; one that was cancelled is only named.
 func TestCarryKeyringsCarriesDeletions(t *testing.T) {
