@@ -132,7 +132,11 @@ limit and `no-store`. No parameters. Design and threat model:
   KyDrive has no group folders on a multi-tenant install yet: its groups are `archived` there,
   whatever is stored.
 - `members`: subjects of live members who are active everyday accounts (`role = 'user'`)
-  with access to the caller (`effective_app_access`). Dedicated administrators never.
+  with access to the caller (`effective_app_access`). While the caller is off, for the
+  installation or for an active organisation, a member's own access counts instead
+  (`own_app_access`), so an app that is turned off and on again keeps its groups; it still
+  refuses everybody while it is off, so membership here is never a right to open the app.
+  Dedicated administrators never.
   Sorted. The list carries no role: apps grant the ordinary member role only.
 - `slug` is lowercase ASCII words joined by single hyphens, fixed when the group is first
   turned on and never reused, so a recreated namesake gets `sales-2`. `name` follows renames.
