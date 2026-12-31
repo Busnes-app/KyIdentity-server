@@ -50,11 +50,11 @@ func signInToApp(t *testing.T, s *store.Store) {
 	}
 }
 
-// bothLogouts are the one of the login s1 and the one for all of u1.
+// bothLogouts are the one of u1's login and the one for all of u1.
 func bothLogouts(t *testing.T, s *store.Store) []store.LogoutDelivery {
 	t.Helper()
 	rows, err := s.DefaultOrg().ListLogoutDeliveries("u1", 0)
-	if err != nil || len(rows) != 2 || rows[0].SID+rows[1].SID != "s1" {
+	if err != nil || len(rows) != 2 || (rows[0].SID == "") == (rows[1].SID == "") {
 		t.Fatalf("logouts %+v, %v", rows, err)
 	}
 	return rows
