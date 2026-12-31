@@ -148,7 +148,7 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		}
 		fmt.Fprintln(out, "Not a restore: only the database's new timeline is accepted. No session, connector or organisation changes.")
 	} else {
-		details["restoredAt"], details["source"] = event.CreatedAt, "database"
+		details["restoredAt"], details["source"] = event.CreatedAt, store.FenceSource
 		event.Action, event.TargetID, event.TargetType = "system.restored", "restore", "system"
 		event.DetailsJSON = jsonText(details)
 		// The schema is up to date, so no older server can start from here on. One that runs may use
@@ -160,8 +160,8 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		// After the fence nothing brings the word to the apps back, so stop while closing them helps.
 		// They may be this command's own, kept by a pooler, but a server's look the same.
 		if older && sessions > 0 {
-			return fmt.Errorf("the schema is updated, and nothing else is done yet: %d other sessions use the database. They may be a server's or monitoring's, or this command's own that a connection pooler keeps. "+
-				"Keep every server stopped, close these sessions, then run the command again with the same options (docs/RESTORE.md)", sessions)
+			return fmt.Errorf("nothing is fenced yet, only the schema is updated: %d other sessions use the database. They may be this command's own that a connection pooler keeps for its idle time, or a server's or monitoring's. "+
+				"Keep every server stopped and wait 70 seconds, or longer if the pooler's idle time is over a minute. Then look again without --confirm, close the sessions it still names, and run this same command again (docs/RESTORE.md)", sessions)
 		}
 		report, err := s.FenceRestoredDatabase(event, *again, dryRun, sessions == 0)
 		if errors.Is(err, store.ErrAlreadyFenced) {

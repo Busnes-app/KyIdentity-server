@@ -101,8 +101,34 @@ func TestCarryKeyringsCommand(t *testing.T) {
 	refused("not PostgreSQL", carryFromVariable+" must be a postgres:// URL", confirm...)
 	t.Setenv(carryFromVariable, oldURL)
 	refused("not fenced", "isn't fenced", confirm...)
-	if out, err := fence(t, confirm...); err != nil || !strings.Contains(out, "carry-keyrings") {
-		t.Fatal(out, err)
+	// What the fence notes for each customer organisation is no use of the database, twice neither.
+	hosted, err := store.NewPostgres(restoredURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hosted.Close() })
+	if _, err := store.CreateOrgForTest(hosted, "customer"); err != nil {
+		t.Fatal(err)
+	}
+	// This build starts single-tenant only, so the database turns multi-tenant once the command
+	// has compared the two.
+	tenancy := func(mode string) {
+		t.Helper()
+		if err := hosted.SetSetting(store.TenancySetting, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, again := range [][]string{nil, {"--again"}} {
+		otherSessions = func(*store.Store, string) (int, error) { tenancy("multi"); return 0, nil }
+		if out, err := fence(t, append(again, confirm...)...); err != nil || !strings.Contains(out, "carry-keyrings") {
+			t.Fatal(out, err)
+		}
+		tenancy("single")
+	}
+	otherSessions = func(*store.Store, string) (int, error) { return sessions, nil }
+	var noted int
+	if err := raw[restoredURL].QueryRow(`SELECT count(*) FROM audit_events WHERE action='org.restore_reconciliation_required'`).Scan(&noted); err != nil || noted != 2 {
+		t.Fatalf("the fence noted %d organisations: %v", noted, err)
 	}
 	refused("another host", "this is localhost", "--confirm", "id.example.test", "--reason", "restore")
 	refused("no reason", "needs --reason", "--confirm", "localhost")

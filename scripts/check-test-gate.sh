@@ -8,8 +8,17 @@
 #   - the gate opens in a tagged build and stays shut in an untagged one;
 #   - the hosted build refuses every mode but multi and every issuer but its own, and does
 #     not compile together with kye2e.
+# `check-test-gate.sh postgres` runs only the hosted build's commands, on the PostgreSQL at
+# KYIDENTITY_TEST_DATABASE_URL; without one the plain check skips that part.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+if [ "${1:-}" = postgres ]; then
+	: "${KYIDENTITY_TEST_DATABASE_URL:?}"
+	out=$(go test -count=1 -v -tags kyhosted -run '^TestHostedCommands' ./cmd/kyidentity) || { echo "$out"; exit 1; }
+	grep -E '^ *--- ' <<<"$out"
+	grep -q '^--- PASS: TestHostedCommandsResyncSystem' <<<"$out" || { echo "the hosted resync did not run"; exit 1; }
+	exit
+fi
 fail=0
 
 bad=$(git grep -il -e 'kye2e' -e 'kyhosted' -- . \

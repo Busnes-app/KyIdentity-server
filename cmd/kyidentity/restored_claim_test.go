@@ -16,6 +16,21 @@ import (
 // older server may still run beside it.
 func TestStartAfterARestoreMarksLogoutsOnlyOnSQLite(t *testing.T) {
 	dir, s := restoredDataDir(t)
+	signInToApp(t, s)
+	if err := os.WriteFile(filepath.Join(dir, restoreMarkerName), []byte(`{"capsule":"x.kycap"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyRestoreMarker(dir, s, audit.NewLogger(s)); err != nil {
+		t.Fatal(err)
+	}
+	if d := onlyLogout(t, s); d.Reason != store.LogoutSignInAgain || d.Restored == s.Postgres() {
+		t.Fatalf("PostgreSQL %v: %s, restored %v", s.Postgres(), d.Reason, d.Restored)
+	}
+}
+
+// signInToApp gives u1 a login at an app that takes logouts.
+func signInToApp(t *testing.T, s *store.Store) {
+	t.Helper()
 	c := &store.OAuthClient{ID: "app", ClientName: "App", ClientType: "public", RedirectURIsJSON: `["https://app.example/cb"]`, AllowedScopesJSON: `["openid"]`, BackchannelLogoutURI: "https://app.example/bc", Enabled: true}
 	if err := s.CreateOAuthClient(c, nil); err != nil {
 		t.Fatal(err)
@@ -30,19 +45,15 @@ func TestStartAfterARestoreMarksLogoutsOnlyOnSQLite(t *testing.T) {
 	if _, err := s.EnsureClientSession("app", "s1", "u1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, restoreMarkerName), []byte(`{"capsule":"x.kycap"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := applyRestoreMarker(dir, s, audit.NewLogger(s)); err != nil {
-		t.Fatal(err)
-	}
+}
+
+func onlyLogout(t *testing.T, s *store.Store) store.LogoutDelivery {
+	t.Helper()
 	rows, err := s.DefaultOrg().ListLogoutDeliveries("u1", 0)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("%d logouts, %v", len(rows), err)
 	}
-	if d := rows[0]; d.Reason != store.LogoutSignInAgain || d.Restored == s.Postgres() {
-		t.Fatalf("PostgreSQL %v: %s, restored %v", s.Postgres(), d.Reason, d.Restored)
-	}
+	return rows[0]
 }
 
 // A server of an older release may use another login than the command, or start before the schema is

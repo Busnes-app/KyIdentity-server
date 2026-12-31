@@ -218,6 +218,31 @@ their plaintext subkey through the OIDC key handoff below. Rotating a subkey
 replaces the prior envelope. Coordinate re-encryption or retention of the old
 key in the app before rotation.
 
+Every `device` or `prf` wrapper added to an existing keyring also queues a mail
+to the person: a browser is now trusted, or a passkey now opens their encrypted
+data. A database trigger does it in the same transaction, so an older server in a
+rolling update queues it too. First setup and a new recovery kit send none.
+
+The mail goes to the sign-in email. If that is a mailbox on this server, it goes
+to the verified recovery email too, and without one only to the mailbox. Both
+addresses are the ones the account had when the wrapper was added: changing them
+afterwards doesn't redirect the mail. If the sign-in email was unsettled then, the
+mail waits for the settled one, and the recovery email gets it as well.
+
+It names the kind, the time and the first 8 characters of the wrapper ID, never an
+address, a place or a browser. An account without a password is told to remove
+unknown passkeys and sign out its other sessions instead of changing a password.
+It also says that the data may already have been read, even if the entry is gone, and
+whom to contact.
+The browser chooses the ID, so a wrapper whose ID starts like another one of the same
+person is refused as a conflict: the mail would point at both.
+
+Each address is tried on its own, after 1 minute and then at doubling intervals up
+to a day. An address gets at most one of these mails per pass of the alert worker;
+more of them wait their turn, oldest first, so one account's queue can't hold up the
+others. Rows go once sent, with the account, or after 30 days. `carry-keyrings`
+takes the mails still owed along.
+
 ## Registering hosted Calendar
 
 Register one confidential OAuth client with ID `kycalendar` and the exact redirect
