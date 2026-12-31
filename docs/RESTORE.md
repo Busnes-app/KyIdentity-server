@@ -757,8 +757,10 @@ It is the usual erasure: the note that the account was erased is written, and ap
 servers run, also those that had read further than the restore point. It is one transaction, all or
 nothing, and a second run changes nothing.
 
-The list has the issuer, the restore it belongs to, the highest numbers the apps can have heard, one
-line per entry and an `end` line with their number. Don't change it. The entries, with the
+The list has the issuer, the restore it belongs to, the highest numbers the apps can have heard, a
+check value of the encryption key, one line per entry and an `end` line with their number. Don't
+change it. A list from an earlier release, or one written with another `KYIDENTITY_ENCRYPTION_KEY`,
+is refused: run `carry-keyrings` with `--erase-again` once more, with the right key. The entries, with the
 organisation ID and then the user ID or time:
 
 | Entry | What happens |

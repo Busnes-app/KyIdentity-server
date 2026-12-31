@@ -123,7 +123,7 @@ func runCarryKeyrings(args []string, out, errOut io.Writer) (err error) {
 		}
 		defer func() { closeList(f, kept()) }()
 		opt.EraseAgain = func(list store.EraseAgainList) error {
-			if err := writeEraseAgain(f, cfg.IssuerURL, list, time.Now()); err != nil {
+			if err := writeEraseAgain(f, cfg.IssuerURL, cfg.EncryptionKey, list, time.Now()); err != nil {
 				return fmt.Errorf("--erase-again: %w", err)
 			}
 			return nil
