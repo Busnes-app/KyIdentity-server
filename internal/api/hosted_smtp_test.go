@@ -290,6 +290,120 @@ func TestHostedSMTPRefusedMessageDoesNotBlockTheQueue(t *testing.T) {
 	pages["first"].must("recovery/verify", map[string]string{"code": code[1]})
 }
 
+// A server that refuses this deployment by policy says nothing about the message: whether it does so
+// at the recipient or at the text, the message waits, staff can see that, and it goes out once the
+// server takes mail again, unless its code expired. Any other refusal ends it.
+func TestHostedSMTPRefusedByPolicyWaits(t *testing.T) {
+	const closed = "554 5.7.1 not available"
+	at := func(verb, answer string) func(string, string) string {
+		return func(v, _ string) string {
+			if v == verb {
+				return answer
+			}
+			return ""
+		}
+	}
+	for _, verb := range []string{"RCPT", "TEXT"} {
+		t.Run(verb, func(t *testing.T) {
+			w, use := newMainWay(t)
+			ps, _ := newGuidedSuite(t, use)
+			db := rawDB(t, ps)
+			exec := func(q string, args ...any) {
+				t.Helper()
+				if _, err := db.Exec(q, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pass := func() (mails, tries []string) {
+				t.Helper()
+				exec(`UPDATE recovery_outbox SET next_at=0`)
+				ps.srv.deliverRecovery(t.Context())
+				return w.got()
+			}
+			w.say(at(verb, closed))
+			kept, expired := codeMail(t, ps, "kept"), codeMail(t, ps, "expired")
+			w.got()
+			if mails, tries := pass(); len(mails) != 0 || len(tries) != 2 {
+				t.Fatalf("closed: sent %d, asked for %q", len(mails), tries)
+			}
+			for _, b := range []*guidedBrowser{kept, expired} {
+				if got := signupPage(t, b); got != store.MailWaiting {
+					t.Errorf("page %q, want %q", got, store.MailWaiting)
+				}
+			}
+			exec(`UPDATE recovery_outbox SET queued_at=queued_at-600`)
+			if oldest, err := ps.db.OldestWaitingMail(time.Now()); err != nil || time.Since(oldest) < 10*time.Minute || time.Since(oldest) > 12*time.Minute {
+				t.Errorf("the oldest waits since %v, %v", oldest, err)
+			}
+			exec(`UPDATE recovery_outbox SET expires_at=unixepoch()-1 WHERE user_id=(SELECT id FROM users WHERE email=?)`, expired.address)
+			w.say(nil)
+			mails, tries := pass()
+			if len(mails) != 1 || !slices.Equal(tries, []string{"kept@elsewhere.test"}) {
+				t.Fatalf("open again: sent %d, asked for %q", len(mails), tries)
+			}
+			kept.must("recovery/verify", map[string]string{"code": regexp.MustCompile(`code is (\d{6})`).FindStringSubmatch(mails[0])[1]})
+
+			w.say(at(verb, "550 5.1.1 no"))
+			ended := codeMail(t, ps, "ended")
+			w.got()
+			w.say(nil)
+			if mails, tries := pass(); len(mails)+len(tries) != 0 {
+				t.Errorf("a message refused for good: sent %d, asked for %q", len(mails), tries)
+			}
+			if got := signupPage(t, ended); got != store.MailUndelivered {
+				t.Errorf("page %q, want %q", got, store.MailUndelivered)
+			}
+		})
+	}
+}
+
+// The same for a queue that sends its own notices.
+func TestHostedSMTPNoticeRefusedByPolicyWaits(t *testing.T) {
+	w, use := newMainWay(t)
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, use)
+	defer cleanup()
+	u, now := newUser(t, db, "user"), time.Now().UTC()
+	if err := db.HoldNotice(u.ID, "subject", "body", now); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(at time.Time) []string {
+		t.Helper()
+		settings, err := srv.mailSource()
+		if err != nil || settings == nil {
+			t.Fatalf("settings: %v %v", settings, err)
+		}
+		var from store.NoticeSource
+		if err := db.DeliverHeldNotices(t.Context(), at, func(to, subject, body string) error {
+			return settings.Once(from).Send(mail.Notice, to, subject, body)
+		}, func(n store.NoticeSource) { from = n }); err != nil {
+			t.Fatal(err)
+		}
+		mails, _ := w.got()
+		return mails
+	}
+	for i, verb := range []string{"RCPT", "TEXT"} {
+		w.say(func(v, _ string) string {
+			if v == verb {
+				return "554 5.7.1 not available"
+			}
+			return ""
+		})
+		if mails := pass(now.Add(time.Duration(i) * time.Hour)); len(mails) != 0 {
+			t.Fatalf("sent %d by a closed server", len(mails))
+		}
+		if oldest, err := db.OldestWaitingMail(now); err != nil || oldest.IsZero() {
+			t.Errorf("after a refusal at %s nothing waits: %v", verb, err)
+		}
+	}
+	w.say(nil)
+	if mails := pass(now.Add(2 * time.Hour)); len(mails) != 1 {
+		t.Fatalf("sent %d, want 1", len(mails))
+	}
+	if oldest, err := db.OldestWaitingMail(now); err != nil || !oldest.IsZero() {
+		t.Errorf("still waiting since %v, %v", oldest, err)
+	}
+}
+
 // A connection that breaks after the text may have delivered it: it is not sent again, and the page
 // says that nobody can tell.
 func TestHostedSMTPUnknownIsNotSentAgain(t *testing.T) {
