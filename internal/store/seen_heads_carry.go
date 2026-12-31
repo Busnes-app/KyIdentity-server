@@ -48,6 +48,10 @@ const (
 	seenCarryBytes = 4 << 20
 )
 
+// seenCarryText is more than any other text of a record has. The old database may hold longer ones:
+// no more than this and one letter is read, so that the check refuses them.
+const seenCarryText = 16 << 10
+
 type seenRecord struct {
 	account *seenRecordAccount
 	logs    []seenRecordLog
@@ -107,8 +111,8 @@ func readSeenRecords(tx *sql.Tx) (map[keyringPerson]*seenRecord, error) {
 		return r
 	}
 	var a seenRecordAccount
-	if err := eachRow(tx, `SELECT u.org_id,u.id,a.record_key,a.key_generation,a.new_log_required FROM seen_head_accounts a JOIN users u ON u.id=a.user_id`,
-		[]any{&p.org, &p.user, &a.key, &a.generation, &a.newLog}, func() error {
+	if err := eachRowOf(tx, `SELECT u.org_id,u.id,LEFT(a.record_key,?),a.key_generation,a.new_log_required FROM seen_head_accounts a JOIN users u ON u.id=a.user_id`,
+		[]any{seenCarryText + 1}, []any{&p.org, &p.user, &a.key, &a.generation, &a.newLog}, func() error {
 			own := a
 			of().account = &own
 			return nil
@@ -116,11 +120,11 @@ func readSeenRecords(tx *sql.Tx) (map[keyringPerson]*seenRecord, error) {
 		return nil, err
 	}
 	var l seenRecordLog
-	if err := eachRow(tx, `SELECT u.org_id,u.id,l.log_index,l.log_id,l.head_seq,l.head_hash,l.stored_bytes,l.compacted,COALESCE(e.n,0),COALESCE(e.sealed,0)
+	if err := eachRowOf(tx, `SELECT u.org_id,u.id,l.log_index,LEFT(l.log_id,?),l.head_seq,LEFT(l.head_hash,?),l.stored_bytes,l.compacted,COALESCE(e.n,0),COALESCE(e.sealed,0)
  FROM seen_head_logs l JOIN users u ON u.id=l.user_id
  LEFT JOIN (SELECT user_id,log_index,COUNT(*) AS n,CAST(SUM(octet_length(sealed)) AS bigint) AS sealed FROM seen_head_entries GROUP BY user_id,log_index) e
  ON e.user_id=l.user_id AND e.log_index=l.log_index ORDER BY l.user_id,l.log_index`,
-		[]any{&p.org, &p.user, &l.index, &l.id, &l.headSeq, &l.headHash, &l.stored, &l.compacted, &l.entries, &l.sealed}, func() error {
+		[]any{seenCarryText + 1, seenCarryText + 1}, []any{&p.org, &p.user, &l.index, &l.id, &l.headSeq, &l.headHash, &l.stored, &l.compacted, &l.entries, &l.sealed}, func() error {
 			r := of()
 			r.logs = append(r.logs, l)
 			return nil
@@ -128,10 +132,11 @@ func readSeenRecords(tx *sql.Tx) (map[keyringPerson]*seenRecord, error) {
 		return nil, err
 	}
 	var d seenRecordDevice
-	return records, eachRow(tx, `SELECT u.org_id,u.id,d.device,d.counter,d.pin_log,d.pin_seq,d.changed_ms FROM seen_head_devices d JOIN users u ON u.id=d.user_id ORDER BY d.user_id,d.device`,
-		[]any{&p.org, &p.user, &d.id, &d.counter, &d.pinLog, &d.pinSeq, &d.changed}, func() error {
-			r := of()
-			r.devices = append(r.devices, d)
+	return records, eachRowOf(tx, `SELECT u.org_id,u.id,LEFT(d.device,?),d.counter,d.pin_log,d.pin_seq,d.changed_ms FROM seen_head_devices d JOIN users u ON u.id=d.user_id ORDER BY d.user_id,d.device`,
+		[]any{seenCarryText + 1}, []any{&p.org, &p.user, &d.id, &d.counter, &d.pinLog, &d.pinSeq, &d.changed}, func() error {
+			if r := of(); len(r.devices) <= seenHeadsMaxDeviceRows { // one too many is enough for check
+				r.devices = append(r.devices, d)
+			}
 			return nil
 		})
 }
@@ -139,7 +144,7 @@ func readSeenRecords(tx *sql.Tx) (map[keyringPerson]*seenRecord, error) {
 // check finds what can't be, without the entries.
 func (r *seenRecord) check() error {
 	a := r.account
-	if a == nil || a.generation < 0 || a.generation > maxSeenGeneration || len(r.devices) > seenHeadsMaxDeviceRows {
+	if a == nil || a.generation < 0 || a.generation > maxSeenGeneration || len(r.devices) > seenHeadsMaxDeviceRows || len(a.key) > seenCarryText {
 		return recordFault(RecordBroken)
 	}
 	if key, err := base64.StdEncoding.Strict().DecodeString(a.key); err != nil || (len(key) == 0) != r.blank() {
@@ -258,50 +263,64 @@ func (c *seenCarry) run(was, here *keyringSnapshot, report *KeyringCarryReport) 
 		if mine == nil {
 			mine = &seenRecord{}
 		}
-		if theirs.equal(mine) {
-			report.RecordsUnchanged++
-			continue
-		}
-		err := c.person(p, theirs, mine)
+		same, err := c.person(p, theirs, mine)
 		if fault := recordFault(""); errors.As(err, &fault) {
 			leave(p, string(fault))
 			continue
 		} else if err != nil {
 			return nil, err
 		}
-		report.RecordsCarried++
+		if same {
+			report.RecordsUnchanged++
+		} else {
+			report.RecordsCarried++
+		}
 	}
 	report.RecordsLeft = len(left)
 	return left, nil
 }
 
-// person checks one record and replaces the restored one with it. After a recordFault the
-// restored one is as it was.
-func (c *seenCarry) person(p keyringPerson, theirs, mine *seenRecord) error {
+// person checks one record and replaces the restored one with it, unless that is the same. After a
+// recordFault the restored one is as it was.
+func (c *seenCarry) person(p keyringPerson, theirs, mine *seenRecord) (same bool, err error) {
 	if err := theirs.check(); err != nil {
-		return err
+		return false, err
 	}
 	if err := theirs.follows(mine); err != nil {
-		return err
+		return false, err
+	}
+	equal := theirs.equal(mine)
+	if c.dryRun || equal {
+		if err := c.entries(c.old, p, theirs, mine, false); err != nil {
+			return false, err
+		}
+	}
+	if equal {
+		// The head's hash stands for every entry that passes. If one of the restored ones doesn't,
+		// the record is replaced.
+		err := c.entries(c.tx, p, mine, theirs, false)
+		if fault := recordFault(""); !errors.As(err, &fault) {
+			return err == nil, err
+		}
 	}
 	if c.dryRun {
-		return c.entries(p, theirs, mine)
+		return false, nil
 	}
 	if _, err := c.tx.Exec(`SAVEPOINT seen_record`); err != nil {
-		return err
+		return false, err
 	}
-	err := c.replace(p, theirs, mine)
+	err = c.replace(p, theirs, mine)
 	if fault := recordFault(""); errors.As(err, &fault) {
 		if _, back := c.tx.Exec(`ROLLBACK TO SAVEPOINT seen_record`); back != nil {
-			return back
+			return false, back
 		}
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	if _, end := c.tx.Exec(`RELEASE SAVEPOINT seen_record`); end != nil {
-		return end
+		return false, end
 	}
-	return err
+	return false, err
 }
 
 func (c *seenCarry) replace(p keyringPerson, theirs, mine *seenRecord) error {
@@ -321,7 +340,7 @@ func (c *seenCarry) replace(p keyringPerson, theirs, mine *seenRecord) error {
 	if err := insertRows(c.tx, `INSERT INTO seen_head_logs(user_id,log_index,log_id,head_seq,head_hash,stored_bytes,compacted) VALUES `, logs); err != nil {
 		return err
 	}
-	if err := c.entries(p, theirs, mine); err != nil {
+	if err := c.entries(c.old, p, theirs, mine, true); err != nil {
 		return err
 	}
 	devices := make([][]any, len(theirs.devices))
@@ -331,9 +350,9 @@ func (c *seenCarry) replace(p keyringPerson, theirs, mine *seenRecord) error {
 	return insertRows(c.tx, `INSERT INTO seen_head_devices(user_id,device,counter,pin_log,pin_seq,changed_ms) VALUES `, devices)
 }
 
-// entries checks every entry and, unless it is a dry run, writes them in batches: a record may
-// hold half a gigabyte.
-func (c *seenCarry) entries(p keyringPerson, theirs, mine *seenRecord) error {
+// entries checks every entry of theirs, read from source, and writes them if asked, in batches: a
+// record may hold half a gigabyte.
+func (c *seenCarry) entries(source *sql.Tx, p keyringPerson, theirs, mine *seenRecord, write bool) error {
 	log := 0
 	for log < len(theirs.logs) && theirs.logs[log].compacted {
 		log++
@@ -342,7 +361,7 @@ func (c *seenCarry) entries(p keyringPerson, theirs, mine *seenRecord) error {
 	var previous string
 	var batch [][]any
 	flush := func() error {
-		if c.dryRun || len(batch) == 0 {
+		if len(batch) == 0 {
 			return nil
 		}
 		err := insertRows(c.tx, `INSERT INTO seen_head_entries(user_id,log_index,seq,previous,record,sealed,receipt) VALUES `, batch)
@@ -352,8 +371,8 @@ func (c *seenCarry) entries(p keyringPerson, theirs, mine *seenRecord) error {
 	}
 	var index int64
 	var e SeenEntry
-	if err := eachRowOf(c.old, `SELECT log_index,seq,previous,record,sealed,receipt FROM seen_head_entries WHERE user_id=? ORDER BY log_index,seq`,
-		[]any{p.user}, []any{&index, &e.Link.Sequence, &e.Link.Previous, &e.Link.Record, &e.Sealed, &e.Receipt}, func() error {
+	if err := eachRowOf(source, `SELECT log_index,seq,LEFT(previous,?),LEFT(record,?),LEFT(sealed,?),LEFT(receipt,?) FROM seen_head_entries WHERE user_id=? ORDER BY log_index,seq`,
+		[]any{seenCarryText + 1, seenCarryText + 1, SeenHeadsMaxSealed + 1, seenCarryText + 1, p.user}, []any{&index, &e.Link.Sequence, &e.Link.Previous, &e.Link.Record, &e.Sealed, &e.Receipt}, func() error {
 			if log == len(theirs.logs) {
 				return recordFault(RecordBroken)
 			}
@@ -362,7 +381,7 @@ func (c *seenCarry) entries(p keyringPerson, theirs, mine *seenRecord) error {
 			sealed += int64(len(e.Sealed))
 			hash := e.Link.Hash()
 			if index != l.index || e.Link.Sequence != seq || e.Link.Previous != previous || !e.Link.valid() || seq == 1 && hash != l.id ||
-				len(e.Sealed) == 0 || len(e.Sealed) > SeenHeadsMaxSealed || !sealedMatches(e.Sealed, e.Link.Record) {
+				len(e.Sealed) == 0 || len(e.Sealed) > SeenHeadsMaxSealed || len(e.Receipt) > seenCarryText || !sealedMatches(e.Sealed, e.Link.Record) {
 				return recordFault(RecordBroken)
 			}
 			signature, err := base64.StdEncoding.Strict().DecodeString(e.Receipt)
@@ -379,7 +398,7 @@ func (c *seenCarry) entries(p keyringPerson, theirs, mine *seenRecord) error {
 				}
 				log, seq, sealed, previous = log+1, 0, 0, ""
 			}
-			if c.dryRun {
+			if !write {
 				return nil
 			}
 			batch = append(batch, []any{p.user, index, e.Link.Sequence, e.Link.Previous, e.Link.Record, e.Sealed, e.Receipt})

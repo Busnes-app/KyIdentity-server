@@ -141,8 +141,17 @@ func readRecordsLeft(from io.Reader) (users []string, err error) {
 		if len(fields) != 4 || fields[1] == "" {
 			return nil, notList
 		}
-		if strings.HasPrefix(fields[3], store.RecordPrefix) && fields[3] != store.RecordNoAccount {
+		switch reason := fields[3]; reason {
+		case store.RecordNoAccount:
+		case store.RecordOlder, store.RecordForked, store.RecordOtherKey, store.RecordNotInOld, store.RecordBroken, store.RecordOtherAccount:
+			if fields[2] != "" {
+				return nil, notList
+			}
 			users = append(users, fields[1])
+		default:
+			if strings.HasPrefix(reason, store.RecordPrefix) {
+				return nil, notList
+			}
 		}
 	}
 	if len(users) == 0 {

@@ -204,6 +204,7 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 		"compacted": {&deviceRecord{key: "k", logs: []string{"ab", "c"}, devices: []string{"1:1:0:2"}}, &deviceRecord{key: "k", logs: []string{"ab", "cd", "ef"}, compacted: 1, devices: []string{"1:2:1:1"}}, same},
 		"raised":    {nil, &deviceRecord{generation: 1000}, same}, // by an earlier restore
 		"waiting":   {&deviceRecord{key: "k", logs: []string{"a"}}, &deviceRecord{key: "k", logs: []string{"ab"}}, same},
+		"damaged":   {&deviceRecord{key: "k", logs: []string{"abc"}}, &deviceRecord{key: "k", logs: []string{"abc"}}, same}, // an entry of the restored one
 
 		"forked":      {&deviceRecord{key: "k", logs: []string{"abc"}}, &deviceRecord{key: "k", logs: []string{"abxd"}}, store.RecordForked},
 		"other-log":   {&deviceRecord{key: "k", logs: []string{"ab"}}, &deviceRecord{key: "k", logs: []string{"xb"}}, store.RecordForked},
@@ -216,6 +217,7 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 		"forged":      {nil, &deviceRecord{key: "k", logs: []string{"a", "bc"}, forged: true}, store.RecordBroken},
 		"gap":         {&deviceRecord{key: "k", logs: []string{"a"}}, &deviceRecord{key: "k", logs: []string{"abcd"}}, store.RecordBroken},
 		"changed":     {&deviceRecord{key: "k", logs: []string{"a"}}, &deviceRecord{key: "k", logs: []string{"abcd"}}, store.RecordBroken},
+		"altered":     {&deviceRecord{key: "k", logs: []string{"abc"}}, &deviceRecord{key: "k", logs: []string{"abc"}}, store.RecordBroken}, // an entry, and nothing else
 		"bad-pin":     {nil, &deviceRecord{key: "k", logs: []string{"ab"}, devices: []string{"1:1:0:3"}}, store.RecordBroken},
 		"only-here":   {&deviceRecord{key: "k", logs: []string{"a"}}, nil, store.RecordNotInOld},
 		"not-same":    {nil, &deviceRecord{key: "k", logs: []string{"a"}}, store.RecordOtherAccount},
@@ -238,6 +240,9 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	d.exec(d.old, `UPDATE users SET status='disabled',deleted_status='active',deleted_by='admin',deleted_at=?,erase_after=? WHERE id='waiting'`, time.Now().Add(-time.Hour).Unix(), time.Now().Add(time.Hour).Unix())
 	d.exec(d.old, `DELETE FROM seen_head_entries WHERE user_id='gap' AND seq=3`)
 	d.exec(d.old, `UPDATE seen_head_entries SET sealed=(SELECT sealed FROM seen_head_entries WHERE user_id='changed' AND seq=1) WHERE user_id='changed' AND seq=4`)
+	for who, db := range map[string]*sql.DB{"altered": d.old, "damaged": d.restored} {
+		d.exec(db, `UPDATE seen_head_entries SET sealed=(SELECT sealed FROM seen_head_entries WHERE user_id=? AND seq=1) WHERE user_id=? AND seq=2`, who, who)
+	}
 	d.exec(d.old, `UPDATE users SET created_at=created_at+interval '1 hour' WHERE id='not-same'`)
 	d.exec(d.old, `INSERT INTO users SELECT (jsonb_populate_record(u,'{"id":"later","username":"later","email":"later@x.test"}')).* FROM users u WHERE id='nobody'`)
 	d.put(d.old, later, deviceRecord{key: "k", logs: []string{"a"}})
@@ -262,9 +267,19 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 		}
 	}
 	list := filepath.Join(t.TempDir(), "at-risk.tsv")
-	const counts = "People with a device record in the old database: 23\n%s: %d\nAlready the same: %d\nLeft out, erased since: 0\nDevice records NOT carried: 15\n"
+	// An ID that would be a line about somebody whose record is carried.
+	crafted := "x\t\t" + store.RecordNoAccount + "\n" + store.DefaultOrgID + "\tolder\t\t" + store.RecordBroken + "\n" + store.DefaultOrgID + "\tx"
+	d.exec(d.old, `INSERT INTO users SELECT (jsonb_populate_record(u,jsonb_build_object('id',CAST(? AS text),'username','x','email','x@x.test'))).* FROM users u WHERE id='nobody'`, crafted)
+	d.put(d.old, crafted, deviceRecord{key: "k", logs: []string{"a"}})
+	if _, err := carry(t, append(confirm, "--at-risk", list)...); !refusedWith(err, "a tab or a line break") {
+		t.Fatal("wrote a list with a crafted ID:", err)
+	}
+	unchanged("crafted ID", people...)
+	d.exec(d.old, `DELETE FROM users WHERE id=?`, crafted)
+	_ = os.Remove(list)
+	const counts = "People with a device record in the old database: 25\n%s: %d\nAlready the same: %d\nLeft out, erased since: 0\nDevice records NOT carried: 16\n"
 	out, err := carry(t, "--at-risk", list)
-	if !refusedWith(err, "trial run") || !strings.Contains(out, fmt.Sprintf(counts, "To carry over", 9, 0)) {
+	if !refusedWith(err, "trial run") || !strings.Contains(out, fmt.Sprintf(counts, "To carry over", 10, 0)) {
 		t.Fatalf("trial run: %q, %v", out, err)
 	}
 	unchanged("trial run", people...)
@@ -296,7 +311,7 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	// The real run does what can be done, keeps its list and doesn't end well.
 	done := filepath.Join(t.TempDir(), "done.tsv")
 	out, err = carry(t, append(confirm, "--at-risk", done)...)
-	if !refusedWith(err, "device records were left out: 15") || strings.Contains(out, "Done.") || !strings.Contains(out, fmt.Sprintf(counts, "Carried over", 9, 0)) {
+	if !refusedWith(err, "device records were left out: 16") || strings.Contains(out, "Done.") || !strings.Contains(out, fmt.Sprintf(counts, "Carried over", 10, 0)) {
 		t.Fatalf("carry: %q, %v", out, err)
 	}
 	if got := listed(done); !slices.Equal(got, want) {
@@ -315,10 +330,10 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	}
 	carriedAll("carry")
 	var details string
-	if err := d.restored.QueryRow(`SELECT details_json FROM audit_events WHERE action='system.keyrings_carried'`).Scan(&details); err != nil || !strings.Contains(details, `"recordsCarried":9`) || !strings.Contains(details, `"recordsLeftOut":15`) {
+	if err := d.restored.QueryRow(`SELECT details_json FROM audit_events WHERE action='system.keyrings_carried'`).Scan(&details); err != nil || !strings.Contains(details, `"recordsCarried":10`) || !strings.Contains(details, `"recordsLeftOut":16`) {
 		t.Fatalf("audit: %s, %v", details, err)
 	}
-	if out, err = carry(t, confirm...); !refusedWith(err, "left out: 15") || !strings.Contains(out, fmt.Sprintf(counts, "Carried over", 0, 9)) {
+	if out, err = carry(t, confirm...); !refusedWith(err, "left out: 16") || !strings.Contains(out, fmt.Sprintf(counts, "Carried over", 0, 10)) {
 		t.Fatalf("second run: %q, %v", out, err)
 	}
 	carriedAll("second run")
@@ -344,11 +359,11 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	refused("beside a server", "1 other sessions", append(confirm, "--to", "1000", "--from", done)...)
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil }
 
-	if out, err = raise(t, "--to", "1000", "--from", done); !refusedWith(err, "trial run") || !strings.Contains(out, "To raise to 1000: 14\nAt least there already: 0\n") {
+	if out, err = raise(t, "--to", "1000", "--from", done); !refusedWith(err, "trial run") || !strings.Contains(out, "To raise to 1000: 15\nAt least there already: 0\n") {
 		t.Fatalf("trial raise: %q, %v", out, err)
 	}
 	carriedAll("trial raise")
-	if out, err = raise(t, append(confirm, "--to", "1000", "--from", done)...); err != nil || !strings.Contains(out, "Raised to 1000: 14\n") || !strings.Contains(out, "Done.") {
+	if out, err = raise(t, append(confirm, "--to", "1000", "--from", done)...); err != nil || !strings.Contains(out, "Raised to 1000: 15\n") || !strings.Contains(out, "Done.") {
 		t.Fatalf("raise: %q, %v", out, err)
 	}
 	for who, c := range cases {
@@ -368,7 +383,7 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	}
 	unchanged("raise", "erased", "nobody")
 	if err := d.restored.QueryRow(`SELECT details_json FROM audit_events WHERE action='system.seen_heads_generation_raised'`).Scan(&details); err != nil ||
-		!strings.Contains(details, `"generation":1000`) || !strings.Contains(details, `"raised":14`) || !strings.Contains(details, "restore-31-Dec") || strings.Contains(details, "forked") {
+		!strings.Contains(details, `"generation":1000`) || !strings.Contains(details, `"raised":15`) || !strings.Contains(details, "restore-31-Dec") || strings.Contains(details, "forked") {
 		t.Fatalf("audit: %s, %v", details, err)
 	}
 
@@ -382,6 +397,20 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	}
 	if d.generation("forked") != 1000 || d.generation("nobody") != 500 {
 		t.Fatal("generations", d.generation("forked"), d.generation("nobody"))
+	}
+}
+
+func TestReadRecordsLeft(t *testing.T) {
+	for lines, want := range map[string][]string{
+		"o\ta\t\trecord_forked\no\tb\tapp\tcarried\no\tc\t\trecord_no_account\n": {"a"},
+		"o\ta\t\trecord_forked\no\tb\tapp\trecord_forked\n":                      nil,
+		"o\ta\t\trecord_forked\no\tb\t\trecord_unknown\n":                        nil,
+		"o\ta\t\trecord_forked\no\tb\t\trecord_forked":                           nil,
+		"o\ta\t\trecord_no_account\n":                                            nil,
+	} {
+		if got, err := readRecordsLeft(strings.NewReader(atRiskHeading + "\n" + lines)); !slices.Equal(got, want) || (err == nil) != (want != nil) {
+			t.Errorf("%q: %q, %v", lines, got, err)
+		}
 	}
 }
 
@@ -416,7 +445,12 @@ func TestCarryALargeDeviceRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d := newRecordDatabases(t, "large")
+	d := newRecordDatabases(t, "large", "long-key", "long-receipt")
+	// Texts no server wrote: they are not read whole.
+	for who, set := range map[string]string{"long-key": `seen_head_accounts SET record_key`, "long-receipt": `seen_head_entries SET receipt`} {
+		d.put(d.old, who, deviceRecord{key: "k", logs: []string{"a"}})
+		d.exec(d.old, `UPDATE `+set+`=repeat('A',200000000) WHERE user_id=?`, who)
+	}
 	plain := make([]byte, store.SeenHeadsMaxSealed/4*3)
 	_, _ = rand.Read(plain)
 	sum := sha256.Sum256(plain)
@@ -464,7 +498,7 @@ func TestCarryALargeDeviceRecord(t *testing.T) {
 	out, err := carry(t, confirm...)
 	close(stop)
 	<-stopped
-	if err != nil || !strings.Contains(out, "Carried over: 1\n") {
+	if !refusedWith(err, "left out: 2") || !strings.Contains(out, "Carried over: 1\n") {
 		t.Fatalf("%q, %v", out, err)
 	}
 	t.Logf("%d MiB in %s, %d MiB more heap at most", entries*store.SeenHeadsMaxSealed>>20, time.Since(began).Round(time.Millisecond), (peak-start)>>20)

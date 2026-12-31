@@ -775,7 +775,8 @@ newest entries, though not to before the restore point. Nor do they prove that t
 record key or the devices' positions are right, or that a log begun since the restore point is this
 person's own. The carry can't notice that. The devices still check on
 their own what they get, against what they have seen themselves: one that saw more than was carried
-refuses.
+refuses. And such a database can keep the carry from ending, with more rows than there is memory for or
+with IDs that don't fit in a list. Then nothing is changed.
 
 **If the old database is lost, or you don't trust it, don't carry from it.** Then the way is the check
 on the devices: each person confirms again on a device what the state of their encrypted files is.

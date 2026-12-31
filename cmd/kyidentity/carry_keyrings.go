@@ -197,7 +197,12 @@ func writeAtRisk(f *os.File, keys []store.KeyringAtRisk) error {
 	w := bufio.NewWriter(f)
 	fmt.Fprintln(w, atRiskHeading)
 	for _, k := range keys {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", k.OrgID, k.UserID, k.ClientID, k.After)
+		line := strings.Join([]string{k.OrgID, k.UserID, k.ClientID, k.After}, "\t")
+		if strings.Count(line, "\t") != 3 || strings.ContainsAny(line, "\r\n") {
+			// KyIdentity makes no such ID, and the line would name somebody else.
+			return fmt.Errorf("an ID in one of the databases has a tab or a line break: %q. Somebody has changed that database", line)
+		}
+		fmt.Fprintln(w, line)
 	}
 	if err := w.Flush(); err != nil {
 		return err
