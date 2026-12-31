@@ -74,7 +74,7 @@ func hostedEnv(t *testing.T) (*config.Config, string) {
 		t.Fatal(err)
 	}
 	for k, v := range map[string]string{"KYIDENTITY_DATABASE_URL": u, "KYIDENTITY_TENANCY": "multi", "KYIDENTITY_ISSUER_URL": "https://id.krotri.app",
-		"TRUSTED_PROXY_CIDRS": "10.0.0.6", "KYIDENTITY_MLDSA_KEY_PATH": ""} {
+		"TRUSTED_PROXY_CIDRS": "10.0.0.6", "KYIDENTITY_MLDSA_KEY_PATH": "", config.EULAVersionEnv: "2026-12-20", config.PrivacyVersionEnv: "2026-12-21"} {
 		t.Setenv(k, v)
 	}
 	for env, v := range map[string]string{config.EmailKeySIDFileEnv: "SK00000000000000000000000000000000",
