@@ -112,7 +112,12 @@ type directorySnapshot struct {
 }
 
 func eachRow(tx *sql.Tx, query string, dest []any, fn func() error) error {
-	rows, err := tx.Query(query)
+	return eachRowOf(tx, query, nil, dest, fn)
+}
+
+// eachRowOf is eachRow for a query with arguments.
+func eachRowOf(tx *sql.Tx, query string, args, dest []any, fn func() error) error {
+	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return err
 	}

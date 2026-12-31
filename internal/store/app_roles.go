@@ -544,8 +544,17 @@ func scimUserPayloadsTx(tx *sql.Tx, users []*User, active bool, systemID string)
 			return nil, err
 		}
 	}
+	// An app's own name and address of somebody put back after a restore are newer than ours.
+	putBack := map[string]bool{}
+	if !active {
+		if putBack, err = putBackTx(tx, ids); err != nil {
+			return nil, err
+		}
+	}
 	for _, u := range users {
-		if unmapped {
+		if putBack[u.ID] {
+			profiles[u.ID], err = putBackPayload(u.ID)
+		} else if unmapped {
 			profiles[u.ID], err = scimUserPayload(u, names[u.ID], active)
 		} else {
 			profiles[u.ID], err = scimUserPayloadWithRoles(u, names[u.ID], active, scimRoles(roles[u.ID]))
@@ -576,6 +585,9 @@ func refreshSyncEventProfileTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	case "user.created", "user.updated", "user.deleted", "user.mfa_reset":
 	default:
 		return nil
+	}
+	if marked, err := putBackTx(tx, []string{ev.UserID}); err != nil || marked[ev.UserID] {
+		return err // putBackPayload has nothing to refresh
 	}
 	var profile map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(ev.PayloadJSON), &profile); err != nil {
