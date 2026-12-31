@@ -17,7 +17,8 @@ import (
 
 // KeyringAtRisk is one app key of the old database that the restored one doesn't hold, or holds
 // with other contents: what the app sealed with it opens only with the old key. With
-// AtRiskEraseAgain and AtRiskDeleteAgain it is an account instead, and ClientID is empty.
+// AtRiskEraseAgain and AtRiskDeleteAgain it is an account instead, and with RecordOlder and the
+// other reasons beside it a person's seen-heads record that is not carried. ClientID is empty then.
 type KeyringAtRisk struct{ OrgID, UserID, ClientID, After string }
 
 // What becomes of an app key at risk once the keyrings are carried.
@@ -52,6 +53,12 @@ type KeyringCarryReport struct {
 	OrgsWaiting    int // organisations with a date for their erasure that isn't the one here
 	OrgsMissing    int // organisations with such notes that the restored database doesn't have
 	CancelledSince int // accounts that wait for their erasure here only: it was cancelled later
+
+	Records          int // people with a seen-heads record in the old database
+	RecordsCarried   int
+	RecordsUnchanged int
+	RecordsDeleted   int // erased in the old database, or their organisation is gone
+	RecordsLeft      int // people whose record is not carried: AtRisk lists them
 }
 
 // KeyringCarryOptions belongs to CarryKeyrings.
@@ -62,6 +69,8 @@ type KeyringCarryOptions struct {
 	WithoutClients []string
 	// AtRisk, if set, gets the list before anything is committed; its error undoes everything.
 	AtRisk func([]KeyringAtRisk) error
+	// Receipt checks the entries of a seen-heads record. Without it none can be carried.
+	Receipt SeenReceiptCheck
 	// EraseAgain, if set, gets what EraseRestored needs, in the same way.
 	EraseAgain func(EraseAgainList) error
 	// Alone, if set, is asked once no server can write to either database any more; its error
@@ -129,7 +138,8 @@ func OpenCarrySource(databaseURL, app string) (*Store, error) {
 
 // CarryKeyrings makes the keyrings of the restored database s those of old, the database as it
 // was before the restore: per person all their keyring tables or none, in one transaction with the
-// audit row. Only the account that old still has, and is the same one here, gets its keyring back. One
+// audit row. The seen-heads record goes the same way (seenCarry). Only the account that old still
+// has, and is the same one here, gets its keyring back. One
 // that waits for its erasure in old waits here too, with the dates it had.
 // Transfers are not carried. It refuses unless s was fenced and no server started on it since.
 // Nothing can change a keyring or an account in old from before it is read until s has committed,
@@ -162,10 +172,12 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 		return report, err
 	}
 	defer held.Rollback()
-	from, lastUse, err := old.readCarrySource()
+	source, err := old.readCarrySource()
 	if err != nil {
 		return report, carryReadError("old", err)
 	}
+	defer source.tx.Rollback()
+	from := source.snap
 	written := false
 	err = s.auditedTx(audit, func(tx *sql.Tx) error {
 		if err := carrySession(tx); err != nil {
@@ -176,7 +188,7 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 				return err
 			}
 		}
-		if err := carryTarget(tx, now, lastUse); err != nil {
+		if err := carryTarget(tx, now, source.lastUse); err != nil {
 			return err
 		}
 		to, err := readKeyringSnapshot(tx)
@@ -201,6 +213,19 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 		}
 		plan.count(&report)
 		atRisk = append(atRisk, plan.atRisk...)
+		here, err := readSeenRecords(tx)
+		if err != nil {
+			return carryReadError("restored", err)
+		}
+		records := &seenCarry{old: source.tx, tx: tx, from: source.records, to: here, receipt: opt.Receipt, dryRun: opt.DryRun}
+		if records.receipt == nil {
+			records.receipt = func(string, SeenLink, []byte) error { return errors.New("no check") }
+		}
+		left, err := records.run(from, to, &report)
+		if err != nil {
+			return fmt.Errorf("carrying the device records: %w", err)
+		}
+		atRisk = append(atRisk, left...)
 		slices.SortFunc(atRisk, compareAtRisk)
 		if opt.AtRisk != nil {
 			if err := opt.AtRisk(atRisk); err != nil {
@@ -212,7 +237,7 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 				return err
 			}
 		}
-		if opt.DryRun || len(changed) == 0 && len(plan.deletions) == 0 {
+		if opt.DryRun || len(changed) == 0 && len(plan.deletions) == 0 && report.RecordsCarried == 0 {
 			return errDryRun
 		}
 		if err := writeKeyrings(tx, from, changed); err != nil {
@@ -280,7 +305,8 @@ func (s *Store) holdWriters() (*sql.Tx, error) {
 		return nil, err
 	}
 	if err = carrySession(tx); err == nil {
-		_, err = tx.Exec(`LOCK TABLE orgs,org_erasures,users,system_settings,erased_subjects,deleted_accounts,earlier_deletions,keyrings,keyring_wrappers,keyring_app_keys,keyring_notices IN SHARE MODE`)
+		_, err = tx.Exec(`LOCK TABLE orgs,org_erasures,users,system_settings,erased_subjects,deleted_accounts,earlier_deletions,keyrings,keyring_wrappers,keyring_app_keys,keyring_notices,
+ seen_head_accounts,seen_head_logs,seen_head_entries,seen_head_devices IN SHARE MODE`)
 	}
 	if err != nil {
 		_ = tx.Rollback()
@@ -317,22 +343,36 @@ func carryReadError(side string, err error) error {
 	return fmt.Errorf("reading the %s database: %w", side, err)
 }
 
-// readCarrySource reads the old database in one snapshot, and when a server last used it.
-func (s *Store) readCarrySource() (*keyringSnapshot, time.Time, error) {
+// carrySource is the old database in one snapshot. The entries of the seen-heads records are too
+// much to hold, so tx stays open for them.
+type carrySource struct {
+	tx      *sql.Tx
+	snap    *keyringSnapshot
+	records map[keyringPerson]*seenRecord
+	lastUse time.Time
+}
+
+// readCarrySource reads the old database. The caller ends its transaction.
+func (s *Store) readCarrySource() (*carrySource, error) {
 	tx, err := s.rdb.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
-	defer tx.Rollback()
-	if err := carrySession(tx); err != nil {
-		return nil, time.Time{}, err
+	src := &carrySource{tx: tx}
+	if err = carrySession(tx); err == nil {
+		src.lastUse, err = lastUseOf(tx)
 	}
-	last, err := lastUseOf(tx)
+	if err == nil {
+		src.snap, err = readKeyringSnapshot(tx)
+	}
+	if err == nil {
+		src.records, err = readSeenRecords(tx)
+	}
 	if err != nil {
-		return nil, time.Time{}, err
+		_ = tx.Rollback()
+		return nil, err
 	}
-	snap, err := readKeyringSnapshot(tx)
-	return snap, last, err
+	return src, nil
 }
 
 // lastUseOf is when a server last used the old database.
@@ -650,7 +690,7 @@ func compareKeyrings(from, to *keyringSnapshot, missing map[string]bool) (report
 }
 
 func compareAtRisk(a, b KeyringAtRisk) int {
-	return cmp.Or(cmp.Compare(a.OrgID, b.OrgID), cmp.Compare(a.UserID, b.UserID), cmp.Compare(a.ClientID, b.ClientID))
+	return cmp.Or(cmp.Compare(a.OrgID, b.OrgID), cmp.Compare(a.UserID, b.UserID), cmp.Compare(a.ClientID, b.ClientID), cmp.Compare(a.After, b.After))
 }
 
 func comparePeople(a, b keyringPerson) int {
@@ -714,7 +754,8 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 func carryAudit(audit *AuditEvent, r KeyringCarryReport) error {
 	return auditCounts(audit, map[string]int{"carried": r.Carried, "unchanged": r.Unchanged, "deleted": r.Deleted, "noAccount": r.NoAccount,
 		"otherAccount": r.OtherAccount, "appKeysLeftOut": r.AppKeysLeft, "appKeysAtRisk": r.AtRisk, "deleteAgain": r.DeleteAgain,
-		"deletions": r.Deletions, "eraseAgain": r.EraseAgain, "endAgain": r.EndAgain, "erasedOnly": r.ErasedOnly})
+		"deletions": r.Deletions, "eraseAgain": r.EraseAgain, "endAgain": r.EndAgain, "erasedOnly": r.ErasedOnly,
+		"recordsCarried": r.RecordsCarried, "recordsUnchanged": r.RecordsUnchanged, "recordsDeleted": r.RecordsDeleted, "recordsLeftOut": r.RecordsLeft})
 }
 
 // auditCounts adds the counts to what the audit row says already.

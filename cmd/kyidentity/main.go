@@ -55,7 +55,7 @@ const attestationSweepInterval = 24 * time.Hour
 // resync-system is there with --removed-only alone (openHostedResync).
 // The backup commands are missing: a hosted server is backed up outside this program.
 var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "purge-key", "bootstrap-admin",
-	"accept-replica-config", "fence-restored-database", "put-back-records", "carry-keyrings", "erase-restored-accounts", "list-app-keys", "resync-system", "healthcheck"}
+	"accept-replica-config", "fence-restored-database", "put-back-records", "carry-keyrings", "erase-restored-accounts", "seen-heads-raise-generation", "list-app-keys", "resync-system", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
 	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {
@@ -155,6 +155,11 @@ func main() {
 			return
 		case "erase-restored-accounts":
 			if err := runEraseRestored(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "seen-heads-raise-generation":
+			if err := runRaiseGeneration(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 				log.Fatal(err)
 			}
 			return
