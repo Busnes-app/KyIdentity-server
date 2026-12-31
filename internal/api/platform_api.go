@@ -742,7 +742,7 @@ func (h *PlatformHandler) deliver(fresh bool, r *http.Request, m *memberMail) {
 		body := "Hello " + n.Name + ",\r\n\r\nA member of your organisation changed: " + n.Member + " was " + n.Change +
 			".\r\n\r\nIf you did not expect this, contact support.\r\n"
 		if err := m.send(mail.Notice, n.User, "", n.Email, "A change to your organisation", body); err != nil {
-			h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.notice_delivery", "failure", map[string]any{"change": n.Change})
+			h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.notice_delivery", "failure", map[string]any{"change": n.Change, "error": mail.SafeError(err)})
 		}
 	}
 }

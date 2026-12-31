@@ -198,7 +198,7 @@ func (h *CustomDomainHandler) send(notices []store.DomainNotice) {
 	}
 	for _, n := range notices {
 		if err := settings.To(n.User).Send(mail.Notice, n.Email, n.Subject, n.Body); err != nil {
-			log.Printf("custom domains: holder notice not sent: %s", mail.SafeError(err))
+			log.Printf("custom domains: holder notice failed: %s", mail.SafeError(err))
 		}
 	}
 }

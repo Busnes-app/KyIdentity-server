@@ -612,7 +612,7 @@ func (o *officeNetworks) notifyHolder(org *store.OrgStore, subject, body string)
 		return
 	}
 	if err := settings.To(holder).Send(mail.Notice, to, subject, body); err != nil {
-		log.Printf("office networks: holder notice not sent: %s", mail.SafeError(err))
+		log.Printf("office networks: holder notice failed: %s", mail.SafeError(err))
 	}
 }
 

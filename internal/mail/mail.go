@@ -327,7 +327,8 @@ var ErrNotConfigured = errors.New("mail delivery is not configured")
 
 // SafeError returns a PII-free classification of a mail delivery error for logs and
 // audit rows. Remote SMTP reply text (*textproto.Error) often echoes recipient addresses,
-// so only its numeric status code is preserved.
+// so only its numeric status code is preserved. not_sent_yet_ begins one of a message that is tried
+// again.
 func SafeError(err error) string {
 	if err == nil {
 		return ""
@@ -335,6 +336,13 @@ func SafeError(err error) string {
 	if errors.Is(err, ErrNotConfigured) {
 		return ErrNotConfigured.Error()
 	}
+	if errors.Is(err, ErrQueued) {
+		return "not_sent_yet_" + safeCause(err)
+	}
+	return safeCause(err)
+}
+
+func safeCause(err error) string {
 	var te *textproto.Error
 	if errors.As(err, &te) {
 		return fmt.Sprintf("smtp_%d", te.Code)

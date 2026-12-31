@@ -50,14 +50,12 @@ const (
 // HandoverResults is every result, for the metrics.
 var HandoverResults = []string{HandoverAccepted, HandoverNotSent, HandoverRefused, HandoverUnknown}
 
-var (
-	// ErrQueued: not sent yet, and tried again until it is or is of no use any more.
-	ErrQueued = errors.New("not sent yet; it is tried again")
-)
+// ErrQueued: not sent yet, and tried again until it is or is of no use any more.
+var ErrQueued = errors.New("not sent yet; it is tried again")
 
 // DeploymentSMTP builds the main way from the two hosted SMTP files, or nil without a signing key:
-// an unsigned KYIDENTITY_HOSTED_SMTP_FILE keeps its plain path. origin is this server's own address, the only one a message links to; roots is nil but
-// in tests.
+// an unsigned KYIDENTITY_HOSTED_SMTP_FILE keeps its plain path. origin is this server's own
+// address, the only one a message links to; roots is nil but in tests.
 func DeploymentSMTP(smtp, dkim, origin string, roots *x509.CertPool) (*Direct, error) {
 	if dkim == "" {
 		return nil, nil
