@@ -275,8 +275,8 @@ func TestPostgresRestoreMarksItsLogoutsOnlyAlone(t *testing.T) {
 	t.Cleanup(func() { importSessions = count })
 	real := 0
 	for _, alone := range []bool{true, false} {
-		importSessions = func(tx *sql.Tx, app string) ([]DatabaseSession, error) {
-			n, err := count(tx, app)
+		importSessions = func(db rowsQuery, app string) ([]DatabaseSession, error) {
+			n, err := count(db, app)
 			if real = len(n); alone { // tests share one database, so there are always others
 				n = nil
 			}

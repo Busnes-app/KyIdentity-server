@@ -277,10 +277,15 @@ func (d DatabaseSession) String() string {
 	return fmt.Sprintf("pid %d, login %q, application %q", d.PID, d.Login, d.App)
 }
 
-// anyOtherSessions lists every session on tx's database that doesn't carry the application name
+// rowsQuery is a transaction or a pool.
+type rowsQuery interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+// anyOtherSessions lists every session on db's database that doesn't carry the application name
 // app, of whatever login: more than OtherSessions counts.
-func anyOtherSessions(tx *sql.Tx, app string) (found []DatabaseSession, err error) {
-	rows, err := tx.Query(otherSessionsSQL, app)
+func anyOtherSessions(db rowsQuery, app string) (found []DatabaseSession, err error) {
+	rows, err := db.Query(otherSessionsSQL, app)
 	if err != nil {
 		return nil, err
 	}
@@ -296,12 +301,12 @@ func anyOtherSessions(tx *sql.Tx, app string) (found []DatabaseSession, err erro
 }
 
 // AnyOtherSessions is anyOtherSessions outside a transaction; SQLite can't tell and answers none.
+// It only reads and takes no writer's turn: put-back-records asks while it holds that itself.
 func (s *Store) AnyOtherSessions(app string) (found []DatabaseSession, err error) {
 	if !s.postgres {
 		return nil, nil
 	}
-	err = s.inTx(func(tx *sql.Tx) (err error) { found, err = anyOtherSessions(tx, app); return err })
-	return found, err
+	return anyOtherSessions(s.atomicDB(), app)
 }
 
 // SessionsOn is AnyOtherSessions on a PostgreSQL database that may still be empty. It changes nothing.
