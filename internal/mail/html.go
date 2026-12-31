@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-// mailLayoutSource is the one HTML layout of every Twilio Email message.
+// mailLayoutSource is the one HTML layout of every message through Twilio Email or a signed SMTP
+// server.
 //
 //go:embed mail.html.tmpl
 var mailLayoutSource string

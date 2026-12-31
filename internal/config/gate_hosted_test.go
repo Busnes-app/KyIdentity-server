@@ -20,8 +20,8 @@ func hostedEnv(t *testing.T) map[string]string {
 	return env
 }
 
-// Hosted system mail goes only through Twilio Email: without it, or beside hosted SMTP, the
-// build refuses to start.
+// Hosted system mail through Twilio Email: without it and without an SMTP server, or with both, the
+// build refuses to start. TestMultiTenantGateOwnSMTP covers the other way.
 func TestMultiTenantGateEmail(t *testing.T) {
 	withEnv(t, hostedEnv(t))
 	if cfg, err := Load(); err != nil || cfg.Email == nil || cfg.Email.KeySID != emailSIDForTest {
