@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -81,7 +82,11 @@ func (f *putBackFixture) appLists() []AppPeople {
 			mail.Rows = append(mail.Rows, r)
 		}
 	}
-	return []AppPeople{calendar, mail, billing}
+	lists := []AppPeople{calendar, mail, billing}
+	for i := range lists {
+		lists[i].At = time.Now().Add(time.Minute) // later than all that a test does before it checks
+	}
+	return lists
 }
 
 func (f *putBackFixture) list(client string) *AppPeople {
@@ -587,11 +592,101 @@ func TestReadAppPeople(t *testing.T) {
 		"upper case":        strings.Replace(good, user, strings.ToUpper(user), 1),
 		"billing's field":   strings.Replace(good, `"active":true`, `"plan":"x"`, 1),
 		"person in billing": strings.Replace(good, "kynotes", BillingList, 1),
+		"a huge line":       strings.Replace(good, "A@x.test", "A@x.test"+strings.Repeat("x", maxAppPeopleLine), 1),
 	} {
 		if _, err := ReadAppPeople(strings.NewReader(text), "https://id.test"); err == nil {
 			t.Errorf("%s: accepted", name)
 		} else if strings.Contains(err.Error(), "x.test") || strings.Contains(err.Error(), user) {
 			t.Errorf("%s: the error quotes the list: %v", name, err)
 		}
+	}
+}
+
+// The line's length is known before the whole line is in memory.
+func TestReadAppPeopleStopsAtAHugeLine(t *testing.T) {
+	t.Parallel()
+	from := &endlessLine{}
+	if _, err := ReadAppPeople(from, "https://id.test"); err == nil || !strings.Contains(err.Error(), "line 1: ") || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("%v", err)
+	}
+	if from.read > 4*maxAppPeopleLine {
+		t.Errorf("read %d bytes of one line", from.read)
+	}
+}
+
+type endlessLine struct{ read int }
+
+func (e *endlessLine) Read(p []byte) (int, error) {
+	if e.read += len(p); e.read > 64<<20 {
+		return 0, io.EOF
+	}
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+// A list from before the restore looks whole and lacks who came later, so neither the run nor the
+// check at the end may take it for the present state.
+func TestPutBackRefusesOldLists(t *testing.T) {
+	t.Parallel()
+	f := newPutBackFixture(t, nil)
+	at := func(s *Store, query string) time.Time {
+		t.Helper()
+		var at time.Time
+		if err := s.db.QueryRow(query).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	fresh := time.Now().Add(time.Minute)
+	refused := func(name string, when time.Time, want string, do func() error) {
+		t.Helper()
+		for i := range f.lists { // any one of them
+			f.lists[i].At = when
+			if err := do(); !errors.Is(err, ErrPutBack) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), f.lists[i].Client) {
+				t.Errorf("%s, list %d: %v", name, i, err)
+			}
+			f.lists[i].At = fresh
+		}
+	}
+	run := func(dry bool) func() error {
+		return func() error { _, _, err := f.putBack(nil, dry); return err }
+	}
+	check := func() error { _, err := f.restored.CheckPutBack(f.lists, nil); return err }
+	var fence time.Time
+	if err := f.restored.auditedTx(nil, func(tx *sql.Tx) (err error) { fence, err = fencedAt(tx); return err }); err != nil {
+		t.Fatal(err)
+	}
+	was := f.state(t)
+	for name, do := range map[string]func() error{"trial run": run(true), "run": run(false), "check": check} {
+		refused(name+", before the fence", fence.Add(-time.Second), "older than the fence", do)
+		refused(name+", in the future", time.Now().Add(time.Hour), "later than the clock", do)
+	}
+	if f.state(t) != was {
+		t.Fatal("a refusal changed something")
+	}
+	for i := range f.lists { // apps give whole seconds
+		f.lists[i].At = fence.Truncate(time.Second)
+	}
+	if err := run(false)(); err != nil {
+		t.Fatalf("lists of the fence's second: %v", err)
+	}
+	for i := range f.lists {
+		f.lists[i].At = fresh
+	}
+	added := at(f.restored, `SELECT MAX(created_at) FROM audit_events WHERE action='system.restored_records_added'`)
+	refused("before the run", added.Add(-time.Second), "older than the last run", check)
+	carryExec(t, f.restored, `UPDATE audit_events SET created_at=? WHERE action='system.restored_records_added'`, fence)
+	f.release(t)
+	f.updates(t)
+	confirmed := at(f.restored, `SELECT MAX(updated_at) FROM account_sync_events WHERE status='delivered'`)
+	refused("before the last confirmed update", confirmed.Add(-time.Second), "older than the last update", check)
+	if err := check(); err != nil {
+		t.Errorf("new lists: %v", err)
+	}
+	carryExec(t, f.restored, `DELETE FROM system_settings WHERE key=?`, RestoreFenceSetting)
+	if err := check(); !errors.Is(err, ErrPutBack) || !strings.Contains(err.Error(), "never fenced") {
+		t.Errorf("no fence: %v", err)
 	}
 }

@@ -1,8 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"maps"
 	"slices"
+	"time"
 )
 
 // PutBackCheck is what is still open after PutBackRecords, counted from new lists of the apps.
@@ -16,14 +18,39 @@ type PutBackCheck struct {
 // Done reports whether nothing is open.
 func (c PutBackCheck) Done() bool { return c == PutBackCheck{} }
 
-// CheckPutBack changes nothing, and servers may run meanwhile.
+// CheckPutBack changes nothing, and servers may run meanwhile. It refuses lists that were made
+// before the last thing that can have changed them: the fence, PutBackRecords, or an update about
+// somebody put back that an app has confirmed.
 func (s *Store) CheckPutBack(lists []AppPeople, without []string) (PutBackCheck, error) {
 	var check PutBackCheck
+	now, _, _, err := s.databaseNow()
+	if err != nil {
+		return check, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return check, err
 	}
 	defer tx.Rollback()
+	fence, err := fencedAt(tx)
+	if err != nil {
+		return check, err
+	}
+	var added, confirmed sql.NullTime
+	if err := tx.QueryRow(`SELECT (SELECT MAX(created_at) FROM audit_events WHERE action='system.restored_records_added'),
+ (SELECT MAX(e.updated_at) FROM account_sync_events e JOIN users u ON u.id=e.user_id WHERE u.restore_hold<>'' AND e.status='delivered')`).Scan(&added, &confirmed); err != nil {
+		return check, err
+	}
+	since, what := fence, "the fence of this restore"
+	if added.Valid && added.Time.After(since) {
+		since, what = added.Time, "the last run that put somebody back"
+	}
+	if confirmed.Valid && confirmed.Time.After(since) {
+		since, what = confirmed.Time, "the last update about them that an app has confirmed"
+	}
+	if err := freshLists(lists, time.UnixMicro(now.At), since, what); err != nil {
+		return check, err
+	}
 	w := &putBack{tx: tx, opt: PutBackOptions{Lists: lists, Without: without}, report: &PutBackReport{}, people: map[string]*putBackPerson{}, orgs: map[string]*putBackOrg{}}
 	if err := w.plan(); err != nil {
 		return check, err

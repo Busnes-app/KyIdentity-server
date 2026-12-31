@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -76,10 +77,11 @@ func TestPutBackRecordsCommand(t *testing.T) {
 
 	const org, user = "0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c11", "3f0f9f6e-1f7a-4d0e-9d55-0d5c1f1b7a11"
 	dir := t.TempDir()
+	made := time.Now().Add(time.Minute) // after all that this test does
 	list := func(issuer, client string, rows ...string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), client)
-		text := fmt.Sprintf(`{"format":%q,"issuer":%q,"client":%q,"at":"2026-12-31T06:40:01Z"}`+"\n", store.AppPeopleFormat, issuer, client)
+		text := fmt.Sprintf(`{"format":%q,"issuer":%q,"client":%q,"at":%q}`+"\n", store.AppPeopleFormat, issuer, client, made.UTC().Format(time.RFC3339))
 		for _, r := range rows {
 			text += r + "\n"
 		}
@@ -114,6 +116,11 @@ func TestPutBackRecordsCommand(t *testing.T) {
 	refused("no such list", "--list", "--list", filepath.Join(dir, "none"))
 	refused("another server's list", "another server", "--list", list("http://localhost:5868", "notes"))
 	refused("billing left out unsaid", "lists of billing are missing", append([]string{"--list", notes}, confirm...)...)
+	made = made.Add(-time.Hour)
+	old := []string{"--list", billing, "--list", list(here, "notes")}
+	made = made.Add(time.Hour)
+	refused("a list from before the restore", "older than the fence", append(old, confirm...)...)
+	refused("a check with one", "older than the fence", append(old, "--check")...)
 	sessions = 1
 	refused("a server still runs", "1 other sessions", with(confirm...)...)
 	sessions = 0
