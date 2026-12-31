@@ -43,7 +43,8 @@ func (s *Store) CheckPutBack(lists []AppPeople, without []string) (PutBackCheck,
 		}
 		// Each row is held against its own cause: a person against their own account and access, their
 		// organisation against its row. So a member of a suspended organisation counts there, once,
-		// unless the list lacks that row. An app that is off for everybody is no cause of either.
+		// unless the list lacks that row. An app that is off for everybody
+		// is no cause of either: it lets nobody in, and an app may keep whom it pauses as active.
 		own, err := idSet(tx.Query(`SELECT DISTINCT e.user_id FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.client_id=?`, list.Client))
 		if err != nil {
 			return check, err
