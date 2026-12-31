@@ -983,8 +983,10 @@ KyRecovery's deposit record as `-expect-digest` and k custodian shares typed on 
 is [docs/RESTORE.md](RESTORE.md).
 
 After a database was restored with other tools, `kyidentity fence-restored-database` makes it safe to
-start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)), and
-`kyidentity carry-keyrings` then copies people's keyrings from the database before the restore
+start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)). On a multi-tenant
+install `kyidentity put-back-records` then adds who was created after the restore point again, closed
+([RESTORE.md](RESTORE.md#put-back-who-was-created-after-the-restore-point)).
+`kyidentity carry-keyrings` copies people's keyrings from the database before the restore
 ([RESTORE.md](RESTORE.md#carry-the-keyrings-over)). `kyidentity erase-restored-accounts` erases again
 what was erased after the restore point
 ([RESTORE.md](RESTORE.md#erase-again-what-was-erased-since-the-restore-point)). `kyidentity list-app-keys` writes a
