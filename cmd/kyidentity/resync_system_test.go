@@ -130,8 +130,11 @@ func TestResyncSystem(t *testing.T) {
 		t.Fatal("timeout", r, err)
 	}
 
+	deliver()
 	before := count(replays)
-	// Stands in for the running server's worker.
+	// Stands in for the running server's worker. It only reads until the command has queued its
+	// work: a claim takes the write lock, and on a slow machine a loop of claims kept the command
+	// waiting for it beyond busy_timeout.
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -140,7 +143,12 @@ func TestResyncSystem(t *testing.T) {
 			case <-stop:
 				return
 			case <-time.After(5 * time.Millisecond):
-				deliver()
+				if b, err := s.SyncBacklog("target"); err != nil {
+					t.Error(err)
+					return
+				} else if b.Pending > 0 {
+					deliver()
+				}
 			}
 		}
 	}()
