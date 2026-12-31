@@ -104,7 +104,7 @@ jobs:
           sha256sum "$RUNNER_TEMP/a/kyidentity" "$RUNNER_TEMP/elsewhere/b/kyidentity"
           cmp "$RUNNER_TEMP/a/kyidentity" "$RUNNER_TEMP/elsewhere/b/kyidentity"
 
-  # Shard the -race SQLite suite across 4 runners so go-default completes in ~8-10m instead of ~28m.
+  # Shard the -race SQLite suite across 5 runners. With two store legs the slower one took 19 to 25 minutes.
   go-default:
     name: go-default (${{ matrix.leg }})
     if: github.event.pull_request.draft != true
@@ -113,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [store-1, store-2, api, rest]
+        leg: [store-1, store-2, store-3, api, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -127,7 +127,7 @@ jobs:
           set -euo pipefail
           case "$LEG" in
             store-*)
-              scripts/test-pkg-shard.sh ./internal/store "${LEG#store-}" 2 -timeout 25m
+              scripts/test-pkg-shard.sh ./internal/store "${LEG#store-}" 3 -timeout 25m
               ;;
             api)
               go test -race -count=1 -timeout 25m ./internal/api/...
