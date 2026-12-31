@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/google/uuid"
 )
 
@@ -166,9 +167,16 @@ func bare(t *testing.T, id string, updates []string) {
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"userName", "displayName", "name", "emails", "roles", "ky_mailbox"} {
-		if got[name] != nil {
+	// Any other field could carry a name, an email or a role that nobody has checked.
+	allowed := []string{"active", "externalId", "id", "ky_reason", "schemas"}
+	for name := range got {
+		if !slices.Contains(allowed, name) && !strings.HasPrefix(name, "ky_event") {
 			t.Errorf("the update carries %s: %s", name, body)
+		}
+	}
+	for _, name := range []string{"id", "externalId"} {
+		if v, _ := got[name].(string); uuid.Validate(v) != nil {
+			t.Errorf("%s is no ID: %s", name, body)
 		}
 	}
 	if kind != "user.updated" || got["active"] != false || got["ky_reason"] != LogoutOrgNotActive {
@@ -239,7 +247,7 @@ func TestPutBackRecordsWithTheOldDatabase(t *testing.T) {
 		}
 		bare(t, "delta holder after a resync", f.updates(t)["sys-"+client+" "+f.id("delta holder")])
 	}
-	if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check.Unknown != 0 || check.Waiting != 0 || check.StillActive != 3 || check.OrgsActive != 4 {
+	if check, err := f.restored.CheckPutBack(f.lists, nil); err != nil || check.Unknown != 0 || check.Waiting != 0 || check.StillActive != 7 || check.OrgsActive != 4 {
 		t.Errorf("check with old lists: %+v, %v", check, err)
 	}
 	for i := range f.lists {
@@ -284,9 +292,17 @@ func TestPutBackRecordsFromTheListsAlone(t *testing.T) {
 	delta := f.orgs["delta"]
 	lines := f.mustPutBack(t, nil, PutBackReport{People: 4, Orgs: 1, Known: 9, MayBeErased: 5})
 	for _, who := range []string{"delta holder", "delta second", "delta third", "alpha late"} {
-		if got := lines[f.orgs[strings.Fields(who)[0]]+f.id(who)]; got != "person "+PutBackMayBeErased {
-			t.Errorf("%s: %q", who, got)
+		want := "person " + PutBackActiveIn + eraseTestClient + " " + PutBackMayBeErased
+		if strings.HasPrefix(who, "delta") {
+			want = "person " + PutBackActiveIn + eraseTestClient + " " + PutBackActiveIn + putBackMail + " " + PutBackMayBeErased
 		}
+		if got := lines[f.orgs[strings.Fields(who)[0]]+f.id(who)]; got != want {
+			t.Errorf("%s: %q, want %q", who, got, want)
+		}
+	}
+	// A list is no grant: staff give the apps back.
+	if got := f.text(t, f.restored, `SELECT COUNT(*)::text FROM app_user_assignments d JOIN users u ON u.id=d.user_id WHERE u.restore_hold<>''`); got != "0" {
+		t.Errorf("%s app assignments", got)
 	}
 	if got := lines[delta]; got != "organisation "+PutBackMayBeErased+" "+PutBackNoName {
 		t.Errorf("delta: %q", got)
@@ -304,6 +320,16 @@ func TestPutBackRecordsFromTheListsAlone(t *testing.T) {
 	f.updates(t)
 	carryExec(t, f.restored, `UPDATE orgs SET status='active',restore_hold='' WHERE id=?`, delta)
 	o := f.restored.Org(OrgID{delta})
+	f.linksOnlyToSettled(t, o, f.id("delta holder"))
+	// Staff give the apps back first, else the apps would hear that the person's access has ended.
+	for _, app := range strings.Fields(f.text(t, f.restored, `SELECT id FROM app_registry WHERE client_id IN (?,?)`, eraseTestClient, putBackMail)) {
+		if err := o.SetAppAssignment(app, "users", f.id("delta second"), true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for app, got := range f.updates(t) {
+		bare(t, "a closed one with an app given back: "+app, got)
+	}
 	if _, err := o.EditUser(f.id("delta second"), nil, func(u *User) (bool, error) { u.Status, u.Pending = "active", false; return true, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -324,6 +350,46 @@ func TestPutBackRecordsFromTheListsAlone(t *testing.T) {
 				t.Errorf("%s hears of the closed one: %q", app, u)
 			}
 		}
+	}
+}
+
+// linksOnlyToSettled: in an open organisation the holder may ask for a link without signing in, and
+// Billing may resend one. Neither goes to an address that only an app's list has given.
+func (f *putBackFixture) linksOnlyToSettled(t *testing.T, o *OrgStore, holder string) {
+	t.Helper()
+	p, now := f.restored.Platform(), time.Now().UTC()
+	resend := func() (*Invite, error) {
+		return p.ResendHolderActivation("deltaholder@x.test", "192.0.2.1", "test", now, func(string) bool { return true })
+	}
+	invite := func() error {
+		return f.restored.auditedTx(nil, func(tx *sql.Tx) error {
+			_, _, _, err := p.ResendInvite(tx, now, testCaller, o.org, holder)
+			return err
+		})
+	}
+	if inv, err := resend(); inv != nil || err != nil {
+		t.Errorf("a link to an unsettled address: %v, %v", inv, err)
+	}
+	if err := invite(); !errors.Is(err, ErrEmailUnsettled) {
+		t.Errorf("an invitation to an unsettled address: %v", err)
+	}
+	if _, err := o.EditUser(holder, nil, func(u *User) (bool, error) { u.MailAddressConfirmed = true; return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := resend()
+	if err != nil || inv == nil {
+		t.Fatalf("no link to the confirmed address: %v", err)
+	}
+	if live, err := f.restored.AccountTokenLive(inv.Raw, "activation"); err != nil || !live {
+		t.Errorf("the link is dead: %v", err)
+	}
+	// A mailed link is worth nothing once its address is in doubt.
+	carryExec(t, f.restored, `UPDATE users SET email_unsettled=TRUE WHERE id=?`, holder)
+	if live, err := f.restored.AccountTokenLive(inv.Raw, "activation"); err != nil || live {
+		t.Errorf("the link lives: %v", err)
+	}
+	if _, err := f.restored.RedeemAccountToken(inv.Raw, "activation", 1, 1, []byte("x"), nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("redeemed: %v", err)
 	}
 }
 
@@ -351,12 +417,32 @@ func TestPutBackRecordsLeavesOthersAlone(t *testing.T) {
 	if got := lines[f.orgs["alpha"]+gone]; got != "left_out "+PutBackErasedHere {
 		t.Errorf("the erased one: %q", got)
 	}
+	active := func(id string, on bool) int {
+		for _, l := range f.lists {
+			for i := range l.Rows {
+				l.Rows[i].Active = on && l.Rows[i].User == id
+			}
+		}
+		check, err := f.restored.CheckPutBack(f.lists, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return check.StillActive
+	}
+	if off, on := active(gone, false), active(gone, true); off != 0 || on != 1 {
+		t.Errorf("an app lets the erased one in: %d open, %d when it doesn't", on, off)
+	}
 	late := f.id("alpha late")
 	if got := f.text(t, f.restored, `SELECT username||'|'||email FROM users WHERE id=?`, late); got != "restored-"+late+"|restored-"+late+"@restored.invalid" {
 		t.Errorf("the taken name: %s", got)
 	}
 
 	g := newPutBackFixture(t, nil)
+	carryExec(t, g.restored, `INSERT INTO system_settings(key,value) VALUES(?,'{}')`, config.ReplicaConfigSetting)
+	if _, _, err := g.putBack(nil, false); !errors.Is(err, ErrPutBack) || !strings.Contains(err.Error(), "a server has started") {
+		t.Fatalf("after a start: %v", err)
+	}
+	carryExec(t, g.restored, `DELETE FROM system_settings WHERE key=?`, config.ReplicaConfigSetting)
 	mail := g.list(putBackMail)
 	mail.Rows = append(mail.Rows, AppPeopleRow{User: g.id("alpha late"), Org: g.orgs["beta"], Active: true})
 	was := g.state(t)

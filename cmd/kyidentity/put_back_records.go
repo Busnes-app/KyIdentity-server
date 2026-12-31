@@ -174,7 +174,7 @@ func checkPutBack(s *store.Store, lists []store.AppPeople, without []string, out
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "People and organisations of the lists that are unknown here: %d\nClosed people whom an app still has as active: %d\nHeld organisations that an app still has as active: %d\nUpdates about closed people that no app has confirmed: %d\n",
+	fmt.Fprintf(out, "People and organisations of the lists that are unknown here: %d\nClosed or deleted people whom an app still has as active: %d\nHeld or deleted organisations that an app still has as active: %d\nUpdates about closed people that no app has confirmed: %d\n",
 		open.Unknown, open.StillActive, open.OrgsActive, open.Waiting)
 	if !open.Done() {
 		return errors.New("something is still open. Look at it, make new lists and check again")
