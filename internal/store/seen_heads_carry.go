@@ -150,8 +150,8 @@ func (r *seenRecord) check() error {
 	if key, err := base64.StdEncoding.Strict().DecodeString(a.key); err != nil || (len(key) == 0) != r.blank() {
 		return recordFault(RecordBroken)
 	}
-	// A reset compacts every log, and the next append starts one.
-	if n := len(r.logs); a.newLog != (n > 0 && r.logs[n-1].compacted) {
+	// A reset raises the generation and compacts every log, and the next append starts one.
+	if n := len(r.logs); a.newLog != (n > 0 && r.logs[n-1].compacted) || a.newLog && a.generation == 0 {
 		return recordFault(RecordBroken)
 	}
 	var stored int64
@@ -193,6 +193,10 @@ func (r *seenRecord) follows(here *seenRecord) error {
 		if r.account.generation == here.account.generation {
 			if here.account.key != "" && r.account.key != here.account.key {
 				return recordFault(RecordOtherKey)
+			}
+			// Only a reset compacts the newest log, and it raises the generation.
+			if r.account.newLog && !(here.account.newLog && len(r.logs) == len(here.logs)) {
+				return recordFault(RecordBroken)
 			}
 			for _, d := range here.devices {
 				if i := slices.IndexFunc(r.devices, func(o seenRecordDevice) bool { return o.id == d.id }); i >= 0 && r.devices[i].counter < d.counter {
@@ -561,12 +565,9 @@ func raiseTarget(tx *sql.Tx, now databaseMark, started int64, all bool) error {
 	if !all {
 		return nil
 	}
-	var carried bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM audit_events WHERE action='system.keyrings_carried' AND outcome='success'
- AND created_at>(SELECT MAX(created_at) FROM audit_events WHERE action='system.restored' AND outcome='success'))`).Scan(&carried); err != nil {
+	if carried, err := carriedSinceRestore(tx); err != nil {
 		return err
-	}
-	if carried {
+	} else if carried {
 		return refuseRaise("the records were carried over after this restore. Name only the people who were left out")
 	}
 	return nil

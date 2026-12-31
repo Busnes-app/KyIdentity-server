@@ -771,11 +771,14 @@ is normal for somebody created after the restore point.
 the chain of entries prove that this server accepted every entry in its place, and that none is missing
 in the middle. Without this server's encryption key nobody can add an entry the server never accepted.
 They don't prove that the end is there: somebody who can write to the old database can cut off the
-newest entries, though not to before the restore point. Nor do they prove that the generation, the
-record key or the devices' positions are right, or that a log begun since the restore point is this
-person's own. The carry can't notice that. The devices still check on
-their own what they get, against what they have seen themselves: one that saw more than was carried
-refuses. And such a database can keep the carry from ending, with more rows than there is memory for or
+newest entries. Nor do they prove that the generation, the record key or the devices' positions are
+right, or that a log begun since the restore point is this person's own. So a record can also be made
+to look as if its owner had reset it, or had begun a new log and no device needed the older ones any
+more. KyIdentity deletes entries in both cases, and the carry then deletes them in the restored
+database too, **also entries from before the restore point**. The backup still has those. The carry
+refuses such a record only where it contradicts itself or the restored one, for example a reset
+without a higher generation. It can't notice the rest. The devices still check on their own what they
+get, against what they have seen themselves: one that saw more than was carried refuses. And such a database can keep the carry from ending, with more rows than there is memory for or
 with IDs that don't fit in a list. Then nothing is changed.
 
 **If the old database is lost, or you don't trust it, don't carry from it.** Then the way is the check

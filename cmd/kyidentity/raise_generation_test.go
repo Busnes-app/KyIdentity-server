@@ -218,6 +218,8 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 		"gap":         {&deviceRecord{key: "k", logs: []string{"a"}}, &deviceRecord{key: "k", logs: []string{"abcd"}}, store.RecordBroken},
 		"changed":     {&deviceRecord{key: "k", logs: []string{"a"}}, &deviceRecord{key: "k", logs: []string{"abcd"}}, store.RecordBroken},
 		"altered":     {&deviceRecord{key: "k", logs: []string{"abc"}}, &deviceRecord{key: "k", logs: []string{"abc"}}, store.RecordBroken}, // an entry, and nothing else
+		"discarded":   {&deviceRecord{key: "k", generation: 1, logs: []string{"ab"}}, &deviceRecord{key: "k", generation: 1, logs: []string{"ab"}, compacted: 1}, store.RecordBroken},
+		"no-reset":    {nil, &deviceRecord{key: "k", logs: []string{"ab"}, compacted: 1}, store.RecordBroken},
 		"bad-pin":     {nil, &deviceRecord{key: "k", logs: []string{"ab"}, devices: []string{"1:1:0:3"}}, store.RecordBroken},
 		"only-here":   {&deviceRecord{key: "k", logs: []string{"a"}}, nil, store.RecordNotInOld},
 		"not-same":    {nil, &deviceRecord{key: "k", logs: []string{"a"}}, store.RecordOtherAccount},
@@ -277,7 +279,7 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	unchanged("crafted ID", people...)
 	d.exec(d.old, `DELETE FROM users WHERE id=?`, crafted)
 	_ = os.Remove(list)
-	const counts = "People with a device record in the old database: 25\n%s: %d\nAlready the same: %d\nLeft out, erased since: 0\nDevice records NOT carried: 16\n"
+	const counts = "People with a device record in the old database: 27\n%s: %d\nAlready the same: %d\nLeft out, erased since: 0\nDevice records NOT carried: 18\n"
 	out, err := carry(t, "--at-risk", list)
 	if !refusedWith(err, "trial run") || !strings.Contains(out, fmt.Sprintf(counts, "To carry over", 10, 0)) {
 		t.Fatalf("trial run: %q, %v", out, err)
@@ -311,7 +313,7 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	// The real run does what can be done, keeps its list and doesn't end well.
 	done := filepath.Join(t.TempDir(), "done.tsv")
 	out, err = carry(t, append(confirm, "--at-risk", done)...)
-	if !refusedWith(err, "device records were left out: 16") || strings.Contains(out, "Done.") || !strings.Contains(out, fmt.Sprintf(counts, "Carried over", 10, 0)) {
+	if !refusedWith(err, "device records were left out: 18") || strings.Contains(out, "Done.") || !strings.Contains(out, fmt.Sprintf(counts, "Carried over", 10, 0)) {
 		t.Fatalf("carry: %q, %v", out, err)
 	}
 	if got := listed(done); !slices.Equal(got, want) {
@@ -330,10 +332,10 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	}
 	carriedAll("carry")
 	var details string
-	if err := d.restored.QueryRow(`SELECT details_json FROM audit_events WHERE action='system.keyrings_carried'`).Scan(&details); err != nil || !strings.Contains(details, `"recordsCarried":10`) || !strings.Contains(details, `"recordsLeftOut":16`) {
+	if err := d.restored.QueryRow(`SELECT details_json FROM audit_events WHERE action='system.keyrings_carried'`).Scan(&details); err != nil || !strings.Contains(details, `"recordsCarried":10`) || !strings.Contains(details, `"recordsLeftOut":18`) {
 		t.Fatalf("audit: %s, %v", details, err)
 	}
-	if out, err = carry(t, confirm...); !refusedWith(err, "left out: 16") || !strings.Contains(out, fmt.Sprintf(counts, "Carried over", 0, 10)) {
+	if out, err = carry(t, confirm...); !refusedWith(err, "left out: 18") || !strings.Contains(out, fmt.Sprintf(counts, "Carried over", 0, 10)) {
 		t.Fatalf("second run: %q, %v", out, err)
 	}
 	carriedAll("second run")
@@ -359,11 +361,11 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	refused("beside a server", "1 other sessions", append(confirm, "--to", "1000", "--from", done)...)
 	otherSessions = func(*store.Store, string) (int, error) { return 0, nil }
 
-	if out, err = raise(t, "--to", "1000", "--from", done); !refusedWith(err, "trial run") || !strings.Contains(out, "To raise to 1000: 15\nAt least there already: 0\n") {
+	if out, err = raise(t, "--to", "1000", "--from", done); !refusedWith(err, "trial run") || !strings.Contains(out, "To raise to 1000: 17\nAt least there already: 0\n") {
 		t.Fatalf("trial raise: %q, %v", out, err)
 	}
 	carriedAll("trial raise")
-	if out, err = raise(t, append(confirm, "--to", "1000", "--from", done)...); err != nil || !strings.Contains(out, "Raised to 1000: 15\n") || !strings.Contains(out, "Done.") {
+	if out, err = raise(t, append(confirm, "--to", "1000", "--from", done)...); err != nil || !strings.Contains(out, "Raised to 1000: 17\n") || !strings.Contains(out, "Done.") {
 		t.Fatalf("raise: %q, %v", out, err)
 	}
 	for who, c := range cases {
@@ -383,7 +385,7 @@ func TestCarryDeviceRecordsCommand(t *testing.T) {
 	}
 	unchanged("raise", "erased", "nobody")
 	if err := d.restored.QueryRow(`SELECT details_json FROM audit_events WHERE action='system.seen_heads_generation_raised'`).Scan(&details); err != nil ||
-		!strings.Contains(details, `"generation":1000`) || !strings.Contains(details, `"raised":15`) || !strings.Contains(details, "restore-31-Dec") || strings.Contains(details, "forked") {
+		!strings.Contains(details, `"generation":1000`) || !strings.Contains(details, `"raised":17`) || !strings.Contains(details, "restore-31-Dec") || strings.Contains(details, "forked") {
 		t.Fatalf("audit: %s, %v", details, err)
 	}
 
@@ -431,6 +433,38 @@ func TestRaiseGenerationOfEverybody(t *testing.T) {
 	// A fence that didn't finish.
 	d.exec(d.restored, `UPDATE system_settings SET value='{"timeline":0,"at":0}' WHERE key=?`, store.DatabaseMarkSetting)
 	if _, err := raise(t, append(confirm, "--to", "2000", "--all")...); !refusedWith(err, "fence-restored-database") || d.generation("has") != 1000 {
+		t.Fatal(err)
+	}
+}
+
+// A carry that finds everything the same has still checked everybody, so nobody else needs a raise.
+func TestNoRaiseOfEverybodyAfterACarryWithoutChanges(t *testing.T) {
+	d := newRecordDatabases(t, "has")
+	for _, db := range []*sql.DB{d.restored, d.old} {
+		d.put(db, "has", deviceRecord{key: "k", generation: 4, logs: []string{"ab"}})
+	}
+	confirm := []string{"--confirm", "localhost", "--reason", "restore"}
+	if out, err := fence(t, confirm...); err != nil {
+		t.Fatal(out, err)
+	}
+	carries := func(want int) {
+		t.Helper()
+		var n int
+		if err := d.restored.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action='system.keyrings_carried'`).Scan(&n); err != nil || n != want {
+			t.Fatalf("%d audit rows of a carry, want %d: %v", n, want, err)
+		}
+	}
+	if out, err := carry(t); !refusedWith(err, "trial run") {
+		t.Fatal(out, err)
+	}
+	carries(0)
+	for range 2 {
+		if out, err := carry(t, confirm...); err != nil || !strings.Contains(out, "Carried over: 0\nAlready the same: 1\n") {
+			t.Fatalf("%q, %v", out, err)
+		}
+		carries(1)
+	}
+	if _, err := raise(t, append(confirm, "--to", "1000", "--all")...); !refusedWith(err, "Name only the people") || d.generation("has") != 4 {
 		t.Fatal(err)
 	}
 }

@@ -145,7 +145,8 @@ func OpenCarrySource(databaseURL, app string) (*Store, error) {
 // Nothing can change a keyring or an account in old from before it is read until s has committed,
 // so what is carried is the last state old had. ErrCarryUncertain means the commit may or may not
 // have happened, ErrCarryStale that it did and old may have changed just before.
-// If nothing differs it writes nothing, not even the audit row.
+// If nothing differs it writes only the audit row, and not even that once there is one since the
+// restore: RaiseSeenGeneration goes by it.
 func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOptions) (KeyringCarryReport, error) {
 	var report KeyringCarryReport
 	if !s.postgres || !old.postgres {
@@ -237,8 +238,15 @@ func (s *Store) CarryKeyrings(old *Store, audit *AuditEvent, opt KeyringCarryOpt
 				return err
 			}
 		}
-		if opt.DryRun || len(changed) == 0 && len(plan.deletions) == 0 && report.RecordsCarried == 0 {
+		if opt.DryRun {
 			return errDryRun
+		}
+		if len(changed) == 0 && len(plan.deletions) == 0 && report.RecordsCarried == 0 {
+			if noted, err := carriedSinceRestore(tx); err != nil {
+				return err
+			} else if noted {
+				return errDryRun
+			}
 		}
 		if err := writeKeyrings(tx, from, changed); err != nil {
 			return err
@@ -749,6 +757,13 @@ func writeKeyrings(tx *sql.Tx, from *keyringSnapshot, people []keyringPerson) er
 		}
 	}
 	return nil
+}
+
+// carriedSinceRestore finds the audit row of a carry that no later restore made worthless.
+func carriedSinceRestore(tx *sql.Tx) (carried bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM audit_events c WHERE c.action='system.keyrings_carried' AND c.outcome='success'
+ AND NOT EXISTS(SELECT 1 FROM audit_events r WHERE r.action='system.restored' AND r.outcome='success' AND r.created_at>=c.created_at))`).Scan(&carried)
+	return carried, err
 }
 
 func carryAudit(audit *AuditEvent, r KeyringCarryReport) error {
