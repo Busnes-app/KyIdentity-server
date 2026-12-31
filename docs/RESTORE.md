@@ -389,6 +389,10 @@ the command's own sessions. Then:
 If the command fails after it began, no server of this release starts on the database; run the
 command again.
 
+Commands such as `disable-user` and `apply-setup` don't update the schema, so run them on a copy from
+an older release only afterwards: after this command, or, where none is needed, after the first start
+of this release.
+
 **A server notices most restores by itself.** PostgreSQL starts a new timeline at every restore, and
 the servers note the timeline each minute. A server that starts on a new timeline, on a database
 server started after the last note, refuses to run and names the command. A server that is running
