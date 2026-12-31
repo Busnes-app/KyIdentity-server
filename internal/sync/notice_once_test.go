@@ -77,10 +77,10 @@ func TestWorkersNoteEachAttempt(t *testing.T) {
 			return err
 		}},
 		{"deletion notice", f.user.ID, func() error {
-			if _, err := raw.Exec(`UPDATE orgs SET status='deletion_scheduled',delete_after=? WHERE id='default'`, now.Add(9*24*time.Hour).Unix()); err != nil {
+			if _, err := raw.Exec(`INSERT INTO erase_notices(org_id,user_id,next_attempt_at) VALUES(?,?,?)`, store.DefaultOrgID, f.user.ID, now.Add(-time.Minute)); err != nil {
 				return err
 			}
-			_, err := raw.Exec(`INSERT INTO erase_notices(org_id,user_id,next_attempt_at) VALUES('default',?,?)`, f.user.ID, now.Add(-time.Minute))
+			_, err := raw.Exec(`UPDATE orgs SET status='deletion_scheduled',delete_after=? WHERE id=?`, now.Add(9*24*time.Hour).Unix(), store.DefaultOrgID)
 			return err
 		}},
 	} {
