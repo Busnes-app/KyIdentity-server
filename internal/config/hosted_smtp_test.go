@@ -64,3 +64,39 @@ func TestHostedSMTPParticipatesInReplicaFingerprint(t *testing.T) {
 		})
 	}
 }
+
+// The signing key is protected like the SMTP file, and replicas must agree on it. A deployment
+// without one keeps the fingerprint it had.
+func TestHostedDKIMFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dkim.json")
+	t.Setenv(HostedSMTPDKIMFileEnv, path)
+	for mode, ok := range map[os.FileMode]bool{0o400: true, 0o644: false} {
+		_ = os.Remove(path)
+		if err := os.WriteFile(path, []byte(`{"domain":"example.test"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := loadHostedDKIM("multi"); (err == nil && got != "") != ok {
+			t.Errorf("mode %o: %v", mode, err)
+		}
+	}
+	if got, err := loadHostedDKIM("single"); got != "" || err != nil {
+		t.Error("single-tenant config inspected the hosted file")
+	}
+	print := func(dkim string) map[string]string {
+		t.Helper()
+		f, err := ReplicaFingerprint(&Config{Tenancy: "multi", EncryptionKey: make([]byte, 32), HostedSMTP: "same", HostedDKIM: dkim}, ReplicaKeys{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	if fields := DiffFingerprint(print("one"), print("two")); !slices.Equal(fields, []string{HostedSMTPDKIMFileEnv}) {
+		t.Errorf("changed fields = %v", fields)
+	}
+	if _, there := print("")[HostedSMTPDKIMFileEnv]; there {
+		t.Error("a fingerprint without a key names it")
+	}
+}

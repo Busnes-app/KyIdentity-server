@@ -487,3 +487,64 @@ func TestHeldNoticeWaitsForTheMailServer(t *testing.T) {
 		t.Errorf("tried for %s", lasted)
 	}
 }
+
+// Erasure notices: one the server never takes ends and is audited as refused, and a server that is
+// away stops the pass; what it didn't try stays due.
+func TestEraseNoticesAndTheMailServer(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	erasureOrg(t, s, "home", map[string]string{"ann": "active", "bob": "active"})
+	if out, err := erase(t, s, "home", "home-holder", "totp"); err != nil || out.Notices != 2 {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	now := time.Now().UTC()
+	pass := func(at time.Time, answer error) (tried int) {
+		t.Helper()
+		if _, err := s.Platform().SendEraseNotices(t.Context(), at, func(EraseNotice) error { tried++; return answer }); err != nil {
+			t.Fatal(err)
+		}
+		return tried
+	}
+	if n := pass(now, errors.Join(ErrMailLater, ErrMailRouteDown)); n != 1 {
+		t.Fatalf("%d tried while the server is away, want 1", n)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM erase_notices WHERE attempts=0`); n != 1 {
+		t.Fatalf("%d untouched, want 1", n)
+	}
+	if n := pass(now.Add(time.Hour), ErrMailRefused); n != 2 {
+		t.Fatalf("%d tried, want both", n)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM erase_notices`); n != 0 {
+		t.Fatalf("%d refused notices are still owed", n)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM audit_events WHERE action='account.erase_notice' AND details_json LIKE '%"reason":"refused"%'`); n != 2 {
+		t.Fatalf("%d audit rows for a refusal, want 2", n)
+	}
+}
+
+func TestKeyringNoticesAndTheMailServer(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	mustExec(t, s, `UPDATE users SET email='ada@krotri.app'`)
+	mustExec(t, s, noticeContact, DefaultOrgID, u.ID)
+	now := queueKeyringNotice(t, s, u.ID)
+	pass := func(at time.Time, answer error) (tried int) {
+		t.Helper()
+		if err := s.DeliverKeyringNotices(t.Context(), at, func(KeyringNotice) error { tried++; return answer }); err != nil {
+			t.Fatal(err)
+		}
+		return tried
+	}
+	if n := pass(now, errors.Join(ErrMailLater, ErrMailRouteDown)); n != 1 {
+		t.Fatalf("%d tried while the server is away, want 1", n)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM keyring_notices`); n != 2 {
+		t.Fatalf("%d left, want 2", n)
+	}
+	if n := pass(now.Add(time.Hour), ErrMailRefused); n != 2 {
+		t.Fatalf("%d tried, want 2", n)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM keyring_notices`); n != 0 {
+		t.Fatalf("%d refused notices left", n)
+	}
+}

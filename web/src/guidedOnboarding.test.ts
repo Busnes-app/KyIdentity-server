@@ -108,6 +108,24 @@ describe('guided steps', () => {
     expect(await checkGuidedSetup()).toBe('unavailable');
   });
 
+  it('keeps asking while the mail waits, and stops when nobody can tell', async () => {
+    vi.useFakeTimers();
+    try {
+      const answer = (result: string) => Response.json({ result });
+      const request = vi.fn<typeof fetch>().mockResolvedValueOnce(answer('waiting')).mockResolvedValueOnce(answer('')).mockResolvedValueOnce(answer('unknown'));
+      vi.stubGlobal('fetch', request);
+      const refused = vi.fn();
+      const unsent = vi.fn();
+      onMailRefused(refused, unsent);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(unsent.mock.calls).toEqual([['waiting'], [''], ['unknown']]);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(refused).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('tells once when the mail with the code was refused, and stops asking', async () => {
     vi.useFakeTimers();
     try {

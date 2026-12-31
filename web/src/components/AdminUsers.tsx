@@ -439,7 +439,9 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       {issued && (
         <Modal title={`${issued.link.kind === 'activation' ? 'Activation link' : 'Password reset link'} for ${issued.user.username}`} onClose={() => setIssued(null)}>
           <div className="modal-body">
-            {issued.link.delivery === 'email' ? (
+            {issued.link.queued ? (
+              <p role="status">The mail to {issued.user.email} isn’t sent yet: the mail server isn’t taking it right now. We keep trying, for an hour at most. The link expires {new Date(issued.link.expiresAt).toLocaleString()}; any earlier link no longer works. If you send another one, it replaces this one and only the newest goes out.</p>
+            ) : issued.link.delivery === 'email' ? (
               <p>Sent to {issued.user.email}. It expires {new Date(issued.link.expiresAt).toLocaleString()}; any earlier link no longer works.</p>
             ) : (
               <>

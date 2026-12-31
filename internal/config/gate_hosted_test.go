@@ -184,3 +184,50 @@ func TestHostedActivationSinkOnlyAtStaging(t *testing.T) {
 		t.Fatalf("sink on without the switch: %v", err)
 	}
 }
+
+// Either way for system mail is enough; both, neither or half of one stops the start.
+func TestMultiTenantGateOwnSMTP(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(text), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	smtp, dkim := file("smtp.json", `{"host":"relay.example.test"}`), file("dkim.json", `{"domain":"example.test"}`)
+	for name, tc := range map[string]struct {
+		twilio     bool
+		smtp, dkim string
+		want       string
+	}{
+		"own server":             {false, smtp, dkim, ""},
+		"Twilio Email":           {true, "", "", ""},
+		"both":                   {true, smtp, dkim, "keep one"},
+		"neither":                {false, "", "", "this is a hosted build: system mail requires"},
+		"own without a key":      {false, smtp, "", "this is a hosted build: system mail requires"},
+		"only a key":             {false, "", dkim, "this is a hosted build: system mail requires"},
+		"Twilio Email and a key": {true, "", dkim, "keep one"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withEnv(t, hostedEnv(t))
+			if !tc.twilio {
+				for _, env := range []string{EmailKeySIDFileEnv, EmailKeySecretFileEnv, EmailFromFileEnv} {
+					os.Unsetenv(env)
+				}
+			}
+			t.Setenv(HostedSMTPFileEnv, tc.smtp)
+			t.Setenv(HostedSMTPDKIMFileEnv, tc.dkim)
+			cfg, err := Load()
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil || (cfg.Email != nil) != tc.twilio || (cfg.HostedSMTP != "" && cfg.HostedDKIM != "") == tc.twilio {
+				t.Fatalf("err %v", err)
+			}
+		})
+	}
+}

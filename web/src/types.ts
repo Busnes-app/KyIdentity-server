@@ -441,7 +441,9 @@ export interface Offboarding {
 
 /** An app a new member of a hosted organisation can open; `everyone` marks one no grant or removal affects. */
 export interface MemberApp { id: string; name: string; everyone: boolean }
-export interface AccountLink { kind: 'activation' | 'reset'; delivery: 'manual' | 'email'; link?: string; expiresAt: string }
+export interface AccountLink { kind: 'activation' | 'reset'; delivery: 'manual' | 'email'; link?: string; expiresAt: string;
+  /** The mail with it isn't sent yet; the server keeps trying. */
+  queued?: boolean }
 export interface MailSettings { host: string; port: number; username: string; from: string; security: 'tls' | 'starttls'; hasPassword: boolean; configured: boolean }
 
 export interface SCIMToken { id: string; scope: 'read' | 'write'; createdAt: string; lastUsedAt?: string; revokedAt?: string }

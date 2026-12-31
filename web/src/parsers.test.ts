@@ -656,6 +656,8 @@ describe('onboarding parsers', () => {
     expect(parseUser({ id: 'u', username: 'x', role: 'user', status: 'active' }).pending).toBe(false);
     const link = parseAccountLink({ kind: 'activation', delivery: 'manual', link: 'https://id/activate?token=t', expiresAt: '2026-09-14T10:00:00Z' });
     expect(link.link).toContain('token=t');
+    expect(link.queued).toBe(false);
+    expect(parseAccountLink({ kind: 'reset', delivery: 'email', queued: true, expiresAt: '2026-09-14T10:00:00Z' }).queued).toBe(true);
     expect(() => parseAccountLink({ kind: 'magic', delivery: 'manual', expiresAt: 'x' })).toThrow();
   });
 
