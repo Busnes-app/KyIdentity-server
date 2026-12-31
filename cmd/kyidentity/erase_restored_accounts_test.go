@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -153,6 +154,116 @@ func TestEraseRestoredCommand(t *testing.T) {
 	}
 }
 
+// Nobody else gets the mailbox address of somebody erased here. That needs the server's key, which
+// only the configuration has: no store of this test is given one before the command has run.
+func TestEraseRestoredKeepsMailboxAddresses(t *testing.T) {
+	dbURL, _ := replicaEnv(t)
+	noStrangers(t)
+	s, err := startCheck(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("kypg", dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := raw.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	org := func() string {
+		t.Helper()
+		id, err := store.CreateOrgForTest(s, "customer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id.String()
+	}
+	stays, ends := org(), org()
+	for id, in := range map[string]string{"erased": stays, "member": stays, "ended": ends} {
+		exec(`INSERT INTO users(id,org_id,username,display_name,email,password_hash,role,status,pending,password_change_required,created_at,updated_at,mailbox_address) VALUES(?,?,?,'',?,'','user','active',FALSE,FALSE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,?)`, id, in, id, id+"@signin.test", id+"@mail.test")
+	}
+	// This build starts single-tenant only, so the database is multi-tenant once a command has
+	// compared the two. The command asks for other sessions again in its transaction.
+	multi := false
+	otherSessions = func(s *store.Store, _ string) (int, error) {
+		if multi {
+			return 0, nil
+		}
+		multi = true
+		return 0, s.SetSetting(store.TenancySetting, "multi")
+	}
+	t.Cleanup(func() { otherSessions = (*store.Store).OtherSessions })
+	single := func() {
+		multi = false
+		exec(`UPDATE system_settings SET value='single' WHERE key=?`, store.TenancySetting)
+	}
+	confirm := []string{"--confirm", "localhost", "--reason", "restore-31-Dec"}
+	if _, err := fence(t, confirm...); err != nil {
+		t.Fatal(err)
+	}
+
+	key, err := hex.DecodeString(os.Getenv("KYIDENTITY_ENCRYPTION_KEY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := store.EraseAgainList{Lines: []store.EraseAgainLine{{Kind: store.AgainEndOrg, OrgID: ends}, {Kind: store.AgainErase, OrgID: stays, UserID: "erased"}}}
+	if err := raw.QueryRow(`SELECT (value::jsonb->>'timeline')||':'||(value::jsonb->>'at') FROM system_settings WHERE key=?`, store.RestoreFenceSetting).Scan(&list.Restore); err != nil {
+		t.Fatal(err)
+	}
+	f, err := newOwnerFile(filepath.Join(t.TempDir(), "again.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := writeEraseAgain(f, "http://localhost:5867", key, list, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	left := func(want ...int) {
+		t.Helper()
+		var people, retired int
+		if err := raw.QueryRow(`SELECT (SELECT count(*) FROM users WHERE id IN ('erased','member','ended')),(SELECT count(*) FROM retired_mailbox_addresses)`).Scan(&people, &retired); err != nil || people != want[0] || retired != want[1] {
+			t.Fatalf("%d people and %d retired addresses, want %v: %v", people, retired, want, err)
+		}
+	}
+	const counts = ": 1 accounts and 1 organisations\n"
+	single()
+	if out, err := eraseRestored(t, "--from", f.Name()); !refusedWith(err, "trial run") || !strings.Contains(out, "To erase"+counts) {
+		t.Fatalf("trial run: %q, %v", out, err)
+	}
+	left(3, 0)
+	// The restored database can't tell another key, only the list can.
+	t.Setenv("KYIDENTITY_ENCRYPTION_KEY", strings.Repeat("07", 32))
+	single()
+	for _, args := range [][]string{nil, confirm} {
+		if out, err := eraseRestored(t, append([]string{"--from", f.Name()}, args...)...); !refusedWith(err, "another KYIDENTITY_ENCRYPTION_KEY") || out != "" {
+			t.Fatalf("another key: %q, %v", out, err)
+		}
+	}
+	t.Setenv("KYIDENTITY_ENCRYPTION_KEY", hex.EncodeToString(key))
+	left(3, 0)
+	single()
+	if out, err := eraseRestored(t, append([]string{"--from", f.Name()}, confirm...)...); err != nil || !strings.Contains(out, "Erased"+counts) {
+		t.Fatalf("run: %q, %v", out, err)
+	}
+	left(1, 2)
+
+	// As the server asks, with its own key; under another one the entries wouldn't count.
+	s.SetSealKey(key)
+	for address, want := range map[string]bool{"erased@mail.test": false, "ended@mail.test": false, "erased@signin.test": true, "never@mail.test": true} {
+		if free, err := s.Platform().EmailAvailable(address); err != nil || free != want {
+			t.Errorf("%s is available: %v, %v", address, free, err)
+		}
+	}
+	s.SetSealKey(bytes.Repeat([]byte{7}, 32))
+	if _, err := s.Platform().EmailAvailable("never@mail.test"); err == nil {
+		t.Error("the addresses were retired under another key")
+	}
+}
+
 func TestEraseRestoredNeedsPostgres(t *testing.T) {
 	commandEnv(t)
 	t.Setenv("KYIDENTITY_DATABASE_URL", "")
@@ -197,7 +308,8 @@ func TestEraseAgainListFormat(t *testing.T) {
 	}
 	defer f.Close()
 	const issuer = "https://id.example.test"
-	if err := writeEraseAgain(f, issuer, list, at); err != nil {
+	key := bytes.Repeat([]byte{1}, 32)
+	if err := writeEraseAgain(f, issuer, key, list, at); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(f.Name())
@@ -205,8 +317,11 @@ func TestEraseAgainListFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	if got, err := readEraseAgain(strings.NewReader(text), issuer); err != nil || !reflect.DeepEqual(got, list) {
+	if got, err := readEraseAgain(strings.NewReader(text), issuer, key); err != nil || !reflect.DeepEqual(got, list) {
 		t.Fatalf("%+v, %v", got, err)
+	}
+	if _, err := readEraseAgain(strings.NewReader(text), issuer, bytes.Repeat([]byte{2}, 32)); err == nil || strings.Contains(text, hex.EncodeToString(key)) {
+		t.Errorf("another key: %v", err)
 	}
 	end := "end\t7\n"
 	for name, bad := range map[string]string{
@@ -222,18 +337,18 @@ func TestEraseAgainListFormat(t *testing.T) {
 		"no person":        strings.Replace(text, "erase\tb\tu2", "erase\tb\t", 1),
 		"a field too many": strings.Replace(text, "end_org\ta", "end_org\ta\tu1", 1),
 		"a bad time":       strings.Replace(text, "org_waits\tc\t2026", "org_waits\tc\tx2026", 1),
-		"another format":   strings.Replace(text, eraseAgainFormat, "ky-erase-again/2", 1),
+		"another format":   strings.Replace(text, eraseAgainFormat, "ky-erase-again/1", 1),
 		"a bad position":   strings.Replace(text, "\t7\t8\t", "\t7\tx\t", 1),
 	} {
 		if bad == text {
 			t.Fatalf("%s changes nothing", name)
 		}
-		if _, err := readEraseAgain(strings.NewReader(bad), issuer); err != errNotEraseAgain {
+		if _, err := readEraseAgain(strings.NewReader(bad), issuer, key); err != errNotEraseAgain {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	list.Lines = []store.EraseAgainLine{{Kind: store.AgainErase, OrgID: "b", UserID: "u\tx"}}
-	if err := writeEraseAgain(f, issuer, list, at); err == nil {
+	if err := writeEraseAgain(f, issuer, key, list, at); err == nil {
 		t.Error("a value with a tab was written")
 	}
 }

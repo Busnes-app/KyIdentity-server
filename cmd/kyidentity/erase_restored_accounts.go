@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/hmac"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -29,7 +32,7 @@ const eraseRestoredUsage = "Usage: kyidentity erase-restored-accounts --from FIL
 
 // eraseAgainFormat is the first field of the list. A change that this command would misread
 // needs another number.
-const eraseAgainFormat = "ky-erase-again/1"
+const eraseAgainFormat = "ky-erase-again/2"
 
 func runEraseRestored(args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("erase-restored-accounts", flag.ContinueOnError)
@@ -66,7 +69,7 @@ func runEraseRestored(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("--from: %w", err)
 	}
-	list, err := readEraseAgain(f, cfg.IssuerURL)
+	list, err := readEraseAgain(f, cfg.IssuerURL, cfg.EncryptionKey)
 	_ = f.Close()
 	if err != nil {
 		return fmt.Errorf("--from: %w", err)
@@ -80,6 +83,7 @@ func runEraseRestored(args []string, out, errOut io.Writer) error {
 	if err := sameInstall(cfg, s, false); err != nil {
 		return fmt.Errorf("refusing: %w", err)
 	}
+	s.SetSealKey(cfg.EncryptionKey) // for the mailbox addresses that stay unavailable
 	alone := func() error {
 		if n, err := otherSessions(s, app); err != nil {
 			return err
@@ -170,9 +174,9 @@ var eraseAgainFields = map[string]struct{ user, at bool }{
 }
 
 // writeEraseAgain writes the heading, one line per entry and the closing line with their number.
-func writeEraseAgain(f *os.File, issuer string, list store.EraseAgainList, now time.Time) error {
+func writeEraseAgain(f *os.File, issuer string, key []byte, list store.EraseAgainList, now time.Time) error {
 	w := bufio.NewWriter(f)
-	if err := tabLine(w, eraseAgainFormat, issuer, list.Restore, strconv.FormatInt(list.OrgRevision, 10), strconv.FormatInt(list.ErasedRevision, 10), now.UTC().Format(time.RFC3339)); err != nil {
+	if err := tabLine(w, eraseAgainFormat, issuer, list.Restore, strconv.FormatInt(list.OrgRevision, 10), strconv.FormatInt(list.ErasedRevision, 10), now.UTC().Format(time.RFC3339), eraseAgainKey(key)); err != nil {
 		return err
 	}
 	for _, l := range list.Lines {
@@ -197,10 +201,17 @@ func writeEraseAgain(f *os.File, issuer string, list store.EraseAgainList, now t
 	return errors.Join(w.Flush(), f.Sync())
 }
 
-var errNotEraseAgain = errors.New("this is not a whole list from carry-keyrings --erase-again")
+var errNotEraseAgain = errors.New("this is not a whole list from this release's carry-keyrings --erase-again. That command can write it again")
 
-// readEraseAgain reads a whole list of this server or refuses it.
-func readEraseAgain(from io.Reader, issuer string) (list store.EraseAgainList, err error) {
+// eraseAgainKey is the check value of the encryption key in a list. carry-keyrings has compared the
+// key with the old database; a restored one can't prove it, and an address retired under another key
+// would be free again for the servers.
+func eraseAgainKey(key []byte) string {
+	return hex.EncodeToString(crypto.DeriveKey(key, "kyidentity:erase-again:key-check"))
+}
+
+// readEraseAgain reads a whole list of this server and its encryption key, or refuses it.
+func readEraseAgain(from io.Reader, issuer string, key []byte) (list store.EraseAgainList, err error) {
 	r := bufio.NewReader(from)
 	next := func() ([]string, error) {
 		text, err := r.ReadString('\n')
@@ -213,11 +224,14 @@ func readEraseAgain(from io.Reader, issuer string) (list store.EraseAgainList, e
 	if err != nil {
 		return list, err
 	}
-	if len(head) != 6 || head[0] != eraseAgainFormat {
+	if len(head) != 7 || head[0] != eraseAgainFormat {
 		return list, errNotEraseAgain
 	}
 	if head[1] != issuer {
 		return list, errors.New("the list belongs to another server")
+	}
+	if !hmac.Equal([]byte(head[6]), []byte(eraseAgainKey(key))) {
+		return list, errors.New("the list was written with another KYIDENTITY_ENCRYPTION_KEY. Use the one that carry-keyrings had")
 	}
 	list.Restore = head[2]
 	var bad [2]error
