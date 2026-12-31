@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -113,7 +114,7 @@ func TestHostedCommandsPutBackRecords(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	list := filepath.Join(t.TempDir(), "billing")
-	text := `{"format":"` + store.AppPeopleFormat + `","issuer":"https://id.krotri.app","client":"` + store.BillingList + `","at":"2026-12-31T06:40:01Z"}
+	text := `{"format":"` + store.AppPeopleFormat + `","issuer":"https://id.krotri.app","client":"` + store.BillingList + `","at":"` + time.Now().UTC().Format(time.RFC3339) + `"}
 {"org":"0b9d3c1e-63ab-4b6c-9d4b-0f6f3e0a7c11","active":true,"billing_ref":"b1","home_region":"eu","plan":"team","max_seats":3}
 {"end":1}
 `
