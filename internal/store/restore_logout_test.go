@@ -83,6 +83,24 @@ func TestARestoreKeepsWhatIsOwedForAnErasedPerson(t *testing.T) {
 	}
 }
 
+// An app that is disabled or has no logout address hears of nobody.
+func TestARestoreTellsNoAppThatIsOff(t *testing.T) {
+	t.Parallel()
+	for name, off := range map[string]string{"disabled": `enabled=FALSE`, "no receiver": `backchannel_logout_uri=''`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			tenancyExec(t, f.s, `UPDATE oauth_clients SET `+off+` WHERE id='app'`)
+			_, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+			f.ok(err)
+			told := f.deliver()
+			if _, ok := told["app"]; ok || len(told) != 1 {
+				t.Fatalf("told %q", told)
+			}
+		})
+	}
+}
+
 // Whatever happens to the person later, the logout is neither sent again nor made a stronger one:
 // it would end the sign-ins made since, and phones would delete what they hold.
 func TestALaterCauseLeavesALogoutOfTheWholePerson(t *testing.T) {

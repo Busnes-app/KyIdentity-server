@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,6 +94,33 @@ func TestLogoutTokenShapeAndSeparationFromLoginTokens(t *testing.T) {
 	}
 	if _, err := e.verifyAccessToken(token); err == nil {
 		t.Fatal("a logout token was accepted as an access token")
+	}
+}
+
+// After a restore every app gets the logout of every person, also of those who never used it. So
+// it holds IDs and what the protocol asks for, and nothing else about the person.
+func TestLogoutTokenOfAWholePersonHasOnlyIDs(t *testing.T) {
+	e, db, cleanup := setupTestOAuthEngine(t)
+	defer cleanup()
+	u := testUser(t, db)
+	testClient(t, db, "app", "public", []string{"https://app/cb"}, []string{"openid", "profile", "email"})
+	want := []string{"aud", "events", "exp", "iat", "iss", "jti", "ky_reason", "ky_restored", "sub"}
+	for _, multiTenant := range []bool{false, true} {
+		if multiTenant {
+			e.SetMultiTenant(true)
+			want = []string{"aud", "events", "exp", "iat", "iss", "jti", "ky_reason", "ky_restored", "org_id", "sub"}
+		}
+		token, err := e.SignLogoutToken("app", u.ID, "", store.DefaultOrgID, store.LogoutSignInAgain, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, err := logoutClaims(e, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Sorted(maps.Keys(claims)); !slices.Equal(got, want) {
+			t.Fatalf("multi-tenant %v: claims %q, want %q", multiTenant, got, want)
+		}
 	}
 }
 

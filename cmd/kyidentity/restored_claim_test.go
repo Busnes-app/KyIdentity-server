@@ -131,7 +131,7 @@ func TestFenceStopsBesideOtherSessions(t *testing.T) {
 			untouched("a failed count")
 			anySessions = strangers(&n)
 			out, err := fence(t, append(confirm, "--allow-other-sessions")...)
-			if err != nil || !strings.Contains(out, "Done.") || !strings.Contains(out, plainLogouts(1)) || !strings.Contains(out, "WARNING: 1 of the other sessions") {
+			if err != nil || !strings.Contains(out, "Done.") || !strings.Contains(out, plainLogouts(1)) || !strings.Contains(out, "WARNING: 1 of the other sessions") || !strings.Contains(out, "Every KyIdentity server has to be stopped") {
 				t.Fatalf("%v:\n%s", err, out)
 			}
 		})

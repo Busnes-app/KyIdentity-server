@@ -327,10 +327,9 @@ end all their sessions, so sign-ins made after the restore point end too. See
 **Close every other session of the database first.** Beside one the apps can't be told that it was a
 restore, so browsers delete their keys, and KyMessages messages that aren't in the key backup yet can
 be lost. Sessions of every login count: a server, a connection pooler's, monitoring, an open `psql`.
-`fence-restored-database` refuses beside them before it writes anything, and names them;
-`--allow-other-sessions` makes it go on all the same, at that price. Use it only when you are sure
-that no server runs: one would go on writing. `kyidentity restore` doesn't refuse: it warns before it
-reads the shares, so stop it there and close them. This lists them, itself left out:
+`fence-restored-database` refuses beside them before it writes anything, and names them. `kyidentity
+restore` doesn't refuse: it warns before it reads the shares, so stop it there and close them. This
+lists them, itself left out:
 
 ```sql
 SELECT pid, usename, application_name FROM pg_stat_activity
@@ -374,13 +373,14 @@ With SQLite the command can't see other sessions at all.
 5. Start the servers with the address still closed to everybody but administrators. Accounts that
    were deleted after the restore point, or erased and not erased again in step 4, are here again and
    can sign in, with the keyring they had. Delete them again, and do the rest of
-   [What you reapply by hand](#what-you-reapply-by-hand), before you let people in. Then go on with the sections below, as after a capsule.
+   [What you reapply by hand](#what-you-reapply-by-hand), before you let people in. Then go on
+   with the sections below, as after a capsule.
 
 It needs the servers' full environment, and refuses when another session of the database is open
-and `--allow-other-sessions` isn't given, when the configuration isn't the one recorded in the
-database, and when a newer release wrote the schema. A connection pooler keeps sessions of stopped servers for its idle time;
-`SELECT pg_terminate_backend(PID)` closes one at once. Run a
-second time, it says that this restore was done already; after one more restore, add `--again`.
+(`fence-restored-database -h` has the way out for one that can't be closed), when the configuration
+isn't the one recorded in the database, and when a newer release wrote the schema. A connection
+pooler keeps sessions of stopped servers for its idle time; `SELECT pg_terminate_backend(PID)` closes
+one at once. Run a second time, it says that this restore was done already; after one more restore, add `--again`.
 
 **A copy from an older release:** the command updates the schema itself before it does the rest.
 Never start a server for that: it would serve the old sessions. The trial run then only says that
@@ -460,9 +460,11 @@ somebody put back by `put-back-records` they end.
 - Logouts for an app that is switched off, or that has no logout URI at the moment, wait for 90 days.
   They end the sessions there when it is back.
 - **An app that never had a logout URI gets none.** End the sessions in that app yourself.
-- An app gets these logouts also for people this database doesn't link it with, since access given after
-  the restore point isn't in it. They have the random user ID, and on a multi-tenant install the
-  organisation ID, but no name, address or role.
+- **Every app with a logout URI gets the user IDs of all people, also of those who never used it.**
+  Access given after the restore point isn't in this database, so it can't tell who used which app.
+  Think of that if one of your apps belongs to somebody else. The IDs are random; on a multi-tenant
+  install the organisation ID comes with them. No name, address or role does. An app whose
+  OAuth client is disabled gets nothing while it is.
 
 ### Put back who was created after the restore point
 

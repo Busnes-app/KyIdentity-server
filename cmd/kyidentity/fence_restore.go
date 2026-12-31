@@ -30,8 +30,8 @@ const fenceUsage = "Usage: kyidentity fence-restored-database [--not-a-restore] 
 	"                    PostgreSQL: go on although other sessions use the database. The apps are\n" +
 	"                    then not told that a restore ended the sign-ins, so browsers delete their\n" +
 	"                    keys, and KyMessages messages that aren't in the key backup yet can be\n" +
-	"                    lost. Close the sessions instead if you can, and be sure that no\n" +
-	"                    server runs: it would go on writing\n"
+	"                    lost. Not a normal step: close the sessions instead. Every KyIdentity\n" +
+	"                    server has to be stopped all the same: it would go on writing\n"
 
 // otherSessions is a variable because tests share one database.
 var otherSessions = (*store.Store).OtherSessions
@@ -136,11 +136,11 @@ func runFenceRestoredDatabase(args []string, out, errOut io.Writer) error {
 		}
 		goOn := ""
 		if !*notRestored {
-			goOn = " Once you are sure that no server runs, --allow-other-sessions goes on beside them, but then " + unmarkedLoss + "."
+			goOn = " Only if one can't be closed and is no server's, --allow-other-sessions goes on all the same, but then " + unmarkedLoss + "."
 		}
 		return fmt.Errorf("refusing: %d other sessions use this database as the same role. Stop every KyIdentity server first; a connection pooler closes the sessions of stopped servers after its idle time, and SELECT pg_terminate_backend(PID) closes one at once.%s Sessions of every role here:%s", n, goOn, nameSessions(sessions))
 	} else if n > 0 {
-		fmt.Fprintf(out, "WARNING: %d of the other sessions use the role of the servers. If one is a server's, it goes on writing to this database. Then stop it and restore once more.\n", n)
+		fmt.Fprintf(out, "WARNING: %d of the other sessions use the role of the servers. Every KyIdentity server has to be stopped: one that runs goes on writing to this database. If one did, stop it and restore once more.\n", n)
 	}
 	if !*notRestored {
 		if sessions, err = anySessions(s, app); err != nil {
@@ -219,7 +219,7 @@ const unmarkedLoss = "browsers delete their keys, and KyMessages messages that a
 
 // sessionsInTheWay is why the fence stops, with the sessions to close.
 func sessionsInTheWay(sessions []store.DatabaseSession) string {
-	return besideSessions(len(sessions)) + " Close them, or go on all the same with --allow-other-sessions." + nameSessions(sessions)
+	return besideSessions(len(sessions)) + " Stop every KyIdentity server and close them. Only if one can't be closed and is no server's, --allow-other-sessions goes on all the same." + nameSessions(sessions)
 }
 
 // nameSessions lists at most 20 sessions, one on a line.
