@@ -266,7 +266,11 @@ func (s *Store) DeliverHeldNotices(ctx context.Context, now time.Time, send func
 			return err
 		}
 		body = strings.TrimRight(body, "\r\n") + "\r\n\r\nThis message is from " + time.Unix(held, 0).UTC().Format("2 January 2006") + ". It was held back until your email address was confirmed.\r\n"
-		if err := send(to, subject, body); err != nil && attempts < alertDeliveryAttempts {
+		err = send(to, subject, body)
+		if errors.Is(err, ErrMailRouteDown) && time.Duration(attempts)*heldMailWait < queuedNoticeLife {
+			return nil
+		}
+		if err != nil && !errors.Is(err, ErrMailRefused) && (attempts < alertDeliveryAttempts || errors.Is(err, ErrMailLater) && time.Duration(attempts)*heldMailWait < queuedNoticeLife) {
 			continue
 		}
 		if _, err := s.db.Exec(`DELETE FROM held_notices WHERE id=?`, id); err != nil {

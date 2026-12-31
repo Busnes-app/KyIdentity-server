@@ -956,7 +956,7 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		id                                       int64
 		userID, kind, title, summary, sev, state string
 		attempts, count                          int
-		first, last                              time.Time
+		first, last, created                     time.Time
 	}
 	// Claim before sending, as ClaimDueSyncEvents does: the outer WHERE re-checks the lease,
 	// so two replicas never hold the same row. A claim a dead replica left expires.
@@ -996,8 +996,8 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	for _, id := range ids {
 		unreached[id] = true
 		d := due{id: id}
-		if err := s.rdb.QueryRow(`SELECT d.user_id, d.kind, d.attempts, a.title, a.summary, a.severity, a.status, a.count, a.first_seen, a.last_seen
- FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id WHERE d.id=?`, id).Scan(&d.userID, &d.kind, &d.attempts, &d.title, &d.summary, &d.sev, &d.state, &d.count, &d.first, &d.last); err != nil {
+		if err := s.rdb.QueryRow(`SELECT d.user_id, d.kind, d.attempts, a.title, a.summary, a.severity, a.status, a.count, a.first_seen, a.last_seen, d.created_at
+ FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id WHERE d.id=?`, id).Scan(&d.userID, &d.kind, &d.attempts, &d.title, &d.summary, &d.sev, &d.state, &d.count, &d.first, &d.last, &d.created); err != nil {
 			return 0, err
 		}
 		batch = append(batch, d)
@@ -1039,15 +1039,22 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		sent++
 		sendErr := send(email, subject, body)
 		attempts := d.attempts + 1
+		// A server that is away for hours neither uses the attempts up nor holds an alert back for
+		// long after it is there again.
+		waits := errors.Is(sendErr, ErrMailLater) && now.Sub(d.created) < queuedNoticeLife
+		wait := alertBackoff(attempts)
+		if waits {
+			wait = min(wait, queuedNoticeRetryMax)
+		}
 		switch {
 		case sendErr == nil:
 			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET status='delivered', attempts=?, last_error='', delivered_at=?, updated_at=? WHERE id=?`, attempts, now, now, d.id)
-		case attempts >= alertDeliveryAttempts:
+		case attempts >= alertDeliveryAttempts && !waits || errors.Is(sendErr, ErrMailRefused):
 			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET status='failed', attempts=?, last_error=?, updated_at=? WHERE id=?`, attempts, alertText(sendErr.Error()), now, d.id)
 		default:
-			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(alertBackoff(attempts)), now, d.id)
+			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(wait), now, d.id)
 		}
-		if err != nil {
+		if err != nil || errors.Is(sendErr, ErrMailRouteDown) {
 			return sent, err
 		}
 	}

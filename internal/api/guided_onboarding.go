@@ -365,7 +365,11 @@ func (g guidedHandler) recoveryMail(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
 		return
 	}
-	result, err := g.s.store.SignupCodeResult(st.UserID)
+	find := g.s.store.SignupCodeResult
+	if g.s.direct != nil {
+		find = g.s.store.DirectCodeResult
+	}
+	result, err := find(st.UserID)
 	if err != nil {
 		stepUpInternalError(w)
 		return

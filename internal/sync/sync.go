@@ -865,7 +865,7 @@ func (e *Engine) runAlerts(worker context.Context) {
 	send := alertSender(settings, mail.Alert)
 	if _, err := e.store.DeliverAlerts(ctx, now, func(to, subject, body string) error {
 		if err := send(to, subject, body); err != nil {
-			return errors.New(mail.SafeError(err)) // stored and shown: a relay's answer can repeat the address
+			return mail.Safe(err) // stored and shown: a relay's answer can repeat the address
 		}
 		return nil
 	}); err != nil && ctx.Err() == nil {

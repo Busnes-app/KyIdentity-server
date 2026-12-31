@@ -113,7 +113,11 @@ func (s *Store) DeliverKeyringNotices(ctx context.Context, now time.Time, send f
 				at+1, user, recovery, at); err != nil {
 				return err
 			}
-			if send(n) != nil {
+			err := send(n)
+			if errors.Is(err, ErrMailRouteDown) {
+				return nil
+			}
+			if err != nil && !errors.Is(err, ErrMailRefused) {
 				continue
 			}
 		}

@@ -55,6 +55,20 @@ func (s *Server) sendEmail(ctx context.Context, m store.RecoveryMessage, env rec
 	}
 }
 
+// sendDirect is sendEmail through the deployment's own SMTP server. A message that server can't take
+// now is tried again, one it never takes ends, and one that may be out is never sent again.
+func (s *Server) sendDirect(ctx context.Context, m store.RecoveryMessage, env recoveryEnvelope) (down bool) {
+	if err := s.store.BeginEmailAttempt(m.ID); err != nil {
+		return false
+	}
+	env.Kind = cmp.Or(env.Kind, mail.Recovery)
+	err := s.direct.Submit(ctx, m.ID, env)
+	if ferr := s.store.FinishMail(m.ID, mail.Outcome(err)); ferr != nil {
+		log.Print("recovery delivery: cannot record an email outcome")
+	}
+	return errors.Is(err, store.ErrMailRouteDown)
+}
+
 func (s *Server) utcDay() int64 { return s.middleware.now().Unix() / 86400 }
 
 func (s *Server) sendVerify(ctx context.Context, m store.RecoveryMessage, env recoveryEnvelope) {

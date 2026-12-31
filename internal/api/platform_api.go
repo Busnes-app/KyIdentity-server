@@ -79,7 +79,9 @@ func newPlatformAPI(s *Server) *PlatformHandler {
 		if err != nil || settings == nil {
 			return nil, err
 		}
-		return settings.SendCode, nil
+		return func(kind mail.Kind, user, proof, to, subject, body string) error {
+			return settings.To(user).SendCode(kind, proof, to, subject, body)
+		}, nil
 	}
 	return h
 }
@@ -440,7 +442,7 @@ func (h *PlatformHandler) mailInvite(r *http.Request, send platformSend, inv *st
 		h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.activation_link_captured", "success", map[string]any{"user_id": inv.UserID})
 		return
 	}
-	if err := send(mail.Invitation, crypto.HashSHA256(inv.Raw), inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
+	if err := send(mail.Invitation, "", crypto.HashSHA256(inv.Raw), inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
 		h.observe(r, platformTokenFrom(r), "", "platform.invite_delivery", "failure", map[string]any{"user_id": inv.UserID, "error": mail.SafeError(err)})
 	}
 }
@@ -693,8 +695,8 @@ func (h *PlatformHandler) answerList(w http.ResponseWriter, r *http.Request, act
 	writePlatformJSON(w, http.StatusOK, map[string]any{"members": members})
 }
 
-// platformSend is mail.Settings.SendCode.
-type platformSend func(kind mail.Kind, proof, to, subject, body string) error
+// platformSend is mail.Settings.SendCode; user is whom a notice without a code or link is for.
+type platformSend func(kind mail.Kind, user, proof, to, subject, body string) error
 
 // memberMail is what a member write mails after it commits.
 type memberMail struct {
@@ -739,7 +741,7 @@ func (h *PlatformHandler) deliver(fresh bool, r *http.Request, m *memberMail) {
 	if n := m.notice; n != nil {
 		body := "Hello " + n.Name + ",\r\n\r\nA member of your organisation changed: " + n.Member + " was " + n.Change +
 			".\r\n\r\nIf you did not expect this, contact support.\r\n"
-		if err := m.send(mail.Notice, "", n.Email, "A change to your organisation", body); err != nil {
+		if err := m.send(mail.Notice, n.User, "", n.Email, "A change to your organisation", body); err != nil {
 			h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.notice_delivery", "failure", map[string]any{"change": n.Change})
 		}
 	}

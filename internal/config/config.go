@@ -219,9 +219,12 @@ type Config struct {
 	// load-balancer and egress ranges, refused as office ranges together with
 	// TRUSTED_PROXY_CIDRS (multi-tenant only).
 	OfficeEdgeCIDRs string
-	HostedSMTP      string
+	// HostedSMTP and HostedDKIM are the SMTP server for system mail and the key that signs it
+	// (KYIDENTITY_HOSTED_SMTP_FILE, KYIDENTITY_HOSTED_SMTP_DKIM_FILE), multi-tenant only. They
+	// hold a password and a private key.
+	HostedSMTP, HostedDKIM string
 	// Email is the Twilio Email sender (KYIDENTITY_EMAIL_*_FILE), multi-tenant only. A hosted
-	// build requires it and refuses KYIDENTITY_HOSTED_SMTP_FILE.
+	// build requires either it or HostedSMTP with HostedDKIM, never both.
 	Email *EmailConfig
 	// PurgeKeys signs the orders with which KyPost erases mail (KYIDENTITY_PURGE_KEYS_FILE),
 	// multi-tenant only. nil: none is signed.
@@ -591,16 +594,24 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	hostedDKIM, err := loadHostedDKIM(tenancy)
+	if err != nil {
+		return nil, err
+	}
 	email, err := loadEmail(tenancy, verify)
 	if err != nil {
 		return nil, err
 	}
-	// Hosted system mail goes only through Twilio Email: no mail, no start.
+	// Hosted system mail has exactly one way out, and through an SMTP server it is signed: no mail,
+	// no start.
 	switch {
-	case HostedBuild && email == nil:
-		return nil, errors.New("this is a hosted build: system mail requires " + EmailKeySIDFileEnv + ", " + EmailKeySecretFileEnv + " and " + EmailFromFileEnv)
-	case email != nil && hostedSMTP != "":
-		return nil, errors.New(HostedSMTPFileEnv + " and Twilio Email are both set; keep one (a hosted build keeps Twilio Email)")
+	case email != nil && (hostedSMTP != "" || hostedDKIM != ""):
+		return nil, errors.New(HostedSMTPFileEnv + " or " + HostedSMTPDKIMFileEnv + " and Twilio Email are both set; keep one")
+	case HostedBuild && email == nil && (hostedSMTP == "" || hostedDKIM == ""):
+		return nil, errors.New("this is a hosted build: system mail requires either " + EmailKeySIDFileEnv + ", " + EmailKeySecretFileEnv + " and " + EmailFromFileEnv +
+			", or " + HostedSMTPFileEnv + " and " + HostedSMTPDKIMFileEnv)
+	case hostedDKIM != "" && hostedSMTP == "":
+		return nil, errors.New(HostedSMTPDKIMFileEnv + " needs " + HostedSMTPFileEnv)
 	}
 	purgeKeys, err := loadPurgeKeys(tenancy)
 	if err != nil {
@@ -714,6 +725,7 @@ func Load() (*Config, error) {
 		OrgOfficeNetworks:          orgOfficeNetworks,
 		OfficeEdgeCIDRs:            officeEdge,
 		HostedSMTP:                 hostedSMTP,
+		HostedDKIM:                 hostedDKIM,
 		Email:                      email,
 		PurgeKeys:                  purgeKeys,
 		SMSSender:                  smsSender,

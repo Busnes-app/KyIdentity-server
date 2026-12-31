@@ -184,6 +184,11 @@ func main() {
 		log.Fatalf("Refusing to start: Twilio Email: %v", err)
 	}
 
+	direct, err := kymail.DeploymentSMTP(cfg.HostedSMTP, cfg.HostedDKIM, cfg.IssuerURL, nil)
+	if err != nil {
+		log.Fatalf("Refusing to start: %v", err)
+	}
+
 	ipHasher := iphash.New()
 	defer ipHasher.Close()
 
@@ -279,7 +284,14 @@ func main() {
 	} else if n > 0 && !cfg.EraseEarlierDeletions {
 		log.Printf("%d people deleted before schema version 71 still have data in the apps; KYIDENTITY_ERASE_EARLIER_DELETIONS=true erases it", n)
 	}
-	syncEngine.SetMailSource(kymail.RuntimeSource(dbStore, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP, email))
+	if direct != nil {
+		if err := dbStore.CloseMailResults(); err != nil {
+			log.Fatalf("Closing the open Twilio Email results failed: %v", err)
+		}
+		syncEngine.SetMailSource(direct.Source(dbStore, cfg.EncryptionKey))
+	} else {
+		syncEngine.SetMailSource(kymail.RuntimeSource(dbStore, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP, email))
+	}
 	syncEngine.SetIssuerURL(cfg.IssuerURL)
 	if cfg.PlatformEventsURL != "" {
 		syncEngine.SetPlatformEventsURL(cfg.PlatformEventsURL)

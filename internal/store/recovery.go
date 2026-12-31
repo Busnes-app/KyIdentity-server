@@ -237,7 +237,7 @@ func (s *Store) putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, s
 		return err
 	}
 	// The replaced code's message must not go out after this one.
-	if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND NOT notice`, p.User); err != nil {
+	if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND `+recoveryMessageSQL, p.User); err != nil {
 		return err
 	}
 	if err := insertRecoveryProofTx(tx, now, p); err != nil {
@@ -253,7 +253,7 @@ func endRecoveryTx(tx *sql.Tx, users []string) error {
 	if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE `+theirs, ids); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM recovery_outbox WHERE `+theirs+` AND NOT notice`, ids)
+	_, err := tx.Exec(`DELETE FROM recovery_outbox WHERE `+theirs+` AND `+recoveryMessageSQL, ids)
 	return err
 }
 
@@ -427,7 +427,7 @@ func (s *Store) StartMemberReset(org OrgID, userID, email, raw string, ttl time.
 			return err
 		}
 		// The replaced link's message must not go out after this one.
-		if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND NOT notice`, userID); err != nil {
+		if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND `+recoveryMessageSQL, userID); err != nil {
 			return err
 		}
 		if err := queueRecoveryMessageTx(tx, now, msg); err != nil {
@@ -651,8 +651,13 @@ func (s *Store) DueRecoveryMessages(channel string, limit int) ([]RecoveryMessag
 	if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE expires_at<=? AND NOT notice`, now.Unix()); err != nil {
 		return nil, err
 	}
+	if channel == "email" {
+		if err := dropUselessMailTx(tx, now); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := tx.Query(`UPDATE recovery_outbox SET next_at=? WHERE id IN (
- SELECT id FROM recovery_outbox WHERE channel=? AND next_at<=? AND NOT attempted AND expires_at>? ORDER BY next_at,id LIMIT ?)
+ SELECT id FROM recovery_outbox WHERE channel=? AND next_at<=? AND NOT attempted AND expires_at>? ORDER BY notice,next_at,id LIMIT ?)
  RETURNING id,channel,user_id,dest,notice,sealed,expires_at,proof_id,voice`, now.Add(time.Minute).Unix(), channel, now.Unix(), now.Unix(), limit)
 	if err != nil {
 		return nil, err

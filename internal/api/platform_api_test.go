@@ -59,7 +59,7 @@ func newPlatformSuiteWithMail(t *testing.T, settings string, opts ...func(*confi
 		if ps.noMail {
 			return nil, nil
 		}
-		return func(kind mail.Kind, _, to, subject, body string) error {
+		return func(kind mail.Kind, _, _, to, subject, body string) error {
 			if (kind == mail.Invitation) != (subject == "Activate your account") {
 				t.Errorf("%q was sent as %s", subject, kind)
 			}

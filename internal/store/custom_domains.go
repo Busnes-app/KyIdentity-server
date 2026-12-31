@@ -113,7 +113,7 @@ type OrgDomain struct {
 
 // DomainNotice is mail to an org's account holder, sent by the caller after commit.
 type DomainNotice struct {
-	Email, Name, Subject, Body string
+	User, Email, Name, Subject, Body string
 }
 
 // TXTLookup is a DNS read; dnscheck.Resolver.TXT in production.
@@ -964,7 +964,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 
 func holderNotice(tx *sql.Tx, org, subject, body string) ([]DomainNotice, error) {
 	var n DomainNotice
-	err := tx.QueryRow(`SELECT u.email,u.display_name FROM orgs o JOIN users u ON u.id=o.account_holder_user_id AND u.org_id=o.id WHERE o.id=?`, org).Scan(&n.Email, &n.Name)
+	err := tx.QueryRow(`SELECT u.id,u.email,u.display_name FROM orgs o JOIN users u ON u.id=o.account_holder_user_id AND u.org_id=o.id WHERE o.id=?`, org).Scan(&n.User, &n.Email, &n.Name)
 	if errors.Is(err, sql.ErrNoRows) || n.Email == "" {
 		return nil, nil
 	}

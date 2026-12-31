@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -127,17 +126,7 @@ func canonicalUSPhone(raw string) (string, bool) {
 	return "+1" + n, true
 }
 
-type recoveryEnvelope struct {
-	To      string `json:"to"`
-	Subject string `json:"subject,omitempty"`
-	Body    string `json:"body"`
-	Code    string `json:"code,omitempty"`
-	ProofID string `json:"proofId,omitempty"`
-	// Kind is empty in a message queued before it was added.
-	Kind mail.Kind `json:"kind,omitempty"`
-	// Proof is the hash the database holds for the code or link in an email.
-	Proof string `json:"proof,omitempty"`
-}
+type recoveryEnvelope = mail.Envelope
 
 // recoveryMessage seals one message for the delivery queue.
 func (s *Server) recoveryMessage(kind mail.Kind, channel, to, subject, body string, expires time.Time) (store.RecoveryMessage, error) {
@@ -146,11 +135,7 @@ func (s *Server) recoveryMessage(kind mail.Kind, channel, to, subject, body stri
 
 func (s *Server) sealRecoveryMessage(channel string, env recoveryEnvelope, expires time.Time) (store.RecoveryMessage, error) {
 	id := uuid.NewString()
-	raw, err := json.Marshal(env)
-	if err != nil {
-		return store.RecoveryMessage{}, err
-	}
-	sealed, err := crypto.Seal(s.cfg.EncryptionKey, "recovery_message", id, raw)
+	sealed, err := mail.SealEnvelope(s.cfg.EncryptionKey, id, env)
 	return store.RecoveryMessage{ID: id, Channel: channel, Dest: s.recoveryDigest(channel, env.To), Sealed: sealed, Expires: expires}, err
 }
 
@@ -177,55 +162,62 @@ func (s *Server) deliverRecoveryChannel(ctx context.Context, channel string) {
 		if len(msgs) == 0 {
 			return
 		}
-		s.sendRecovery(ctx, msgs[0])
+		if s.sendRecovery(ctx, msgs[0]) {
+			return
+		}
 	}
 }
 
 // recoverySMSTimeout bounds one SMS send well inside the queue's one-minute lease.
 const recoverySMSTimeout = 30 * time.Second
 
-func (s *Server) sendRecovery(ctx context.Context, m store.RecoveryMessage) {
-	raw, err := crypto.Open(s.cfg.EncryptionKey, "recovery_message", m.ID, m.Sealed)
-	var env recoveryEnvelope
-	if err != nil || json.Unmarshal(raw, &env) != nil {
+// sendRecovery sends one leased message. It reports whether the way is down, so that nothing else
+// would get through in this pass either.
+func (s *Server) sendRecovery(ctx context.Context, m store.RecoveryMessage) (down bool) {
+	env, err := mail.OpenEnvelope(s.cfg.EncryptionKey, m.ID, m.Sealed)
+	if err != nil {
 		log.Print("recovery delivery: unreadable message")
-		return
+		return false
 	}
 	switch m.Channel {
 	case "sms":
 		if s.verify != nil {
 			s.sendVerify(ctx, m, env)
-			return
+			return false
 		}
 		if s.sms == nil {
-			return
+			return false
 		}
 		if m.Notice {
 			if err := s.store.ReserveRecoveryNotice(m); err != nil {
-				return
+				return false
 			}
 		}
 		sctx, cancel := context.WithTimeout(ctx, recoverySMSTimeout)
 		err = s.sms.Send(sctx, env.To, env.Body)
 		cancel()
 	default:
+		if s.direct != nil {
+			return s.sendDirect(ctx, m, env)
+		}
 		if s.email != nil {
 			s.sendEmail(ctx, m, env)
-			return
+			return false
 		}
 		send, mailErr := s.recoveryMail()
 		if mailErr != nil || send == nil {
-			return
+			return false
 		}
 		err = send(env.To, env.Subject, env.Body)
 	}
 	if err != nil {
 		log.Printf("recovery delivery: %s send failed", m.Channel)
-		return
+		return false
 	}
 	if err := s.store.RecoveryMessageSent(m.ID); err != nil {
 		log.Print("recovery delivery: cannot clear a sent message")
 	}
+	return false
 }
 
 func (s *Server) deliverRecoverySoon(r *http.Request) {

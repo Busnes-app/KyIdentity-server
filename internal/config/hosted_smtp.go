@@ -7,7 +7,11 @@ import (
 	"strings"
 )
 
-const HostedSMTPFileEnv = "KYIDENTITY_HOSTED_SMTP_FILE"
+const (
+	HostedSMTPFileEnv = "KYIDENTITY_HOSTED_SMTP_FILE"
+	// HostedSMTPDKIMFileEnv names the key that signs what goes through HostedSMTPFileEnv.
+	HostedSMTPDKIMFileEnv = "KYIDENTITY_HOSTED_SMTP_DKIM_FILE"
+)
 
 func loadHostedSMTP(tenancy string) (string, error) {
 	path := os.Getenv(HostedSMTPFileEnv)
@@ -15,6 +19,14 @@ func loadHostedSMTP(tenancy string) (string, error) {
 		return "", nil
 	}
 	return readPrivateFile(HostedSMTPFileEnv, path, "SMTP settings", 8<<10)
+}
+
+func loadHostedDKIM(tenancy string) (string, error) {
+	path := os.Getenv(HostedSMTPDKIMFileEnv)
+	if tenancy != "multi" || path == "" {
+		return "", nil
+	}
+	return readPrivateFile(HostedSMTPDKIMFileEnv, path, "DKIM key", 8<<10)
 }
 
 // readPrivateFile reads a nonempty secret file of at most max bytes that only its owner may
