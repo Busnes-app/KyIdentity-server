@@ -366,6 +366,7 @@ with the original state. Show a way to try again; do not start another sign-in b
 A phone app gets it from a button the person taps. KyIdentity knows a phone app by its
 redirect URI: `https` with the path `/auth/android/callback` or `/auth/ios/callback`, or an
 own scheme written as a reversed domain name (`com.example.app:/callback`). Use one of these.
+The sign-in page also leaves out its link to the signup page (`KYIDENTITY_SIGNUP_URL`) for them.
 
 `acr_values` supports `urn:kysignon:acr:password` and `urn:kysignon:acr:mfa`.
 The first value is the requested minimum; MFA can satisfy password assurance.
