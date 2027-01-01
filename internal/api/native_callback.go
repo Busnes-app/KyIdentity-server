@@ -2,6 +2,7 @@ package api
 
 import (
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
 )
@@ -20,6 +21,21 @@ func isNativeAppLinkRedirectURI(raw string) bool {
 		return false
 	}
 	return u.Scheme == "https" && u.Host != "" && u.Path == nativeAndroidCallbackPath
+}
+
+// isPhoneAppRedirectURI reports whether a stored sign-in request returns to an app instead of a
+// web page: a phone app's App Link or universal link, or any address but an https one on a real
+// host (an app's own scheme, loopback). Only for what the sign-in page shows; no sign-in
+// decision may depend on it.
+func isPhoneAppRedirectURI(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Hostname() == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return u.Path == nativeAndroidCallbackPath || u.Path == nativeIOSCallbackPath
 }
 
 var nativeCallbackPageTmpl = template.Must(template.New("native_callback").Parse(`<!doctype html>

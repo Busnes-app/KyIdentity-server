@@ -43,6 +43,7 @@ import { exportNotice as exportText } from './EraseAccount';
 import { PoWCheck, heldButton } from './PoWCheck';
 import { names, profile, suite } from '../brand';
 import { ForgotPassword } from './ForgotPassword';
+import { signupURL } from '../guidedAPI';
 
 interface LoginViewProps {
   /** credentials: what was typed, when a password was, for an account that must go on to set up a second factor. */
@@ -74,18 +75,30 @@ export function pushFinishProblem(err: unknown): { again: boolean; message: stri
 
 export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial }) => {
   const interaction = new URLSearchParams(window.location.search).get('interaction');
-  const [interactionDetails, setInteractionDetails] = useState<{ appName: string; username: string; requiresMFA: boolean; requiresPasskey: boolean } | null>(null);
+  const [interactionDetails, setInteractionDetails] = useState<{ appName: string; username: string; requiresMFA: boolean; requiresPasskey: boolean; phoneApp: boolean } | null>(null);
   const [username, setUsername] = useState(initial?.username ?? '');
   useEffect(() => {
     if (!interaction) return;
     let active = true;
     apiJson('/api/auth/authorization/' + encodeURIComponent(interaction), value => {
       if (!isRecord(value) || typeof value.appName !== 'string' || typeof value.username !== 'string' || typeof value.requiresMFA !== 'boolean' || typeof value.requiresPasskey !== 'boolean') throw new Error('Invalid sign-in request');
-      return { appName: value.appName, username: value.username, requiresMFA: value.requiresMFA, requiresPasskey: value.requiresPasskey };
+      return { appName: value.appName, username: value.username, requiresMFA: value.requiresMFA, requiresPasskey: value.requiresPasskey, phoneApp: value.phoneApp !== false };
     }).then(details => { if (active) { setInteractionDetails(details); setUsername(details.username); } })
       .catch(err => { if (active) setError(errorMessage(err, 'Could not load sign-in request')); });
     return () => { active = false; };
   }, [interaction]);
+  // Where a new customer signs up, if this server names a page. Nothing waits for it.
+  const [signup, setSignup] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    void signupURL().then(url => { if (active) setSignup(url); });
+    return () => { active = false; };
+  }, []);
+  // The page behind it leads to a paid plan, which a phone app must not link to. A request that
+  // could not be read may be a phone app's; one that names its account has no use for the link.
+  const offerSignup = interaction
+    ? interactionDetails?.phoneApp === false && !interactionDetails.username
+    : new URLSearchParams(window.location.search).get('from') !== 'app';
   const [password, setPassword] = useState(initial?.password ?? '');
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(Boolean(initial?.password));
@@ -452,7 +465,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
     try {
       const { returnTo: target, native } = await apiJson('/api/auth/authorization/cancel', parseCancelled, { method: 'POST', body: JSON.stringify({ interaction }) });
       if (!target) {
-        window.location.href = '/';
+        // Still in the browser page a phone app opened, as far as this page knows.
+        window.location.href = interactionDetails?.phoneApp === false ? '/' : '/?from=app';
         return;
       }
       // Only a tap opens an app link for certain. Going there by itself could load it as a web
@@ -573,6 +587,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
           )}
           {(!interaction || hosted) && <button type="button" className="ky-auth-link" onClick={() => { setForgot(true); setError(null); }}>Forgot your password?</button>}
         </form>
+      )}
+      {!mfaRequired && !forgot && offerSignup && signup && (
+        <p className="ky-auth-help">New to {suite}? <a className="ky-auth-link" href={signup}>Create an account</a></p>
       )}
 
       {mfaRequired && mfaMode === 'webauthn' && (

@@ -222,5 +222,5 @@ func (h *OAuthHandler) InteractionDetails(w http.ResponseWriter, r *http.Request
 		stepUpInternalError(w)
 		return
 	}
-	writeStepUpJSON(w, map[string]any{"appName": client.ClientName, "username": username, "requiresMFA": requirements.ACR == oauth.MFAACR || policy.Factor != "password", "requiresPasskey": policy.Factor == "passkey"})
+	writeStepUpJSON(w, map[string]any{"appName": client.ClientName, "username": username, "requiresMFA": requirements.ACR == oauth.MFAACR || policy.Factor != "password", "requiresPasskey": policy.Factor == "passkey", "phoneApp": isPhoneAppRedirectURI(q.Get("redirect_uri"))})
 }

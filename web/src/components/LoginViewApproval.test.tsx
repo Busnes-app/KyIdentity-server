@@ -213,6 +213,106 @@ describe('the way to a forgotten password', () => {
   });
 });
 
+describe('the link for somebody without an account', () => {
+  const page = 'https://signup.example.test/trial';
+  const link = () => find(tree, el => el.type === 'a' && el.props.children === 'Create an account');
+  const details = { appName: 'Mail', username: '', requiresMFA: false, requiresPasskey: false };
+  const open = async (search: string, brand: () => Promise<Response>, request?: object) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { location: { search, href: '/login' } });
+    vi.stubGlobal('fetch', vi.fn(brand));
+    hooks.reset();
+    apiJson.mockReset().mockImplementation(async (path: string, parse: (value: unknown) => unknown) => {
+      if (path === '/api/auth/authorization/i1' && request) return parse(request);
+      if (path === '/api/auth/hosted-passkey/enabled') return parse({ success: true, inUse: false });
+      if (path === '/api/auth/opaque/login/start') return { handle: 'h', ke2: 'ke2' };
+      if (path === '/api/auth/opaque/login/finish') return { success: false, mfaRequired: true, mfaToken: 't1', mfaMethods: ['totp'] };
+      if (path === '/api/auth/authorization/cancel') return parse({ success: true });
+      throw new ApiError(400, { error: 'invalid_interaction' });
+    });
+    hooks.setRerender(render);
+    render();
+    await settle();
+  };
+  const named = async () => Response.json({ hosted: true, signup: page });
+  afterEach(() => {
+    hooks.reset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('goes to the page the server names, with nothing added and in the same tab', async () => {
+    await open('', named);
+    await type('username', 'ada@example.test');
+    expect(link()!.props).toEqual({ className: 'ky-auth-link', href: page, children: 'Create an account' });
+    expect(html()).toContain('New to Ky? <a');
+    await open('?interaction=i1', named, { ...details, phoneApp: false });
+    expect(link()!.props.href).toBe(page);
+  });
+
+  it('is left out when the server names no page, cannot be asked or has not answered', async () => {
+    for (const brand of [
+      async () => Response.json({ hosted: false }),
+      async () => Response.json({}, { status: 503 }),
+      async () => { throw new TypeError('offline'); },
+      () => new Promise<Response>(() => {}),
+    ]) {
+      await open('', brand);
+      expect(link()).toBeUndefined();
+      expect(html()).not.toContain('New to');
+      // Signing in goes on as ever.
+      await type('username', 'ada@example.test');
+      await type('password', 'a password');
+      await signIn();
+      expect(html()).toContain('id="totp-code"');
+    }
+  });
+
+  it.each([
+    ['a phone app asked', { ...details, phoneApp: true }],
+    ['an older server does not say who asked', details],
+    ['the request could not be read', undefined],
+    ['the account is already known', { ...details, username: 'ada', phoneApp: false }],
+  ])('is left out when %s', async (_why, request) => {
+    await open('?interaction=i1', named, request);
+    expect(html()).toContain('id="password"');
+    expect(link()).toBeUndefined();
+  });
+
+  it('stays away after a phone app\'s request ran out and was cancelled', async () => {
+    const cancel = async () => {
+      (find(tree, el => el.type === 'button' && el.props.children === 'Cancel sign-in')!.props.onClick as () => void)();
+      await settle();
+    };
+    await open('?interaction=i1', named, { ...details, phoneApp: false });
+    await cancel();
+    expect(window.location.href).toBe('/');
+    await open('?interaction=i1', named, { ...details, phoneApp: true });
+    await cancel();
+    expect(window.location.href).toBe('/?from=app');
+    await open('?from=app', named);
+    expect(link()).toBeUndefined();
+  });
+
+  it('is on the first view only', async () => {
+    await open('', named);
+    (find(tree, el => el.type === 'button' && el.props.children === 'Forgot your password?')!.props.onClick as () => void)();
+    await settle();
+    expect(link()).toBeUndefined();
+    await open('', named);
+    await type('username', 'ada@example.test');
+    await type('password', 'a password');
+    expect(link()).toBeDefined();
+    await signIn();
+    expect(html()).toContain('id="totp-code"');
+    expect(link()).toBeUndefined();
+    (find(tree, el => el.type === 'button' && el.props.children === 'Use a recovery code')!.props.onClick as () => void)();
+    await settle();
+    expect(html()).toContain('id="recovery-code"');
+    expect(link()).toBeUndefined();
+  });
+});
+
 describe('cancelling a sign-in an app asked for', () => {
   const app = 'https://drive.example/cb?error=access_denied&state=s1';
   let cancel: () => unknown;
@@ -262,7 +362,7 @@ describe('cancelling a sign-in an app asked for', () => {
     cancel = () => ({ success: true });
     await press();
     expect(replace).not.toHaveBeenCalled();
-    expect(window.location.href).toBe('/');
+    expect(window.location.href).toBe('/?from=app');
   });
 
   it('keeps the form and says so when cancelling failed', async () => {

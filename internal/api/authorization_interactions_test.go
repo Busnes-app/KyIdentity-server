@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -439,6 +441,37 @@ func TestAuthorizationRateLimitCookiesCannotExhaustSharedMap(t *testing.T) {
 	r := loginWith(t, srv, "198.51.100.42", "unknown", "wrong", "")
 	if r.Code != 401 {
 		t.Fatalf("new source could not attempt login: %d %s", r.Code, r.Body.String())
+	}
+}
+
+// The sign-in page is told whether a phone app asked, from the stored request alone.
+func TestInteractionDetailsNamePhoneApps(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	uris := map[string]bool{
+		"https://app.example/cb":                         false,
+		"https://app.example/cb?next=/auth/ios/callback": false,
+		"https://app.example/auth/android/callback2":     false,
+		"https://app.example/web/auth/ios/callback":      false,
+		"https://app.example/auth/android/callback":      true,
+		"https://app.example/auth/ios/callback":          true,
+		"https://app.example/auth/ios/callback?keep=1":   true,
+		"com.example.app:/cb":                            true,
+		"http://127.0.0.1:4711/cb":                       true,
+		"https://[::1]:4711/cb":                          true,
+		"https://localhost/cb":                           true,
+	}
+	newClient(t, db, "app", slices.Collect(maps.Keys(uris)), []string{"openid"})
+	for uri, phone := range uris {
+		browser := interactionBrowser(t, srv)
+		q, _ := testHandoffQuery("app", uri, "")
+		location, _ := url.Parse(browser("GET", "/oauth/authorize?"+q.Encode(), nil).Header().Get("Location"))
+		// A parameter added to the page's own request changes nothing.
+		r := browser("GET", "/api/auth/authorization/"+location.Query().Get("interaction")+"?phoneApp=false&redirect_uri=https%3A%2F%2Fapp.example%2Fcb", nil)
+		if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), fmt.Sprintf(`"phoneApp":%t`, phone)) {
+			t.Errorf("%s: %d %s, want phoneApp %t", uri, r.Code, r.Body, phone)
+		}
 	}
 }
 
