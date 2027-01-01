@@ -2,7 +2,7 @@
 
 # Builders run on the build host and cross-compile, so an arm64 image needs no emulation.
 # Compile the browser PQ helper from the same pinned module and Go toolchain.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS pq-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS pq-builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
@@ -22,7 +22,7 @@ COPY --from=pq-builder /app/web/.pq ./.pq
 RUN node src/ky-ui/check-vendor.mjs && npx tsc -b && KY_BRAND=ky npx vite build && KY_BRAND=krotri npx vite build
 
 # Stage 2: Build Go Binary with Embedded Frontend
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS backend-builder
 ARG TARGETOS=linux TARGETARCH
 WORKDIR /app
 RUN apk add --no-cache git ca-certificates tzdata
@@ -40,7 +40,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -o /kyidentity ./cmd/kyidentity
 
 # The directories the runtime image needs; it has no shell to make them with.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS dirs
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS dirs
 RUN mkdir -m 755 -p /out/data /out/css /out/fonts
 
 # Stage 3: Minimal Production Image. Distroless static: CA certificates, tzdata, no shell.
