@@ -589,7 +589,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initial })
         </form>
       )}
       {!mfaRequired && !forgot && offerSignup && signup && (
-        <p className="ky-auth-help">New to {suite}? <a className="ky-auth-link" href={signup}>Create an account</a></p>
+        <p className="ky-auth-help">New to {suite}? <a className="ky-auth-link" href={signup} referrerPolicy="no-referrer">Create an account</a></p>
       )}
 
       {mfaRequired && mfaMode === 'webauthn' && (

@@ -244,7 +244,7 @@ describe('the link for somebody without an account', () => {
   it('goes to the page the server names, with nothing added and in the same tab', async () => {
     await open('', named);
     await type('username', 'ada@example.test');
-    expect(link()!.props).toEqual({ className: 'ky-auth-link', href: page, children: 'Create an account' });
+    expect(link()!.props).toEqual({ className: 'ky-auth-link', href: page, referrerPolicy: 'no-referrer', children: 'Create an account' });
     expect(html()).toContain('New to Ky? <a');
     await open('?interaction=i1', named, { ...details, phoneApp: false });
     expect(link()!.props.href).toBe(page);
