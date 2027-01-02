@@ -127,8 +127,8 @@ func TestReservedWholeNames(t *testing.T) {
 // A name gives nothing of its own to the marks, and they stay what they are when it is folded.
 func TestReservedWordMarks(t *testing.T) {
 	t.Parallel()
-	for _, r := range []rune{wordEnd, partEnd, partOpen} {
-		if !partsWords(r) || lookAlike(nameLetters(string(r))) != string(r) || unicode.IsPunct(r) != (r != partOpen) {
+	for _, r := range []rune{wordEnd, partEnd, partOpen, scriptEnd, scriptOpen} {
+		if !partsWords(r) || lookAlike(nameLetters(string(r))) != string(r) || unicode.IsPunct(r) != (r != partOpen && r != scriptOpen) {
 			t.Errorf("%U can't be a mark", r)
 		}
 	}

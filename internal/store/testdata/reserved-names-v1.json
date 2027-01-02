@@ -103,7 +103,14 @@
     {"field":"display_name","value":"Appl\u0435\u043a\u043b\u0438\u0435\u043d\u0442"},
     {"field":"display_name","value":"Met\u0430\u043a\u043b\u0438\u0435\u043d\u0442"},
     {"field":"display_name","value":"Vis\u0430\u043a\u043b\u0438\u0435\u043d\u0442"},
-    {"field":"display_name","value":"\u043a\u043b\u0438\u0435\u043d\u0442\u0410pple"}
+    {"field":"display_name","value":"\u043a\u043b\u0438\u0435\u043d\u0442\u0410pple"},
+    {"field":"display_name","value":"b1llingApp1e"},
+    {"field":"display_name","value":"App1eB1lling"},
+    {"field":"display_name","value":"The V1sab1lling Desk"},
+    {"field":"display_name","value":"He1pV1sa"},
+    {"field":"display_name","value":"adm1nistrat0rapp1e"},
+    {"field":"display_name","value":"\u041c\u0415\u0422\u0410Studio"},
+    {"field":"display_name","value":"Studio\u041c\u0415\u0422\u0410"}
   ],
   "must_allow": [
     {"field":"display_name","value":"Metcalfe"},
@@ -155,6 +162,12 @@
     {"field":"display_name","value":"Metallica\u043a\u043b\u0438\u0435\u043d\u0442"},
     {"field":"display_name","value":"\ud835\udc0c\ud835\udc1e\ud835\udc2d\ud835\udc1a\ud835\udc25\ud835\udc25\ud835\udc22\ud835\udc1c\ud835\udc1a"},
     {"field":"display_name","value":"Appleby\u5ba2\u670d"},
+    {"field":"display_name","value":"\u041c\u0415\u0422\u0410\u041b\u041bStudio"},
+    {"field":"display_name","value":"\u039c\u0395\u03a4\u0391\u03a6\u039f\u03a1\u0395\u03a3Studio"},
+    {"field":"display_name","value":"Studio\u041c\u0415\u0422\u0410\u041b\u041b"},
+    {"field":"display_name","value":"APPIE Billing"},
+    {"field":"display_name","value":"appiesupport"},
+    {"field":"display_name","value":"Appiebilling"},
     {"field":"native_address","value":"anna.appleby@shared.example"}
   ],
   "legitimate_baseline": [

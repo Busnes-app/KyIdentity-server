@@ -200,8 +200,17 @@ type nameReading struct {
 // markedKey is one of the nameKeys of a name and where a word may begin or end in it.
 type markedKey struct {
 	key  string
-	edge []bool // by byte, and one more for the end
+	edge []edgeKind // by byte, and one more for the end
 }
+
+// edgeKind is how sure it is that a word may begin or end at a place.
+type edgeKind uint8
+
+const (
+	noEdge     edgeKind = iota
+	scriptEdge          // only for a word that is written in two scripts
+	openEdge
+)
 
 // Stand-ins for what is between words. nameLetters keeps them, and a name has none of its own
 // left when they are put in, because partsWords takes them out.
@@ -209,6 +218,9 @@ const (
 	wordEnd  = '\u2021' // between two words
 	partEnd  = '\u2020' // where another word may begin; the parts are read on their own
 	partOpen = '\ue000' // the same, with the parts read as one word
+
+	scriptEnd  = '\u203b' // partEnd, as a scriptEdge
+	scriptOpen = '\ue001' // partOpen, as a scriptEdge
 )
 
 // readName takes a fixed number of passes over value, because one report reads hundreds of names.
@@ -230,7 +242,7 @@ func readName(value string) (r nameReading, err error) {
 		writeParts(&marked, word)
 	}
 	var keys []string
-	for _, v := range []string{marked.String(), strings.ReplaceAll(marked.String(), string(partEnd), string(partOpen))} {
+	for _, v := range []string{marked.String(), openParts.Replace(marked.String())} {
 		// The marks can take a name over the limit that value has kept.
 		keys = append(keys, nameKeysOf(v)...)
 	}
@@ -241,30 +253,38 @@ func readName(value string) (r nameReading, err error) {
 	return r, nil
 }
 
+var openParts = strings.NewReplacer(string(partEnd), string(partOpen), string(scriptEnd), string(scriptOpen))
+
 func readMarks(key string) (m markedKey) {
 	var b strings.Builder
-	m.edge = append(make([]bool, 0, len(key)+1), true)
+	m.edge = append(make([]edgeKind, 0, len(key)+1), openEdge)
 	for _, r := range key {
-		if r == partEnd || r == partOpen {
-			m.edge[b.Len()] = true
+		at := b.Len()
+		switch r {
+		case partEnd, partOpen:
+			m.edge[at] = openEdge
 			continue
-		}
-		if r == wordEnd {
-			m.edge[b.Len()] = true
+		case scriptEnd, scriptOpen:
+			m.edge[at] = max(m.edge[at], scriptEdge)
+			continue
+		case wordEnd:
+			m.edge[at] = openEdge
 		}
 		b.WriteRune(r)
 		for len(m.edge) <= b.Len() {
-			m.edge = append(m.edge, false)
+			m.edge = append(m.edge, noEdge)
 		}
-		m.edge[b.Len()] = r == wordEnd
+		if r == wordEnd {
+			m.edge[b.Len()] = openEdge
+		}
 	}
-	m.edge[b.Len()] = true
+	m.edge[b.Len()] = openEdge
 	m.key = b.String()
 	return m
 }
 
 // hasWord reports whether word is in m from one edge to another. An accent on its last letter
-// does not make it another word.
+// does not make it another word. A scriptEdge counts if the script changes inside word.
 func (m markedKey) hasWord(word string) bool {
 	for from := 0; ; from++ {
 		i := strings.Index(m.key[from:], word)
@@ -272,11 +292,18 @@ func (m markedKey) hasWord(word string) bool {
 			return false
 		}
 		from += i
-		if !m.edge[from] {
+		if m.edge[from] == noEdge {
+			continue
+		}
+		least := openEdge
+		if slices.Contains(m.edge[from+1:from+len(word)], openEdge) {
+			least = scriptEdge
+		}
+		if m.edge[from] < least {
 			continue
 		}
 		for end := from + len(word); ; {
-			if m.edge[end] {
+			if m.edge[end] >= least {
 				return true
 			}
 			r, size := utf8.DecodeRuneInString(m.key[end:])
@@ -314,8 +341,8 @@ func signLetter(r rune) bool {
 // around it tell: "App|e" is one word and "Apple|Refunds" two, and so are "\u0410pple" with a
 // Cyrillic A and "Apple" with a Chinese word right after it. So there is one around a sign that
 // is read as a letter, at a blank that Unicode calls a letter, and where the script changes. In
-// a word that also has Latin letters there is one around each letter of another script, because
-// that letter may belong to either side: "Appl\u0435" goes on in Cyrillic.
+// a word that also has Latin letters there is a scriptEnd around each letter of another script,
+// because that letter may belong to either side: "Appl\u0435" goes on in Cyrillic.
 func writeParts(to *strings.Builder, word string) {
 	const latin, styled, other, sign = 1, 2, 3, 4
 	hasLatin := strings.ContainsFunc(word, func(r rune) bool { return unicode.Is(unicode.Latin, r) || styledLatin(r) })
@@ -337,12 +364,13 @@ func writeParts(to *strings.Builder, word string) {
 			if script == nil || !unicode.Is(script, r) {
 				script, edge = scriptOf(r), true
 			}
-			edge = edge || hasLatin
 		case last == sign: // a digit or a mark
 			kind = 0
 		}
 		if edge || last != 0 && kind != last {
 			to.WriteRune(partEnd)
+		} else if kind == other && hasLatin && unicode.IsLetter(r) {
+			to.WriteRune(scriptEnd)
 		}
 		to.WriteRune(r)
 		last = kind
@@ -392,6 +420,26 @@ Trust and Safety, System Administrator, Do Not Reply, Mail Delivery System`
 // reservedNamePrefix starts the rule ID of one of reservedNames.
 const reservedNamePrefix = "name:"
 
+// besideOne is role as it can read beside brand. One key reads every "1" of a name as an "l" or
+// every one as an "i", so where "app1e" has its "l", the "1" of "b1lling" is an "l" as well.
+func besideOne(brand, role string) []string {
+	from, to := byte('i'), "l"
+	if strings.Contains(brand, "i") {
+		from, to = 'l', "i"
+	} else if !strings.Contains(brand, "l") {
+		return []string{role}
+	}
+	reads := []string{role}
+	for i := range len(role) {
+		if role[i] == from {
+			for _, read := range reads {
+				reads = append(reads, read[:i]+to+read[i+1:])
+			}
+		}
+	}
+	return reads
+}
+
 var reservedDefaults = func() []reservedRule {
 	var rules []reservedRule
 	mustKeys := func(word string) []string {
@@ -417,7 +465,9 @@ var reservedDefaults = func() []reservedRule {
 	for _, brand := range strings.Fields("meta apple visa") {
 		rule := reservedRule{id: "brand:" + brand, keys: mustKeys(brand), words: true}
 		for _, role := range roles {
-			rule.keys = append(append(rule.keys, mustKeys(brand+role)...), mustKeys(role+brand)...)
+			for _, role := range besideOne(brand, role) {
+				rule.keys = append(append(rule.keys, mustKeys(brand+role)...), mustKeys(role+brand)...)
+			}
 		}
 		slices.Sort(rule.keys)
 		rule.keys = slices.Compact(rule.keys)
