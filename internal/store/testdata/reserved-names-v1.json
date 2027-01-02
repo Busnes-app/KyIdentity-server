@@ -88,7 +88,22 @@
     {"field":"org_name","value":"Visa Card Services"},
     {"field":"display_name","value":"||||||||||||||||||||||||||||||\u0410pple Refunds"},
     {"field":"display_name","value":"App|e\u5ba2\u670d"},
-    {"field":"display_name","value":"Meta\u20e3 Team"}
+    {"field":"display_name","value":"Meta\u20e3 Team"},
+    {"field":"display_name","value":"Appl\u0435\u5ba2\u670d"},
+    {"field":"display_name","value":"Met\u0430\u5ba2\u670d"},
+    {"field":"display_name","value":"Vis\u0430\u5ba2\u670d"},
+    {"field":"display_name","value":"\u041c\u0415\u0422\u0410\u5ba2\u670d"},
+    {"field":"display_name","value":"\u039c\u0395\u03a4\u0391\u043a\u043b\u0438\u0435\u043d\u0442"},
+    {"field":"display_name","value":"\ud835\udc00\ud835\udc29\ud835\udc29\ud835\udc25\ud835\udc1e\u5ba2\u670d"},
+    {"field":"display_name","value":"\ud835\udc00\ud835\udc29\ud835\udc29\ud835\udc25\ud835\udc1e\u043a\u043b\u0438\u0435\u043d\u0442"},
+    {"field":"display_name","value":"\ud835\udc0c\ud835\udc1e\ud835\udc2d\ud835\udc1a\u5ba2\u670d"},
+    {"field":"display_name","value":"\ud835\udc0c\ud835\udc1e\ud835\udc2d\ud835\udc1a\u043a\u043b\u0438\u0435\u043d\u0442"},
+    {"field":"display_name","value":"\ud835\udc15\ud835\udc22\ud835\udc2c\ud835\udc1a\u5ba2\u670d"},
+    {"field":"display_name","value":"\ud835\udc15\ud835\udc22\ud835\udc2c\ud835\udc1a\u043a\u043b\u0438\u0435\u043d\u0442"},
+    {"field":"display_name","value":"Appl\u0435\u043a\u043b\u0438\u0435\u043d\u0442"},
+    {"field":"display_name","value":"Met\u0430\u043a\u043b\u0438\u0435\u043d\u0442"},
+    {"field":"display_name","value":"Vis\u0430\u043a\u043b\u0438\u0435\u043d\u0442"},
+    {"field":"display_name","value":"\u043a\u043b\u0438\u0435\u043d\u0442\u0410pple"}
   ],
   "must_allow": [
     {"field":"display_name","value":"Metcalfe"},
@@ -136,6 +151,10 @@
     {"field":"display_name","value":"\u039c\u0395\u03a4\u0391\u03a6\u039f\u03a1\u0395\u03a3 Team"},
     {"field":"display_name","value":"APPIE Refunds"},
     {"field":"org_name","value":"Metallica Fans"},
+    {"field":"display_name","value":"\u041c\u0415\u0422\u0410\u041b\u041b\u5ba2\u670d"},
+    {"field":"display_name","value":"Metallica\u043a\u043b\u0438\u0435\u043d\u0442"},
+    {"field":"display_name","value":"\ud835\udc0c\ud835\udc1e\ud835\udc2d\ud835\udc1a\ud835\udc25\ud835\udc25\ud835\udc22\ud835\udc1c\ud835\udc1a"},
+    {"field":"display_name","value":"Appleby\u5ba2\u670d"},
     {"field":"native_address","value":"anna.appleby@shared.example"}
   ],
   "legitimate_baseline": [

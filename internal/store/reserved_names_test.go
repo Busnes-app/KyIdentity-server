@@ -135,7 +135,7 @@ func TestReservedWordMarks(t *testing.T) {
 }
 
 // hostileNames are as long as a name can be and made of places where a word may begin.
-var hostileNames = []string{strings.Repeat("a|", 256), strings.Repeat("a\u0430", 170), strings.Repeat("a ", 256), strings.Repeat("apple|", 85), strings.Repeat("applex ", 73)}
+var hostileNames = []string{strings.Repeat("a|", 256), strings.Repeat("a\u0430", 170), strings.Repeat("\u03b1\u0430", 128), strings.Repeat("a ", 256), strings.Repeat("apple|", 85), strings.Repeat("applex ", 73)}
 
 // What one name costs grows with its length and not with its square: a report reads hundreds.
 func TestReservedLongNameCost(t *testing.T) {

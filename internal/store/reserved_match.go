@@ -313,31 +313,56 @@ func signLetter(r rune) bool {
 // writeParts writes word with a partEnd where another one may begin, which only the letters
 // around it tell: "App|e" is one word and "Apple|Refunds" two, and so are "\u0410pple" with a
 // Cyrillic A and "Apple" with a Chinese word right after it. So there is one around a sign that
-// is read as a letter, at a blank that Unicode calls a letter, and between Latin and other
-// letters.
+// is read as a letter, at a blank that Unicode calls a letter, and where the script changes. In
+// a word that also has Latin letters there is one around each letter of another script, because
+// that letter may belong to either side: "Appl\u0435" goes on in Cyrillic.
 func writeParts(to *strings.Builder, word string) {
-	const latin, other, sign = 1, 2, 3
+	const latin, styled, other, sign = 1, 2, 3, 4
+	hasLatin := strings.ContainsFunc(word, func(r rune) bool { return unicode.Is(unicode.Latin, r) || styledLatin(r) })
 	last := 0 // the kind of the letter before
+	var script *unicode.RangeTable
 	for _, r := range word {
-		kind := last
+		kind, edge := last, false
 		switch {
 		case ignorables[r] && !unicode.IsLetter(r):
 			continue
 		case ignorables[r] || signLetter(r):
-			kind = sign
+			kind, edge = sign, true
 		case unicode.Is(unicode.Latin, r):
 			kind = latin
+		case styledLatin(r):
+			kind = styled
 		case unicode.IsLetter(r):
 			kind = other
+			if script == nil || !unicode.Is(script, r) {
+				script, edge = scriptOf(r), true
+			}
+			edge = edge || hasLatin
 		case last == sign: // a digit or a mark
 			kind = 0
 		}
-		if last != 0 && kind != last || kind == sign {
+		if edge || last != 0 && kind != last {
 			to.WriteRune(partEnd)
 		}
 		to.WriteRune(r)
 		last = kind
 	}
+}
+
+// styledLatin reports whether r is a Latin letter in a style of its own, such as the bold ones
+// for mathematics, which Unicode doesn't count as Latin.
+func styledLatin(r rune) bool {
+	return r > unicode.MaxASCII && unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) &&
+		strings.ContainsFunc(norm.NFKC.String(string(r)), func(r rune) bool { return unicode.Is(unicode.Latin, r) })
+}
+
+func scriptOf(r rune) *unicode.RangeTable {
+	for _, script := range unicode.Scripts {
+		if unicode.Is(script, r) {
+			return script
+		}
+	}
+	return nil
 }
 
 type reservedRule struct {
