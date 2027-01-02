@@ -79,9 +79,18 @@ func reservedKeys(value string) ([]string, error) {
 	}
 	// Bound expansion by the input limit and the pinned Unicode tables. Neither the
 	// stored spelling nor the address uniqueness key uses these comparison keys.
+	keys := reservedKeysOf(value)
+	if keys == nil {
+		return nil, errInvalidName
+	}
+	return keys, nil
+}
+
+// reservedKeysOf is reservedKeys of a value that is known to be valid, nil if nothing is in it.
+func reservedKeysOf(value string) []string {
 	base := nameLetters(value)
 	if base == "" {
-		return nil, errInvalidName
+		return nil
 	}
 	keys := make([]string, 0, 6)
 	for _, v := range []string{base, leetL.Replace(base), leetI.Replace(base)} {
@@ -90,7 +99,7 @@ func reservedKeys(value string) ([]string, error) {
 		}
 		keys = append(keys, v, lookAlike(v))
 	}
-	return keys, nil
+	return keys
 }
 
 // nameLetters is value folded, without the characters that don't tell names apart.
@@ -123,10 +132,14 @@ func lookAlike(value string) string {
 // a letter of another script that looks like none of A to Z is read in its own script: it only
 // counts as something that is there, so that "Help" and such a word are not "help" alone.
 func nameKeys(value string) ([]string, error) {
-	keys, err := reservedKeys(value)
-	if err != nil {
+	if _, err := reservedKeys(value); err != nil {
 		return nil, err
 	}
+	return nameKeysOf(value), nil
+}
+
+// nameKeysOf is nameKeys of a value that is known to be valid.
+func nameKeysOf(value string) []string {
 	const otherWord = "\x00" // in no reserved word
 	shown := strings.Map(func(r rune) rune {
 		if ignorables[r] {
@@ -175,57 +188,104 @@ func nameKeys(value string) ([]string, error) {
 		asL.WriteString(l.String())
 		asI.WriteString(i.String())
 	}
-	return append(keys, lookAlike(nameLetters(asL.String())), lookAlike(nameLetters(asI.String()))), nil
+	return append(reservedKeysOf(value), lookAlike(nameLetters(asL.String())), lookAlike(nameLetters(asI.String())))
 }
 
 // nameReading is a name as matchName compares it.
 type nameReading struct {
 	whole []string // nameKeys of all of it
-	words []string // nameKeys of each word, and of its parts
-	runs  []string // nameKeys of single letters next to each other: "A p p l e Refunds"
+	words []markedKey
 }
 
-// longestWord is more letters than any reservedRule with words has.
-const longestWord = 24
+// markedKey is one of the nameKeys of a name and where a word may begin or end in it.
+type markedKey struct {
+	key  string
+	edge []bool // by byte, and one more for the end
+}
 
+// Stand-ins for what is between words. nameLetters keeps them, and a name has none of its own
+// left when they are put in, because partsWords takes them out.
+const (
+	wordEnd  = '\u2021' // between two words
+	partEnd  = '\u2020' // where another word may begin; the parts are read on their own
+	partOpen = '\ue000' // the same, with the parts read as one word
+)
+
+// readName takes a fixed number of passes over value, because one report reads hundreds of names.
 func readName(value string) (r nameReading, err error) {
 	if r.whole, err = nameKeys(value); err != nil {
 		return r, err
 	}
-	add := func(to *[]string, part string) {
-		keys, err := nameKeys(part)
-		if err != nil {
-			return // nothing to read in it
+	var marked strings.Builder
+	lastSingle := false
+	for i, word := range strings.FieldsFunc(value, partsWords) {
+		// Single letters next to each other may be one word: "A p p l e Refunds".
+		single := wordLetters(word) == 1
+		if i > 0 && single && lastSingle {
+			marked.WriteRune(partEnd)
+		} else if i > 0 {
+			marked.WriteRune(wordEnd)
 		}
-		for _, key := range keys {
-			// An accent on the last letter does not make it another word.
-			*to = append(*to, strings.TrimRightFunc(key, unicode.IsMark))
-		}
+		lastSingle = single
+		writeParts(&marked, word)
 	}
-	var run string
-	for _, word := range strings.FieldsFunc(value, partsWords) {
-		if utf8.RuneCountInString(nameLetters(word)) == 1 {
-			run += word
+	var keys []string
+	for _, v := range []string{marked.String(), strings.ReplaceAll(marked.String(), string(partEnd), string(partOpen))} {
+		// The marks can take a name over the limit that value has kept.
+		keys = append(keys, nameKeysOf(v)...)
+	}
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		r.words = append(r.words, readMarks(key))
+	}
+	return r, nil
+}
+
+func readMarks(key string) (m markedKey) {
+	var b strings.Builder
+	m.edge = append(make([]bool, 0, len(key)+1), true)
+	for _, r := range key {
+		if r == partEnd || r == partOpen {
+			m.edge[b.Len()] = true
 			continue
 		}
-		add(&r.runs, run)
-		run = ""
-		parts := wordParts(word)
-		for i := range parts {
-			joined, letters := "", 0
-			for _, part := range parts[i:] {
-				joined += part
-				if letters += wordLetters(part); letters > longestWord {
-					break
-				}
-				add(&r.words, joined)
+		if r == wordEnd {
+			m.edge[b.Len()] = true
+		}
+		b.WriteRune(r)
+		for len(m.edge) <= b.Len() {
+			m.edge = append(m.edge, false)
+		}
+		m.edge[b.Len()] = r == wordEnd
+	}
+	m.edge[b.Len()] = true
+	m.key = b.String()
+	return m
+}
+
+// hasWord reports whether word is in m from one edge to another. An accent on its last letter
+// does not make it another word.
+func (m markedKey) hasWord(word string) bool {
+	for from := 0; ; from++ {
+		i := strings.Index(m.key[from:], word)
+		if i < 0 {
+			return false
+		}
+		from += i
+		if !m.edge[from] {
+			continue
+		}
+		for end := from + len(word); ; {
+			if m.edge[end] {
+				return true
 			}
+			r, size := utf8.DecodeRuneInString(m.key[end:])
+			if !unicode.IsMark(r) {
+				break
+			}
+			end += size
 		}
 	}
-	add(&r.runs, run)
-	slices.Sort(r.words)
-	r.words = slices.Compact(r.words)
-	return r, nil
 }
 
 // partsWords reports whether r always stands between two words.
@@ -250,34 +310,34 @@ func signLetter(r rune) bool {
 		strings.ContainsFunc(lookAlike(norm.NFKC.String(string(r))), inWord)
 }
 
-// wordParts splits word where another one may begin, which only the letters around it tell:
-// "App|e" is one word and "Apple|Refunds" two, and so are "\u0410pple" with a Cyrillic A and
-// "Apple" with a Chinese word right after it. So it splits around a sign that is read as a
-// letter, at a blank that Unicode calls a letter, and between Latin and other letters.
-func wordParts(word string) []string {
-	var parts []string
-	start, last := 0, 0 // last is the kind of the letter before: 1 Latin, 2 other
-	for i, r := range word {
+// writeParts writes word with a partEnd where another one may begin, which only the letters
+// around it tell: "App|e" is one word and "Apple|Refunds" two, and so are "\u0410pple" with a
+// Cyrillic A and "Apple" with a Chinese word right after it. So there is one around a sign that
+// is read as a letter, at a blank that Unicode calls a letter, and between Latin and other
+// letters.
+func writeParts(to *strings.Builder, word string) {
+	const latin, other, sign = 1, 2, 3
+	last := 0 // the kind of the letter before
+	for _, r := range word {
 		kind := last
 		switch {
 		case ignorables[r] && !unicode.IsLetter(r):
 			continue
 		case ignorables[r] || signLetter(r):
-			kind = 3
+			kind = sign
 		case unicode.Is(unicode.Latin, r):
-			kind = 1
+			kind = latin
 		case unicode.IsLetter(r):
-			kind = 2
-		case last == 3: // a digit or a mark
+			kind = other
+		case last == sign: // a digit or a mark
 			kind = 0
 		}
-		if i > start && (kind != last && last != 0 || kind == 3) {
-			parts = append(parts, word[start:i])
-			start = i
+		if last != 0 && kind != last || kind == sign {
+			to.WriteRune(partEnd)
 		}
+		to.WriteRune(r)
 		last = kind
 	}
-	return append(parts, word[start:])
 }
 
 type reservedRule struct {
@@ -334,6 +394,8 @@ var reservedDefaults = func() []reservedRule {
 		for _, role := range roles {
 			rule.keys = append(append(rule.keys, mustKeys(brand+role)...), mustKeys(role+brand)...)
 		}
+		slices.Sort(rule.keys)
+		rule.keys = slices.Compact(rule.keys)
 		rules = append(rules, rule)
 	}
 	// Exact-only brands still reserve brand/role combinations, without making a
@@ -354,13 +416,9 @@ var reservedDefaults = func() []reservedRule {
 
 // matchName reports whether rule reserves a name.
 func matchName(name nameReading, rule reservedRule) bool {
-	if matchReserved(name.whole, rule) {
-		return true
-	}
-	if !rule.words {
-		return false
-	}
-	return matchReserved(name.words, rule) || matchReserved(name.runs, reservedRule{keys: rule.keys, contains: true})
+	return matchReserved(name.whole, rule) || rule.words && slices.ContainsFunc(rule.keys, func(key string) bool {
+		return slices.ContainsFunc(name.words, func(m markedKey) bool { return m.hasWord(key) })
+	})
 }
 
 func matchReserved(keys []string, rule reservedRule) bool {

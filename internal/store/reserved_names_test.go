@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -99,13 +99,6 @@ func TestReservedWholeNames(t *testing.T) {
 		if strings.Contains(rule.id, ",") {
 			t.Errorf("rule ID %q has a comma, which parts the IDs of an exception", rule.id)
 		}
-		if rule.words {
-			for _, key := range rule.keys {
-				if utf8.RuneCountInString(key) > longestWord {
-					t.Errorf("%q is longer than longestWord", key)
-				}
-			}
-		}
 		name, ok := strings.CutPrefix(rule.id, reservedNamePrefix)
 		if !ok {
 			continue
@@ -131,13 +124,42 @@ func TestReservedWholeNames(t *testing.T) {
 	}
 }
 
-// The longest name that is all possible word starts is still read quickly.
+// A name gives nothing of its own to the marks, and they stay what they are when it is folded.
+func TestReservedWordMarks(t *testing.T) {
+	t.Parallel()
+	for _, r := range []rune{wordEnd, partEnd, partOpen} {
+		if !partsWords(r) || lookAlike(nameLetters(string(r))) != string(r) || unicode.IsPunct(r) != (r != partOpen) {
+			t.Errorf("%U can't be a mark", r)
+		}
+	}
+}
+
+// hostileNames are as long as a name can be and made of places where a word may begin.
+var hostileNames = []string{strings.Repeat("a|", 256), strings.Repeat("a\u0430", 170), strings.Repeat("a ", 256), strings.Repeat("apple|", 85), strings.Repeat("applex ", 73)}
+
+// What one name costs grows with its length and not with its square: a report reads hundreds.
+func TestReservedLongNameCost(t *testing.T) {
+	for _, value := range append(hostileNames, strings.Repeat("\ufdfa", 170)) {
+		runes := []rune(value)
+		cost := func(v string) float64 {
+			return testing.AllocsPerRun(5, func() {
+				if _, err := readName(v); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		if half, full := cost(string(runes[:len(runes)/2])), cost(value); full > 2.5*half+50 {
+			t.Errorf("%.12q: %v allocations, %v for half of it", value, full, half)
+		}
+	}
+}
+
 func BenchmarkReservedLongName(b *testing.B) {
-	p := namePolicy{}
-	for _, value := range []string{"Anna Appleby", strings.Repeat("a|", 256), strings.Repeat("a\u0430", 170), strings.Repeat("a ", 256)} {
-		b.Run(value[:4], func(b *testing.B) {
+	for _, value := range append([]string{"Anna Appleby"}, hostileNames...) {
+		b.Run(string([]rune(value)[:4]), func(b *testing.B) {
+			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, err := p.matches(NameClaim{Field: nameDisplay, Value: value}); err != nil {
+				if _, _, err := (namePolicy{}).matches(NameClaim{Field: nameDisplay, Value: value}); err != nil {
 					b.Fatal(err)
 				}
 			}

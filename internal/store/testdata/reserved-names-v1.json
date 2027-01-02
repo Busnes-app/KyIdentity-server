@@ -85,7 +85,10 @@
     {"field":"native_address","value":"apple.refunds@shared.example"},
     {"field":"native_address","value":"apple_refunds@shared.example"},
     {"field":"native_address","value":"supportteam@shared.example"},
-    {"field":"org_name","value":"Visa Card Services"}
+    {"field":"org_name","value":"Visa Card Services"},
+    {"field":"display_name","value":"||||||||||||||||||||||||||||||\u0410pple Refunds"},
+    {"field":"display_name","value":"App|e\u5ba2\u670d"},
+    {"field":"display_name","value":"Meta\u20e3 Team"}
   ],
   "must_allow": [
     {"field":"display_name","value":"Metcalfe"},

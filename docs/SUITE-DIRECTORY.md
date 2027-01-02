@@ -222,7 +222,7 @@ The built-in list (`internal/store/reserved_match.go`):
 | "ky", "ups", "dhl", "irs", "hmrc" | The whole name; the whole name joined with a role word | "Kylie Woodworking" |
 | Companies, banks, authorities and service names: "Amazon", "Chase Bank", "Support Team" | The whole name | "Amazonia Travel", "Uberto Rossi" |
 
-Look-alike letters, digits for letters, spaces, dashes, dots and `_` make no difference to these. None of it applies to a mailbox address on the organisation's own verified domain: `supportteam@` is theirs to use there. Only rules that staff add do. An own domain itself is compared with the brands, "apple", "meta" and "visa" anywhere in it, and not with the role words or the last row.
+Look-alike letters and digits for letters make no difference to these. Nor do spaces, dashes, dots and `_`, except where they part the words of a longer name for "apple", "meta" and "visa": "Ap ple" is refused, and "Ap ple Refunds" is not. None of it applies to a mailbox address on the organisation's own verified domain: `supportteam@` is theirs to use there. Only rules that staff add do. An own domain itself is compared with the brands, "apple", "meta" and "visa" anywhere in it, and not with the role words or the last row.
 
 `policy_revision` is `<built-in list>.<staff rules>`. The first number goes up with a change of the built-in list, the second with each staff rule.
 
