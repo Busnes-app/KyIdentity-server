@@ -97,7 +97,8 @@ func loadNamePolicy(tx *sql.Tx, org string) (p namePolicy, err error) {
 	if err := tx.QueryRow(`SELECT revision FROM reserved_name_policy WHERE id=1`).Scan(&revision); err != nil {
 		return p, err
 	}
-	p.revision = fmt.Sprintf("1.%d", revision)
+	// The first number is the built-in list, to be raised with it; the second counts the staff's rules.
+	p.revision = fmt.Sprintf("2.%d", revision)
 	p.domains, err = suiteEmailDomains(settingsTx{tx})
 	if err != nil {
 		return p, err
@@ -176,13 +177,13 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 }
 
 func (p namePolicy) matchRules(value string, ruleSets [][]reservedRule, isAddress bool) (ids []string, operatorOnly bool, err error) {
-	keys, err := nameKeys(value)
+	name, err := readName(value)
 	if err != nil {
 		return nil, false, err
 	}
 	for _, rules := range ruleSets {
 		for _, rule := range rules {
-			if matchReserved(keys, rule) {
+			if matchName(name, rule) {
 				ids = append(ids, rule.id)
 				operatorOnly = operatorOnly || (isAddress && rule.operator)
 			}

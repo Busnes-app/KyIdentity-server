@@ -1,0 +1,3 @@
+Changed
+
+- **Names like "Anna Appleby", "Visalakshi Rao" and "Pineapple Studio" are no longer refused.** For hosted servers only. "Apple", "Meta" and "Visa" are now refused as the whole name, as a word of it ("Apple Refunds") or joined with a role ("applesupport"), look-alike letters included, and no longer inside another word. More well-known company, bank and service names ("Amazon", "Chase Bank", "Support Team") are refused as the whole name; a longer name with one of them stays free, and so does an address like `supportteam@` on an organisation's own domain. Existing names stay and appear in the staff report. `policy_revision` now starts with `2.`. `docs/SUITE-DIRECTORY.md` has the list.

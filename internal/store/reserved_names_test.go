@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -86,6 +89,138 @@ func TestReservedNameCorpus(t *testing.T) {
 	}
 }
 
+// A listed name is refused alone and never inside a longer one, and it says nothing about an
+// address on the customer's own domain or about the domain itself.
+func TestReservedWholeNames(t *testing.T) {
+	t.Parallel()
+	p := namePolicy{domains: []string{"shared.example"}, custom: []string{"theircompany.example"}}
+	listed := 0
+	for _, rule := range reservedDefaults {
+		if strings.Contains(rule.id, ",") {
+			t.Errorf("rule ID %q has a comma, which parts the IDs of an exception", rule.id)
+		}
+		name, ok := strings.CutPrefix(rule.id, reservedNamePrefix)
+		if !ok {
+			continue
+		}
+		listed++
+		if rule.operator || rule.contains || rule.words {
+			t.Errorf("%s: %+v, want the whole name only", rule.id, rule)
+		}
+		for value, want := range map[string]bool{name: true, strings.ToUpper(name): true, name + "ia": false, name + " Ohio": false, "Old " + name: false} {
+			ids, _, err := p.matches(NameClaim{Field: nameDisplay, Value: value})
+			if err != nil || slices.Contains(ids, rule.id) != want {
+				t.Errorf("%q: %v, %v; want %s=%v", value, ids, err, rule.id, want)
+			}
+		}
+	}
+	if listed != len(strings.Split(reservedNames, ",")) {
+		t.Errorf("%d listed names", listed)
+	}
+	for address, want := range map[string]bool{"supportteam@theircompany.example": false, "amazon@theircompany.example": false, "supportteam@shared.example": true} {
+		if ids, _, err := p.matches(NameClaim{Field: nameNative, Value: address}); err != nil || (len(ids) > 0) != want {
+			t.Errorf("%s: %v, %v; want refused=%v", address, ids, err, want)
+		}
+	}
+}
+
+// A name gives nothing of its own to the marks, and they stay what they are when it is folded.
+func TestReservedWordMarks(t *testing.T) {
+	t.Parallel()
+	for _, r := range []rune{wordEnd, partEnd, partOpen, scriptEnd, scriptOpen} {
+		if !partsWords(r) || lookAlike(nameLetters(string(r))) != string(r) || unicode.IsPunct(r) != (r != partOpen && r != scriptOpen) {
+			t.Errorf("%U can't be a mark", r)
+		}
+	}
+}
+
+// spellings are all the ways to write word with any of its letters from one of alphabets.
+func spellings(word string, alphabets ...map[rune]string) []string {
+	all := []string{""}
+	for _, letter := range word {
+		var next []string
+		for _, start := range all {
+			next = append(next, start+string(letter))
+			for _, alphabet := range alphabets {
+				if other := alphabet[letter]; other != "" {
+					next = append(next, start+other)
+				}
+			}
+		}
+		all = next
+	}
+	return all
+}
+
+var (
+	digitFor    = map[rune]string{'a': "4", 'e': "3", 'i': "1", 'l': "1", 's': "5", 't': "7"}
+	cyrillicFor = map[rune]string{'a': "\u0430", 'e': "\u0435", 'i': "\u0456", 'p': "\u0440", 's': "\u0455"}
+)
+
+// However its letters are written, a brand is a word of its own beside a word of another script.
+func TestReservedBrandBesideOtherScript(t *testing.T) {
+	t.Parallel()
+	for _, brand := range []string{"apple", "meta", "visa"} {
+		for _, name := range spellings(brand, digitFor, cyrillicFor) {
+			for _, value := range []string{name + "\u5ba2\u670d", "\u5ba2\u670d" + name} {
+				if ids, _, err := (namePolicy{}).matches(NameClaim{Field: nameDisplay, Value: value}); err != nil || !slices.Contains(ids, "brand:"+brand) {
+					t.Errorf("%q: %v, %v", value, ids, err)
+				}
+			}
+		}
+	}
+}
+
+func TestReservedBrandJoinedWithRole(t *testing.T) {
+	t.Parallel()
+	for _, brand := range []string{"apple", "meta", "visa"} {
+		for _, role := range []string{"billing", "helpdesk", "mailerdaemon", "legal", "security", "admin"} {
+			for _, a := range spellings(brand, map[rune]string{'i': "1", 'l': "1"}) {
+				for _, b := range spellings(role, map[rune]string{'i': "1", 'l': "1"}) {
+					for _, value := range []string{a + b, b + a, "The " + b + a + " Desk"} {
+						if ids, _, err := (namePolicy{}).matches(NameClaim{Field: nameDisplay, Value: value}); err != nil || !slices.Contains(ids, "brand:"+brand) {
+							t.Errorf("%q: %v, %v", value, ids, err)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// hostileNames are as long as a name can be and made of places where a word may begin.
+var hostileNames = []string{strings.Repeat("a|", 256), strings.Repeat("a\u0430", 170), strings.Repeat("\u03b1\u0430", 128), strings.Repeat("4\u0430", 170), strings.Repeat("a ", 256), strings.Repeat("apple|", 85), strings.Repeat("applex ", 73)}
+
+// What one name costs grows with its length and not with its square: a report reads hundreds.
+func TestReservedLongNameCost(t *testing.T) {
+	for _, value := range append(hostileNames, strings.Repeat("\ufdfa", 170)) {
+		runes := []rune(value)
+		cost := func(v string) float64 {
+			return testing.AllocsPerRun(5, func() {
+				if _, err := readName(v); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		if half, full := cost(string(runes[:len(runes)/2])), cost(value); full > 2.5*half+50 {
+			t.Errorf("%.12q: %v allocations, %v for half of it", value, full, half)
+		}
+	}
+}
+
+func BenchmarkReservedLongName(b *testing.B) {
+	for _, value := range append([]string{"Anna Appleby"}, hostileNames...) {
+		b.Run(string([]rune(value)[:4]), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, _, err := (namePolicy{}).matches(NameClaim{Field: nameDisplay, Value: value}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func nameTestOrg(t *testing.T, s *Store, kind, username string) (OrgID, *User) {
 	t.Helper()
 	org, err := CreateOrgForTest(s, kind)
@@ -130,22 +265,22 @@ func TestReservedExceptionFence(t *testing.T) {
 		}
 		return id
 	}
-	id := grant("Appleby")
+	id := grant("Pinstripe")
 	for _, tc := range []struct {
 		org   OrgID
 		u     *User
 		value string
-	}{{org, alice, "APPLEBY"}, {otherOrg, bob, "Appleby"}} {
+	}{{org, alice, "PINSTRIPE"}, {otherOrg, bob, "Pinstripe"}} {
 		if err := edit(tc.org, tc.u, tc.value, nil); !errors.Is(err, ErrReservedName) {
 			t.Fatalf("exception crossed exact value or target: %v", err)
 		}
 	}
 	// An identical value and field on the same target needs fresh approval when another rule matches.
-	rule, err := p.EditNameRule(ctx, staff, org.id, "", "Appleby", actor)
+	rule, err := p.EditNameRule(ctx, staff, org.id, "", "Pinstripe", actor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", nil); !errors.Is(err, ErrReservedName) {
+	if err := edit(org, alice, "Pinstripe", nil); !errors.Is(err, ErrReservedName) {
 		t.Fatalf("stale exception: %v", err)
 	}
 	if _, err := p.EditNameRule(ctx, staff, org.id, rule, "", actor); err != nil {
@@ -154,37 +289,37 @@ func TestReservedExceptionFence(t *testing.T) {
 	if err := p.RevokeNameException(ctx, staff, id, actor); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", nil); !errors.Is(err, ErrReservedName) {
+	if err := edit(org, alice, "Pinstripe", nil); !errors.Is(err, ErrReservedName) {
 		t.Fatalf("revoked exception: %v", err)
 	}
-	id = grant("Appleby")
+	id = grant("Pinstripe")
 	if _, err := s.db.Exec(`UPDATE reserved_name_exceptions SET expires_at=? WHERE id=?`, time.Now().Unix()-1, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", nil); !errors.Is(err, ErrReservedName) {
+	if err := edit(org, alice, "Pinstripe", nil); !errors.Is(err, ErrReservedName) {
 		t.Fatalf("expired exception: %v", err)
 	}
-	grant("Appleby")
+	grant("Pinstripe")
 	audit := &AuditEvent{ID: uuid.NewString(), Action: "test.edit", Outcome: "success", CreatedAt: time.Now().UTC()}
 	if err := edit(org, alice, original, audit); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", audit); err == nil {
+	if err := edit(org, alice, "Pinstripe", audit); err == nil {
 		t.Fatal("edit with duplicate audit committed")
 	}
 	if count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='reserved_name.exception_used'`, org.id) != 0 {
 		t.Fatal("failed edit left an exception-use audit")
 	}
-	if err := edit(org, alice, "Appleby", nil); err != nil {
+	if err := edit(org, alice, "Pinstripe", nil); err != nil {
 		t.Fatalf("failed audit consumed the exception: %v", err)
 	}
-	if err := edit(org, alice, "Appleby", nil); err != nil {
+	if err := edit(org, alice, "Pinstripe", nil); err != nil {
 		t.Fatalf("unchanged claim needs another grant: %v", err)
 	}
 	if err := edit(org, alice, original, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", nil); !errors.Is(err, ErrReservedName) {
+	if err := edit(org, alice, "Pinstripe", nil); !errors.Is(err, ErrReservedName) {
 		t.Fatalf("consumed exception reused: %v", err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='reserved_name.exception_used'`, org.id); n != 1 {
@@ -206,7 +341,7 @@ func TestReservedExceptionFence(t *testing.T) {
 		t.Fatal("operator mailbox was overridable")
 	}
 	if _, err := p.GrantNameException(ctx, otherOrg, NameException{Org: org.id, Target: alice.ID,
-		Claim: NameClaim{Field: nameDisplay, Value: "Appleby"}, Case: "1"}, &AuditEvent{ActorID: bob.ID}); !errors.Is(err, ErrNotFound) {
+		Claim: NameClaim{Field: nameDisplay, Value: "Pinstripe"}, Case: "1"}, &AuditEvent{ActorID: bob.ID}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("customer called the grant sink: %v", err)
 	}
 }
@@ -234,7 +369,7 @@ func TestReservedReportOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	report, err := s.Org(org).ReservedNameReport(context.Background(), "")
-	if err != nil || report.Revision != "1.1" || len(report.Matches) != 2 || report.Next == "" || report.Matches[0].Target != org.id || report.Matches[1].Target != u.ID {
+	if err != nil || report.Revision != "2.1" || len(report.Matches) != 2 || report.Next == "" || report.Matches[0].Target != org.id || report.Matches[1].Target != u.ID {
 		t.Fatalf("report: %+v, %v", report, err)
 	}
 	pageTwo, err := s.Org(org).ReservedNameReport(context.Background(), report.Next)
@@ -309,7 +444,7 @@ func TestReservedSuiteExceptionBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := uuid.NewString()
-	claim := NameClaim{Field: nameSender, Value: "Appleby", Address: "appleby@outside.example"}
+	claim := NameClaim{Field: nameSender, Value: "Pinstripe", Address: "pinstripe@outside.example"}
 	if _, err := s.Platform().GrantNameException(ctx, staff, NameException{Org: org.id, Target: id, Claim: claim, Case: "case-2"}, audit); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +474,7 @@ func TestReservedProvisionalSignup(t *testing.T) {
 	staff, admin := nameTestOrg(t, s, "staff", "manager")
 	actor := &AuditEvent{ActorID: admin.ID}
 	p := s.Platform()
-	const ref, mail, name = "new-appleby", "alice@outside.example", "Appleby"
+	const ref, mail, name = "new-pinstripe", "alice@outside.example", "Pinstripe"
 	if _, err := p.GrantNameException(ctx, staff, NameException{Target: provisionalName("holder-create", ref, mail),
 		Claim: NameClaim{Field: nameDisplay, Value: name}, Case: "case-3"}, actor); err != nil {
 		t.Fatal(err)
@@ -387,7 +522,7 @@ func TestReservedPolicyMigrationReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := loadNamePolicy(tx, "")
-	if err != nil || p.revision != "1.2" || len(p.additions) != 1 || p.additions[0].id != "addition:"+id {
+	if err != nil || p.revision != "2.2" || len(p.additions) != 1 || p.additions[0].id != "addition:"+id {
 		t.Fatalf("replayed migration changed the policy: %+v %v", p, err)
 	}
 }

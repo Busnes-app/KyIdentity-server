@@ -201,7 +201,7 @@ bounds mailbox addresses (below), and a domain a mailbox address uses cannot be 
 
 ## Reserved-name admission (hosted only)
 
-KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A name is compared both by its letters and by what they look like as written, capitals included; a word with letters unlike A to Z is read in its own script. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy. The local bootstrap command retains the built-in operator labels for the staff administrator; that exception is not available to API writes.
+KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A name is compared both by its letters and by what they look like as written, capitals included; a word with letters unlike A to Z is read in its own script. What is refused is in the table below. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy. The local bootstrap command retains the built-in operator labels for the staff administrator; that exception is not available to API writes.
 
 User names that start with `adm_` belong to the platform's staff. A customer's name that starts with it, or looks the same (other capitals, look-alike letters), is refused without exceptions. An address with a control character, or one that changes the direction of the text, is not valid. A refused address gets the answer of a taken one; other names get `409 name_unavailable`, like every reserved name:
 
@@ -211,6 +211,20 @@ User names that start with `adm_` belong to the platform's staff. A customer's n
 | Organisation, display, sender and guest name; sign-in address on another domain; every address on the organisation's own domain | `adm_` and what looks like it; "ADM-Bau", "ADM GmbH", "Adm. Smith" and `adm.smith@` on such a domain are allowed |
 
 "admiral" and "admin-free" are not caught by this rule. An existing name stays and appears in the report below. A staff account needs such a user name before it can become an administrator, get delegated rights or an app's administrator role (`400 staff_name_required`; a connected directory's group change gets a 409); older staff accounts keep working, and the Users page marks them. After a rename the apps get the new name in an ordinary account update; sessions, passwords and second factors stay. Nobody else can take the earlier `adm_` name of an activated account, or that of a deleted one, for 180 days (`409 user_exists`). No staff account, with or without rights, can get a name like a member's without a mailbox (`member-…`; the same answer).
+
+The built-in list (`internal/store/reserved_match.go`):
+
+| Entries | Refused | Still allowed |
+|---|---|---|
+| Role words: "support", "billing", "admin" | The whole name | "Supportive Studio" |
+| Most brands: "microsoft", "paypal", the Ky and Krotri names | Anywhere in a name | |
+| "apple", "meta", "visa" | The whole name; a word of it ("Apple Refunds", `apple-refunds@`, "Apple's"); joined with a role word ("applesupport", "supportapple") | "Anna Appleby", "Visalakshi Rao", "Metallica Fans", "Pineapple Studio" |
+| "ky", "ups", "dhl", "irs", "hmrc" | The whole name; the whole name joined with a role word | "Kylie Woodworking" |
+| Companies, banks, authorities and service names: "Amazon", "Chase Bank", "Support Team" | The whole name | "Amazonia Travel", "Uberto Rossi" |
+
+Look-alike letters and digits for letters make no difference to these. Nor do spaces, dashes, dots and `_`, except where they part the words of a longer name for "apple", "meta" and "visa": "Ap ple" is refused, and "Ap ple Refunds" is not. None of it applies to a mailbox address on the organisation's own verified domain: `supportteam@` is theirs to use there. Only rules that staff add do. An own domain itself is compared with the brands, "apple", "meta" and "visa" anywhere in it, and not with the role words or the last row.
+
+`policy_revision` is `<built-in list>.<staff rules>`. The first number goes up with a change of the built-in list, the second with each staff rule.
 
 ### Suite writers
 

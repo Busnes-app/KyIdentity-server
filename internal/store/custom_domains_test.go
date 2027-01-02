@@ -190,12 +190,13 @@ func TestCustomDomainRefusals(t *testing.T) {
 	}
 	for _, d := range []string{"krotrimail.com", "mail.krotrimail.com", "krotri.com", "suite.example.net", "eu.suite.example.net",
 		"krotri-mail.com", "krotrimai1.net", "paypal-billing.com", "micr0soft.org", "mіcrosoft.com", "zentri-support.co.uk",
-		"pаypal.com" /* Cyrillic а */, "аcme.com" /* Cyrillic а beside Latin */, "mail.ups.com", "ups.co.uk"} {
+		"pаypal.com" /* Cyrillic а */, "аcme.com" /* Cyrillic а beside Latin */, "mail.ups.com", "ups.co.uk",
+		"appleid-login.com", "mymetahelp.net"} {
 		if _, err := f.add(org, h, d); !errors.Is(err, ErrDomainUnavailable) && !isInput(err) {
 			t.Errorf("%s: %v", d, err)
 		}
 	}
-	for _, d := range []string{"acme-support.com", "metcalfe.co.uk", "groups.com"} {
+	for _, d := range []string{"acme-support.com", "metcalfe.co.uk", "groups.com", "support-team.co.uk"} {
 		f.mustAdd(org, h, d)
 	}
 	// A staff addition is exact, and still matches one label of a longer name.

@@ -34,7 +34,7 @@ const emailOperationForTest = "comms_operation_0aaaaaaaaaaaaaaaaaaaaaaaaa"
 func TestRecoveryEmailTwilioFencedOnce(t *testing.T) {
 	t.Parallel()
 	ps, _ := newGuidedSuite(t)
-	user := startGuided(t, ps, "twilio").holder().ID
+	user := startGuided(t, ps, "fenced").holder().ID
 	rawDB(t, ps).Exec(`DELETE FROM recovery_outbox`)
 	var status atomic.Int32
 	var posts atomic.Int32
