@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -86,6 +89,62 @@ func TestReservedNameCorpus(t *testing.T) {
 	}
 }
 
+// A listed name is refused alone and never inside a longer one, and it says nothing about an
+// address on the customer's own domain or about the domain itself.
+func TestReservedWholeNames(t *testing.T) {
+	t.Parallel()
+	p := namePolicy{domains: []string{"shared.example"}, custom: []string{"theircompany.example"}}
+	listed := 0
+	for _, rule := range reservedDefaults {
+		if strings.Contains(rule.id, ",") {
+			t.Errorf("rule ID %q has a comma, which parts the IDs of an exception", rule.id)
+		}
+		if rule.words {
+			for _, key := range rule.keys {
+				if utf8.RuneCountInString(key) > longestWord {
+					t.Errorf("%q is longer than longestWord", key)
+				}
+			}
+		}
+		name, ok := strings.CutPrefix(rule.id, reservedNamePrefix)
+		if !ok {
+			continue
+		}
+		listed++
+		if rule.operator || rule.contains || rule.words {
+			t.Errorf("%s: %+v, want the whole name only", rule.id, rule)
+		}
+		for value, want := range map[string]bool{name: true, strings.ToUpper(name): true, name + "ia": false, name + " Ohio": false, "Old " + name: false} {
+			ids, _, err := p.matches(NameClaim{Field: nameDisplay, Value: value})
+			if err != nil || slices.Contains(ids, rule.id) != want {
+				t.Errorf("%q: %v, %v; want %s=%v", value, ids, err, rule.id, want)
+			}
+		}
+	}
+	if listed != len(strings.Split(reservedNames, ",")) {
+		t.Errorf("%d listed names", listed)
+	}
+	for address, want := range map[string]bool{"supportteam@theircompany.example": false, "amazon@theircompany.example": false, "supportteam@shared.example": true} {
+		if ids, _, err := p.matches(NameClaim{Field: nameNative, Value: address}); err != nil || (len(ids) > 0) != want {
+			t.Errorf("%s: %v, %v; want refused=%v", address, ids, err, want)
+		}
+	}
+}
+
+// The longest name that is all possible word starts is still read quickly.
+func BenchmarkReservedLongName(b *testing.B) {
+	p := namePolicy{}
+	for _, value := range []string{"Anna Appleby", strings.Repeat("a|", 256), strings.Repeat("a\u0430", 170), strings.Repeat("a ", 256)} {
+		b.Run(value[:4], func(b *testing.B) {
+			for b.Loop() {
+				if _, _, err := p.matches(NameClaim{Field: nameDisplay, Value: value}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func nameTestOrg(t *testing.T, s *Store, kind, username string) (OrgID, *User) {
 	t.Helper()
 	org, err := CreateOrgForTest(s, kind)
@@ -130,22 +189,22 @@ func TestReservedExceptionFence(t *testing.T) {
 		}
 		return id
 	}
-	id := grant("Appleby")
+	id := grant("Pinstripe")
 	for _, tc := range []struct {
 		org   OrgID
 		u     *User
 		value string
-	}{{org, alice, "APPLEBY"}, {otherOrg, bob, "Appleby"}} {
+	}{{org, alice, "PINSTRIPE"}, {otherOrg, bob, "Pinstripe"}} {
 		if err := edit(tc.org, tc.u, tc.value, nil); !errors.Is(err, ErrReservedName) {
 			t.Fatalf("exception crossed exact value or target: %v", err)
 		}
 	}
 	// An identical value and field on the same target needs fresh approval when another rule matches.
-	rule, err := p.EditNameRule(ctx, staff, org.id, "", "Appleby", actor)
+	rule, err := p.EditNameRule(ctx, staff, org.id, "", "Pinstripe", actor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", nil); !errors.Is(err, ErrReservedName) {
+	if err := edit(org, alice, "Pinstripe", nil); !errors.Is(err, ErrReservedName) {
 		t.Fatalf("stale exception: %v", err)
 	}
 	if _, err := p.EditNameRule(ctx, staff, org.id, rule, "", actor); err != nil {
@@ -154,37 +213,37 @@ func TestReservedExceptionFence(t *testing.T) {
 	if err := p.RevokeNameException(ctx, staff, id, actor); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", nil); !errors.Is(err, ErrReservedName) {
+	if err := edit(org, alice, "Pinstripe", nil); !errors.Is(err, ErrReservedName) {
 		t.Fatalf("revoked exception: %v", err)
 	}
-	id = grant("Appleby")
+	id = grant("Pinstripe")
 	if _, err := s.db.Exec(`UPDATE reserved_name_exceptions SET expires_at=? WHERE id=?`, time.Now().Unix()-1, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", nil); !errors.Is(err, ErrReservedName) {
+	if err := edit(org, alice, "Pinstripe", nil); !errors.Is(err, ErrReservedName) {
 		t.Fatalf("expired exception: %v", err)
 	}
-	grant("Appleby")
+	grant("Pinstripe")
 	audit := &AuditEvent{ID: uuid.NewString(), Action: "test.edit", Outcome: "success", CreatedAt: time.Now().UTC()}
 	if err := edit(org, alice, original, audit); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", audit); err == nil {
+	if err := edit(org, alice, "Pinstripe", audit); err == nil {
 		t.Fatal("edit with duplicate audit committed")
 	}
 	if count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='reserved_name.exception_used'`, org.id) != 0 {
 		t.Fatal("failed edit left an exception-use audit")
 	}
-	if err := edit(org, alice, "Appleby", nil); err != nil {
+	if err := edit(org, alice, "Pinstripe", nil); err != nil {
 		t.Fatalf("failed audit consumed the exception: %v", err)
 	}
-	if err := edit(org, alice, "Appleby", nil); err != nil {
+	if err := edit(org, alice, "Pinstripe", nil); err != nil {
 		t.Fatalf("unchanged claim needs another grant: %v", err)
 	}
 	if err := edit(org, alice, original, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := edit(org, alice, "Appleby", nil); !errors.Is(err, ErrReservedName) {
+	if err := edit(org, alice, "Pinstripe", nil); !errors.Is(err, ErrReservedName) {
 		t.Fatalf("consumed exception reused: %v", err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='reserved_name.exception_used'`, org.id); n != 1 {
@@ -206,7 +265,7 @@ func TestReservedExceptionFence(t *testing.T) {
 		t.Fatal("operator mailbox was overridable")
 	}
 	if _, err := p.GrantNameException(ctx, otherOrg, NameException{Org: org.id, Target: alice.ID,
-		Claim: NameClaim{Field: nameDisplay, Value: "Appleby"}, Case: "1"}, &AuditEvent{ActorID: bob.ID}); !errors.Is(err, ErrNotFound) {
+		Claim: NameClaim{Field: nameDisplay, Value: "Pinstripe"}, Case: "1"}, &AuditEvent{ActorID: bob.ID}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("customer called the grant sink: %v", err)
 	}
 }
@@ -234,7 +293,7 @@ func TestReservedReportOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	report, err := s.Org(org).ReservedNameReport(context.Background(), "")
-	if err != nil || report.Revision != "1.1" || len(report.Matches) != 2 || report.Next == "" || report.Matches[0].Target != org.id || report.Matches[1].Target != u.ID {
+	if err != nil || report.Revision != "2.1" || len(report.Matches) != 2 || report.Next == "" || report.Matches[0].Target != org.id || report.Matches[1].Target != u.ID {
 		t.Fatalf("report: %+v, %v", report, err)
 	}
 	pageTwo, err := s.Org(org).ReservedNameReport(context.Background(), report.Next)
@@ -309,7 +368,7 @@ func TestReservedSuiteExceptionBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := uuid.NewString()
-	claim := NameClaim{Field: nameSender, Value: "Appleby", Address: "appleby@outside.example"}
+	claim := NameClaim{Field: nameSender, Value: "Pinstripe", Address: "pinstripe@outside.example"}
 	if _, err := s.Platform().GrantNameException(ctx, staff, NameException{Org: org.id, Target: id, Claim: claim, Case: "case-2"}, audit); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +398,7 @@ func TestReservedProvisionalSignup(t *testing.T) {
 	staff, admin := nameTestOrg(t, s, "staff", "manager")
 	actor := &AuditEvent{ActorID: admin.ID}
 	p := s.Platform()
-	const ref, mail, name = "new-appleby", "alice@outside.example", "Appleby"
+	const ref, mail, name = "new-pinstripe", "alice@outside.example", "Pinstripe"
 	if _, err := p.GrantNameException(ctx, staff, NameException{Target: provisionalName("holder-create", ref, mail),
 		Claim: NameClaim{Field: nameDisplay, Value: name}, Case: "case-3"}, actor); err != nil {
 		t.Fatal(err)
@@ -387,7 +446,7 @@ func TestReservedPolicyMigrationReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := loadNamePolicy(tx, "")
-	if err != nil || p.revision != "1.2" || len(p.additions) != 1 || p.additions[0].id != "addition:"+id {
+	if err != nil || p.revision != "2.2" || len(p.additions) != 1 || p.additions[0].id != "addition:"+id {
 		t.Fatalf("replayed migration changed the policy: %+v %v", p, err)
 	}
 }

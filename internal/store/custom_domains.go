@@ -265,8 +265,9 @@ func isPlatformDomain(tx *sql.Tx, domain string) (bool, error) {
 // domainLookalike returns the reserved-name rule IDs the domain's labels match (owner
 // answer 9: lookalike domains follow the lookalike-address rules). Brand rules and the
 // org's and install's additions apply; bare role words (support, info) do not, since a
-// role is not a lookalike of anyone. A label outside the UTS #39 moderately restrictive
-// mixed-script profile is a match too.
+// role is not a lookalike of anyone, and neither do reservedNames. A brand that only counts
+// as a word of a name counts anywhere in a label here: "appleid-login.com". A label outside
+// the UTS #39 moderately restrictive mixed-script profile is a match too.
 func domainLookalike(tx *sql.Tx, org, domain string) ([]string, error) {
 	suffix, _ := publicsuffix.PublicSuffix(domain)
 	name := strings.TrimSuffix(domain, "."+suffix)
@@ -289,7 +290,11 @@ func domainLookalike(tx *sql.Tx, org, domain string) ([]string, error) {
 		}
 		for _, rules := range [][]reservedRule{reservedDefaults, policy.additions} {
 			for _, rule := range rules {
-				if !strings.HasPrefix(rule.id, "role:") && matchReserved(keys, rule) {
+				if strings.HasPrefix(rule.id, "role:") || strings.HasPrefix(rule.id, reservedNamePrefix) {
+					continue
+				}
+				rule.contains = rule.contains || rule.words
+				if matchReserved(keys, rule) {
 					ids = append(ids, rule.id)
 				}
 			}

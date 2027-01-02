@@ -42,7 +42,7 @@ func TestReservedPlatformClaims(t *testing.T) {
 	for _, tc := range []struct{ key, email, path, body, problem string }{
 		{"reserved-email", "micr0soft" + shared, endpoint, orgBody("r1", "micr0soft"+shared, 1, ""), "email_in_use"},
 		{"reserved-org", "org-holder" + shared, endpoint, strings.Replace(orgBody("r2", "org-holder"+shared, 1, ""), "Org r2", "microsoft123", 1), "name_unavailable"},
-		{"reserved-holder", "new-holder" + shared, endpoint, strings.Replace(orgBody("r3", "new-holder"+shared, 1, ""), "Holder r3", "myMetaSupport", 1), "name_unavailable"},
+		{"reserved-holder", "new-holder" + shared, endpoint, strings.Replace(orgBody("r3", "new-holder"+shared, 1, ""), "Holder r3", "myStripeSupport", 1), "name_unavailable"},
 		{"reserved-mailbox", "box-holder" + shared, endpoint, orgBody("r4", "box-holder"+shared, 1, `,"holder_mailbox_address":"google-help`+shared+`"`), "email_in_use"},
 		{"reserved-passkey", "postmaster" + shared, endpoint + "/passkey", orgBody("r5", "postmaster"+shared, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"passkey_grant_hash":%q`, "postmaster"+shared, crypto.HashSHA256(uuid.NewString()))), "email_in_use"},
 		// The staff prefix, too, answers like a taken address.
@@ -93,7 +93,7 @@ func TestReservedStaffClaims(t *testing.T) {
 	if rr := staffCall(t, srv, "POST", "/api/admin/users", session, org.String(), `{"username":"bad-name","email":"bad@example.org","displayName":"Meta Support"}`); rr.Code != 409 || !strings.Contains(rr.Body.String(), unavailableName) {
 		t.Fatalf("staff create: %d %s", rr.Code, rr.Body)
 	}
-	if rr := staffCall(t, srv, "PUT", userPath, session, org.String(), `{"displayName":"Appleby"}`); rr.Code != 409 {
+	if rr := staffCall(t, srv, "PUT", userPath, session, org.String(), `{"displayName":"Pinstripe"}`); rr.Code != 409 {
 		t.Fatalf("profile: %d %s", rr.Code, rr.Body)
 	}
 	if rr := staffCall(t, srv, "PUT", "/api/admin/users/"+other.ID+"/mailbox-address", session, org.String(), `{"mailboxAddress":"occupied@example.com"}`); rr.Code != 200 {
@@ -105,7 +105,7 @@ func TestReservedStaffClaims(t *testing.T) {
 		t.Fatalf("reserved %d %s; occupied %d %s", reserved.Code, reserved.Body, occupied.Code, occupied.Body)
 	}
 	const grants = "/api/admin/reserved-names/exceptions"
-	grant := fmt.Sprintf(`{"org_id":%q,"target":%q,"claim":{"field":"display_name","value":"Appleby"},"reason":"Verified family name","case_reference":"case-1"}`, org.String(), u.ID)
+	grant := fmt.Sprintf(`{"org_id":%q,"target":%q,"claim":{"field":"display_name","value":"Pinstripe"},"reason":"Verified family name","case_reference":"case-1"}`, org.String(), u.ID)
 	if rr := staffRequest(t, srv, "POST", grants, session, "", grant, false); rr.Code != 403 || !strings.Contains(rr.Body.String(), "step_up_required") {
 		t.Fatalf("non-stepped staff: %d %s", rr.Code, rr.Body)
 	}
@@ -113,13 +113,13 @@ func TestReservedStaffClaims(t *testing.T) {
 	if rr := staffRequest(t, srv, "POST", grants, member, "", grant, false); rr.Code != 403 || strings.Contains(rr.Body.String(), "step_up_required") {
 		t.Fatalf("customer authority: %d %s", rr.Code, rr.Body)
 	}
-	if rr := staffCall(t, srv, "POST", grants, session, "", strings.Replace(grant, "case-1", "asked by Appleby", 1)); rr.Code != 400 {
+	if rr := staffCall(t, srv, "POST", grants, session, "", strings.Replace(grant, "case-1", "asked by Pinstripe", 1)); rr.Code != 400 {
 		t.Fatalf("a case reference that is no ticket number: %d %s", rr.Code, rr.Body)
 	}
 	if rr := staffCall(t, srv, "POST", grants, session, "", grant); rr.Code != 200 {
 		t.Fatalf("staff grant: %d %s", rr.Code, rr.Body)
 	}
-	if rr := staffCall(t, srv, "PUT", userPath, session, org.String(), `{"displayName":"Appleby"}`); rr.Code != 200 {
+	if rr := staffCall(t, srv, "PUT", userPath, session, org.String(), `{"displayName":"Pinstripe"}`); rr.Code != 200 {
 		t.Fatalf("approved surname: %d %s", rr.Code, rr.Body)
 	}
 	for _, action := range []string{"reserved_name.exception_granted", "reserved_name.exception_used"} {
@@ -128,7 +128,7 @@ func TestReservedStaffClaims(t *testing.T) {
 			where = staff.Org()
 		}
 		events := staffAudit(t, db, where, action)
-		if len(events) != 1 || events[0].ActorID != staff.ID || strings.Contains(events[0].DetailsJSON, "Appleby") || strings.Contains(events[0].DetailsJSON, "reason") {
+		if len(events) != 1 || events[0].ActorID != staff.ID || strings.Contains(events[0].DetailsJSON, "Pinstripe") || strings.Contains(events[0].DetailsJSON, "reason") {
 			t.Fatalf("restricted audit %s: %+v", action, events)
 		}
 	}
@@ -136,10 +136,10 @@ func TestReservedStaffClaims(t *testing.T) {
 	if rr := staffRequest(t, srv, "GET", report, member, org.String(), "", false); rr.Code != 403 {
 		t.Fatalf("customer report: %d %s", rr.Code, rr.Body)
 	}
-	if rr := staffCall(t, srv, "GET", report, session, org.String(), ""); rr.Code != 200 || !strings.Contains(rr.Body.String(), u.ID) || strings.Contains(rr.Body.String(), "Appleby") {
+	if rr := staffCall(t, srv, "GET", report, session, org.String(), ""); rr.Code != 200 || !strings.Contains(rr.Body.String(), u.ID) || strings.Contains(rr.Body.String(), "Pinstripe") {
 		t.Fatalf("staff report: %d %s", rr.Code, rr.Body)
 	}
-	if rr := staffCall(t, srv, "PUT", userPath, session, org.String(), `{"displayName":"Appleby"}`); rr.Code != 200 {
+	if rr := staffCall(t, srv, "PUT", userPath, session, org.String(), `{"displayName":"Pinstripe"}`); rr.Code != 200 {
 		t.Fatalf("unchanged legacy claim: %d %s", rr.Code, rr.Body)
 	}
 }
@@ -277,7 +277,7 @@ func TestReservedSuiteAdmission(t *testing.T) {
 	rs := check("kypost", reservationBody(org, cell, alias), 409)
 	for _, claims := range [][]store.NameClaim{
 		{{Field: "send_as_address", Value: "abuse@mail.example.test"}, {Field: name.Field, Value: name.Value, Address: "abuse@mail.example.test"}},
-		{sendAs, {Field: "sender_label", Value: "mymetasupport", Address: sendAs.Value}},
+		{sendAs, {Field: "sender_label", Value: "mystripesupport", Address: sendAs.Value}},
 	} {
 		if body := check("kypost", reservationBody(org, cell, claims...), 409); body != rs || !strings.Contains(body, unavailableName) {
 			t.Fatalf("address and label denial differ: %q vs %q", body, rs)

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	_ "embed"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -177,29 +178,163 @@ func nameKeys(value string) ([]string, error) {
 	return append(keys, lookAlike(nameLetters(asL.String())), lookAlike(nameLetters(asI.String()))), nil
 }
 
+// nameReading is a name as matchName compares it.
+type nameReading struct {
+	whole []string // nameKeys of all of it
+	words []string // nameKeys of each word, and of its parts
+	runs  []string // nameKeys of single letters next to each other: "A p p l e Refunds"
+}
+
+// longestWord is more letters than any reservedRule with words has.
+const longestWord = 24
+
+func readName(value string) (r nameReading, err error) {
+	if r.whole, err = nameKeys(value); err != nil {
+		return r, err
+	}
+	add := func(to *[]string, part string) {
+		keys, err := nameKeys(part)
+		if err != nil {
+			return // nothing to read in it
+		}
+		for _, key := range keys {
+			// An accent on the last letter does not make it another word.
+			*to = append(*to, strings.TrimRightFunc(key, unicode.IsMark))
+		}
+	}
+	var run string
+	for _, word := range strings.FieldsFunc(value, partsWords) {
+		if utf8.RuneCountInString(nameLetters(word)) == 1 {
+			run += word
+			continue
+		}
+		add(&r.runs, run)
+		run = ""
+		parts := wordParts(word)
+		for i := range parts {
+			joined, letters := "", 0
+			for _, part := range parts[i:] {
+				joined += part
+				if letters += wordLetters(part); letters > longestWord {
+					break
+				}
+				add(&r.words, joined)
+			}
+		}
+	}
+	add(&r.runs, run)
+	slices.Sort(r.words)
+	r.words = slices.Compact(r.words)
+	return r, nil
+}
+
+// partsWords reports whether r always stands between two words.
+func partsWords(r rune) bool { return !ignorables[r] && !inWord(r) && !signLetter(r) }
+
+func inWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) }
+
+// wordLetters counts the characters of part without accents and invisible ones, of which a name
+// can have any number.
+func wordLetters(part string) (n int) {
+	for _, r := range part {
+		if !ignorables[r] && !unicode.IsMark(r) {
+			n++
+		}
+	}
+	return n
+}
+
+// signLetter reports whether r is a sign that is read as a letter: "|" as an "l".
+func signLetter(r rune) bool {
+	return !inWord(r) && !unicode.Is(unicode.Dash, r) && r != '.' && r != '_' &&
+		strings.ContainsFunc(lookAlike(norm.NFKC.String(string(r))), inWord)
+}
+
+// wordParts splits word where another one may begin, which only the letters around it tell:
+// "App|e" is one word and "Apple|Refunds" two, and so are "\u0410pple" with a Cyrillic A and
+// "Apple" with a Chinese word right after it. So it splits around a sign that is read as a
+// letter, at a blank that Unicode calls a letter, and between Latin and other letters.
+func wordParts(word string) []string {
+	var parts []string
+	start, last := 0, 0 // last is the kind of the letter before: 1 Latin, 2 other
+	for i, r := range word {
+		kind := last
+		switch {
+		case ignorables[r] && !unicode.IsLetter(r):
+			continue
+		case ignorables[r] || signLetter(r):
+			kind = 3
+		case unicode.Is(unicode.Latin, r):
+			kind = 1
+		case unicode.IsLetter(r):
+			kind = 2
+		case last == 3: // a digit or a mark
+			kind = 0
+		}
+		if i > start && (kind != last && last != 0 || kind == 3) {
+			parts = append(parts, word[start:i])
+			start = i
+		}
+		last = kind
+	}
+	return append(parts, word[start:])
+}
+
 type reservedRule struct {
 	id       string
 	keys     []string
-	contains bool
+	contains bool // anywhere in a name
+	words    bool // as a word of a name
 	operator bool
 }
 
+// reservedNames are refused as the whole name only, so a longer name with one of them stays
+// free. They are built in, not staff rules, because staff rules also count on a customer's own
+// domain, where "supportteam@" is the customer's business.
+const reservedNames = `Amazon, AWS, Amazon Web Services, Netflix, Spotify, Instagram, WhatsApp, YouTube, Gmail, iCloud,
+Apple Pay, Apple ID, Apple Store, Meta Business, MetaMask, Outlook, Office 365, OneDrive, LinkedIn, TikTok, Snapchat,
+Twitter, Reddit, Discord, Telegram, Dropbox, GitHub, Cloudflare, Hetzner, Twilio, Paddle, OpenAI, ChatGPT, Anthropic,
+Nvidia, Samsung, Adobe, Salesforce, DocuSign, Yahoo, Proton Mail, PlayStation, Xbox, Nintendo, Roblox, eBay, Etsy,
+Walmart, Costco, Best Buy, AliExpress, Alibaba, Temu, Shopify, Airbnb, Uber, Booking.com, Expedia, American Express,
+Amex, Chase Bank, JPMorgan, Bank of America, Wells Fargo, Citibank, Capital One, Goldman Sachs, Barclays, HSBC,
+Lloyds Bank, NatWest, Santander, Deutsche Bank, Commerzbank, Sparkasse, BNP Paribas, Revolut, Monzo, Venmo, Cash App,
+Zelle, Western Union, MoneyGram, Klarna, Coinbase, Binance, USPS, UPS Store, Royal Mail, Deutsche Post,
+Internal Revenue Service, Social Security Administration, Medicare, FBI, Interpol, Europol, Support Team,
+Customer Support, Customer Service, Tech Support, Technical Support, IT Support, Help Center, Security Team,
+Security Department, Account Security, Billing Team, Billing Department, Fraud Department, Verification Team,
+Trust and Safety, System Administrator, Do Not Reply, Mail Delivery System`
+
+// reservedNamePrefix starts the rule ID of one of reservedNames.
+const reservedNamePrefix = "name:"
+
 var reservedDefaults = func() []reservedRule {
 	var rules []reservedRule
-	add := func(id, word string, contains, operator bool) {
+	mustKeys := func(word string) []string {
 		keys, err := reservedKeys(word)
 		if err != nil {
 			panic(err)
 		}
-		rules = append(rules, reservedRule{id, keys, contains, operator})
+		return keys
+	}
+	add := func(id, word string, contains, operator bool) {
+		rules = append(rules, reservedRule{id: id, keys: mustKeys(word), contains: contains, operator: operator})
 	}
 	operatorRoles := strings.Fields("postmaster abuse hostmaster webmaster security info sales support noc marketing usenet news uucp ftp www")
 	roles := append(operatorRoles, strings.Fields("help helpdesk admin administrator root billing noreply mailer-daemon legal privacy")...)
 	for i, role := range roles {
 		add("role:"+role, role, false, i < len(operatorRoles))
 	}
-	for _, brand := range strings.Fields("microsoft google oracle meta facebook apple visa mastercard paypal stripe fedex krotri zentri busnes kyidentity kysignon kypost kymessage kymessages kycalendar kydrive kynotes kyvault kyguard kypulse kyyard kyverify kysecurity") {
+	for _, brand := range strings.Fields("microsoft google oracle facebook mastercard paypal stripe fedex krotri zentri busnes kyidentity kysignon kypost kymessage kymessages kycalendar kydrive kynotes kyvault kyguard kypulse kyyard kyverify kysecurity") {
 		add("brand:"+brand, brand, true, false)
+	}
+	// These are in ordinary names ("Appleby", "Visalakshi", "Metallica"), so they count as a word
+	// of their own or joined with a role.
+	for _, brand := range strings.Fields("meta apple visa") {
+		rule := reservedRule{id: "brand:" + brand, keys: mustKeys(brand), words: true}
+		for _, role := range roles {
+			rule.keys = append(append(rule.keys, mustKeys(brand+role)...), mustKeys(role+brand)...)
+		}
+		rules = append(rules, rule)
 	}
 	// Exact-only brands still reserve brand/role combinations, without making a
 	// short name a substring reservation in unrelated words.
@@ -210,8 +345,23 @@ var reservedDefaults = func() []reservedRule {
 			add("role_brand:"+role+":"+brand, role+brand, false, false)
 		}
 	}
+	for _, name := range strings.Split(reservedNames, ",") {
+		name = strings.TrimSpace(name)
+		add(reservedNamePrefix+nameLetters(name), name, false, false)
+	}
 	return rules
 }()
+
+// matchName reports whether rule reserves a name.
+func matchName(name nameReading, rule reservedRule) bool {
+	if matchReserved(name.whole, rule) {
+		return true
+	}
+	if !rule.words {
+		return false
+	}
+	return matchReserved(name.words, rule) || matchReserved(name.runs, reservedRule{keys: rule.keys, contains: true})
+}
 
 func matchReserved(keys []string, rule reservedRule) bool {
 	for _, key := range keys {
