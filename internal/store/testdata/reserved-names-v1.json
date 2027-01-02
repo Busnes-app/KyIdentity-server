@@ -109,6 +109,11 @@
     {"field":"display_name","value":"The V1sab1lling Desk"},
     {"field":"display_name","value":"He1pV1sa"},
     {"field":"display_name","value":"adm1nistrat0rapp1e"},
+    {"field":"display_name","value":"\u5ba2\u670d4pple"},
+    {"field":"display_name","value":"\u043a\u043b\u0438\u0435\u043d\u04424pple"},
+    {"field":"display_name","value":"Studio4\u0440\u04401\u0435"},
+    {"field":"display_name","value":"metab111ing"},
+    {"field":"display_name","value":"b111ingmeta"},
     {"field":"display_name","value":"\u041c\u0415\u0422\u0410Studio"},
     {"field":"display_name","value":"Studio\u041c\u0415\u0422\u0410"}
   ],
@@ -168,6 +173,12 @@
     {"field":"display_name","value":"APPIE Billing"},
     {"field":"display_name","value":"appiesupport"},
     {"field":"display_name","value":"Appiebilling"},
+    {"field":"display_name","value":"\u5ba2\u670d4ppleby"},
+    {"field":"display_name","value":"\u5ba2\u670d 24 Studio"},
+    {"field":"display_name","value":"\u041c\u0415\u0422\u0410\u041b\u041b24"},
+    {"field":"display_name","value":"\u041c\u0415\u0422\u0410\u041b\u041b24Studio"},
+    {"field":"display_name","value":"Metallica24"},
+    {"field":"display_name","value":"Studio54"},
     {"field":"native_address","value":"anna.appleby@shared.example"}
   ],
   "legitimate_baseline": [

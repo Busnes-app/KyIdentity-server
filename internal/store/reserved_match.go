@@ -342,7 +342,8 @@ func signLetter(r rune) bool {
 // Cyrillic A and "Apple" with a Chinese word right after it. So there is one around a sign that
 // is read as a letter, at a blank that Unicode calls a letter, and where the script changes. In
 // a word that also has Latin letters there is a scriptEnd around each letter of another script,
-// because that letter may belong to either side: "Appl\u0435" goes on in Cyrillic.
+// because that letter may belong to either side: "Appl\u0435" goes on in Cyrillic. A digit has
+// no script and may belong to either side in any word.
 func writeParts(to *strings.Builder, word string) {
 	const latin, styled, other, sign = 1, 2, 3, 4
 	hasLatin := strings.ContainsFunc(word, func(r rune) bool { return unicode.Is(unicode.Latin, r) || styledLatin(r) })
@@ -369,7 +370,7 @@ func writeParts(to *strings.Builder, word string) {
 		}
 		if edge || last != 0 && kind != last {
 			to.WriteRune(partEnd)
-		} else if kind == other && hasLatin && unicode.IsLetter(r) {
+		} else if last != 0 && unicode.IsDigit(r) || kind == other && hasLatin && unicode.IsLetter(r) {
 			to.WriteRune(scriptEnd)
 		}
 		to.WriteRune(r)
@@ -423,15 +424,21 @@ const reservedNamePrefix = "name:"
 // besideOne is role as it can read beside brand. One key reads every "1" of a name as an "l" or
 // every one as an "i", so where "app1e" has its "l", the "1" of "b1lling" is an "l" as well.
 func besideOne(brand, role string) []string {
-	from, to := byte('i'), "l"
-	if strings.Contains(brand, "i") {
-		from, to = 'l', "i"
-	} else if !strings.Contains(brand, "l") {
-		return []string{role}
-	}
 	reads := []string{role}
-	for i := range len(role) {
-		if role[i] == from {
+	if !strings.Contains(brand, "i") {
+		reads = append(reads, withOnes(role, 'i', "l")...)
+	}
+	if !strings.Contains(brand, "l") {
+		reads = append(reads, withOnes(role, 'l', "i")...)
+	}
+	return reads
+}
+
+// withOnes is word with to for any of its from.
+func withOnes(word string, from byte, to string) []string {
+	reads := []string{word}
+	for i := range len(word) {
+		if word[i] == from {
 			for _, read := range reads {
 				reads = append(reads, read[:i]+to+read[i+1:])
 			}

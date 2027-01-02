@@ -134,8 +134,62 @@ func TestReservedWordMarks(t *testing.T) {
 	}
 }
 
+// spellings are all the ways to write word with any of its letters from one of alphabets.
+func spellings(word string, alphabets ...map[rune]string) []string {
+	all := []string{""}
+	for _, letter := range word {
+		var next []string
+		for _, start := range all {
+			next = append(next, start+string(letter))
+			for _, alphabet := range alphabets {
+				if other := alphabet[letter]; other != "" {
+					next = append(next, start+other)
+				}
+			}
+		}
+		all = next
+	}
+	return all
+}
+
+var (
+	digitFor    = map[rune]string{'a': "4", 'e': "3", 'i': "1", 'l': "1", 's': "5", 't': "7"}
+	cyrillicFor = map[rune]string{'a': "\u0430", 'e': "\u0435", 'i': "\u0456", 'p': "\u0440", 's': "\u0455"}
+)
+
+// However its letters are written, a brand is a word of its own beside a word of another script.
+func TestReservedBrandBesideOtherScript(t *testing.T) {
+	t.Parallel()
+	for _, brand := range []string{"apple", "meta", "visa"} {
+		for _, name := range spellings(brand, digitFor, cyrillicFor) {
+			for _, value := range []string{name + "\u5ba2\u670d", "\u5ba2\u670d" + name} {
+				if ids, _, err := (namePolicy{}).matches(NameClaim{Field: nameDisplay, Value: value}); err != nil || !slices.Contains(ids, "brand:"+brand) {
+					t.Errorf("%q: %v, %v", value, ids, err)
+				}
+			}
+		}
+	}
+}
+
+func TestReservedBrandJoinedWithRole(t *testing.T) {
+	t.Parallel()
+	for _, brand := range []string{"apple", "meta", "visa"} {
+		for _, role := range []string{"billing", "helpdesk", "mailerdaemon", "legal", "security", "admin"} {
+			for _, a := range spellings(brand, map[rune]string{'i': "1", 'l': "1"}) {
+				for _, b := range spellings(role, map[rune]string{'i': "1", 'l': "1"}) {
+					for _, value := range []string{a + b, b + a, "The " + b + a + " Desk"} {
+						if ids, _, err := (namePolicy{}).matches(NameClaim{Field: nameDisplay, Value: value}); err != nil || !slices.Contains(ids, "brand:"+brand) {
+							t.Errorf("%q: %v, %v", value, ids, err)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // hostileNames are as long as a name can be and made of places where a word may begin.
-var hostileNames = []string{strings.Repeat("a|", 256), strings.Repeat("a\u0430", 170), strings.Repeat("\u03b1\u0430", 128), strings.Repeat("a ", 256), strings.Repeat("apple|", 85), strings.Repeat("applex ", 73)}
+var hostileNames = []string{strings.Repeat("a|", 256), strings.Repeat("a\u0430", 170), strings.Repeat("\u03b1\u0430", 128), strings.Repeat("4\u0430", 170), strings.Repeat("a ", 256), strings.Repeat("apple|", 85), strings.Repeat("applex ", 73)}
 
 // What one name costs grows with its length and not with its square: a report reads hundreds.
 func TestReservedLongNameCost(t *testing.T) {
